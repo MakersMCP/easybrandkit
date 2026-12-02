@@ -3,12 +3,16 @@
 // The workflows that test the kit on every push and before every release:
 // the runners and the Node.js versions they test on, the step that lets
 // Chrome's sandbox start placed before the tests, and a publish that waits
-// for every test job. Read as text: Node comes with no YAML parser.
+// for every test job. Read as text: Node comes with no YAML parser. And
+// what the tests need where CI runs them: a browser they can start.
 
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
+const os = require("node:os");
 const path = require("node:path");
+const { spawnSync } = require("node:child_process");
 const test = require("node:test");
+const { partedTemp, roomlessTemp, noBrowserHere } = require("./temp-skip");
 
 const read = (name) => fs.readFileSync(path.join(__dirname, "..", ".github", "workflows", name), "utf8");
 
@@ -29,4 +33,64 @@ test("publish.yml publishes only once every test job has passed, and only a tag 
   assert.match(text, /\n {2}publish:\n {4}needs: test\n/);
   assert.match(text, /test "\$\{GITHUB_REF_NAME#v\}" = "\$version"/);
   assert.ok(text.indexOf("Check the tag matches the version") < text.indexOf("npm publish --provenance"), "the tag is checked before the publish");
+});
+
+// GitHub's runners set CI and come with Google Chrome (see test.yml). The
+// tests that start a browser are skipped where none is found or none can be
+// started from the temp folder (temp-skip.js noBrowserHere), so a runner
+// without one would pass with every one of them skipped. On CI that fails
+// here; elsewhere they are skipped, and so is this test. CI is taken as set
+// when it holds anything but "", "0" or "false".
+const onCi = (env) => !["", "0", "false"].includes(String(env.CI || "").trim().toLowerCase());
+
+test("on CI a browser is found and can be started from the temp folder, so no test that starts one is skipped there", { skip: !onCi(process.env) && "not on CI" }, (t) => {
+  const why = noBrowserHere();
+  assert.equal(why, false, `${why}, so every test that starts a browser would be skipped and the run would pass: give the job Google Chrome, as GitHub's runners come with, and a temp folder the browser is started from`);
+  // Which browser the tests ran with, as a test that fails on what Chrome
+  // does is read against its version.
+  const { findChrome } = require("../skills/easybrandkit/scripts/lib/chrome");
+  const browser = findChrome();
+  const version = spawnSync(browser, ["--version"], { encoding: "utf8", timeout: 30_000 });
+  t.diagnostic(`the tests' browser is ${browser}, ${String(version.stdout || "").trim() || "which did not say its version"}`);
+});
+
+// The test above in a test runner of its own, with the environment of a
+// runner of CI or of a machine elsewhere: CHROME_PATH names Node itself,
+// which findChrome takes for a browser found, or a file that is not there,
+// and TMPDIR is this process's temp folder or a folder in it whose path
+// holds a ":", from which the kit starts no browser on Linux.
+test("a run on CI that finds no browser, or none it can start from its temp folder, fails and says why, and one that finds one passes, as one elsewhere does", { skip: partedTemp || roomlessTemp, timeout: 120_000 }, (t) => {
+  const temp = path.resolve(os.tmpdir());
+  const own = fs.mkdtempSync(path.join(temp, "ebk-ci-"));
+  t.after(() => fs.rmSync(own, { recursive: true, force: true }));
+  const missing = path.join(own, "no-browser");
+  const run = (env, tmp = temp) => {
+    const all = { ...process.env, TMPDIR: tmp };
+    // Node runs no test file from inside another one while this is set.
+    delete all.NODE_TEST_CONTEXT;
+    for (const name of ["CI", "CHROME_PATH"]) delete all[name];
+    Object.assign(all, env);
+    const ran = spawnSync(process.execPath, ["--test", "--test-reporter=tap", "--test-name-pattern=^on CI ", __filename], { env: all, encoding: "utf8", timeout: 60_000 });
+    const said = `${ran.stdout}${ran.stderr}`;
+    const line = String(ran.stdout).split("\n").find((one) => /^(not )?ok \d+ - on CI /.test(one));
+    assert.ok(line, `the test of CI did not run (${JSON.stringify(env)}):\n${said}`);
+    return { status: ran.status, failed: line.startsWith("not ok"), skip: (line.match(/ # SKIP (.*)$/) || [])[1] || "", said };
+  };
+  const none = run({ CI: "true", CHROME_PATH: missing });
+  assert.deepEqual([none.status, none.failed], [1, true], none.said);
+  assert.ok(none.said.includes("no Chrome, Chromium, Edge or Brave installed, so every test that starts a browser would be skipped and the run would pass"), none.said);
+  const found = run({ CI: "true", CHROME_PATH: process.execPath });
+  assert.deepEqual([found.status, found.failed, found.skip], [0, false, ""], found.said);
+  assert.ok(found.said.includes(`the tests' browser is ${process.execPath}, ${process.version}`), found.said);
+  if (process.platform === "linux") {
+    const colon = path.join(own, "a:b");
+    fs.mkdirSync(colon);
+    const parted = run({ CI: "1", CHROME_PATH: process.execPath }, colon);
+    assert.deepEqual([parted.status, parted.failed], [1, true], parted.said);
+    assert.ok(parted.said.includes("has a : in it, which parts the folders of PATH, so the browser is not started from it, so every test that starts a browser would be skipped and the run would pass"), parted.said);
+  }
+  for (const env of [{}, { CI: "" }, { CI: "0" }, { CI: "false" }, { CI: " False " }]) {
+    const elsewhere = run({ ...env, CHROME_PATH: missing });
+    assert.deepEqual([elsewhere.status, elsewhere.failed, elsewhere.skip], [0, false, "not on CI"], `${JSON.stringify(env)}\n${elsewhere.said}`);
+  }
 });

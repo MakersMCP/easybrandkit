@@ -1,7 +1,7 @@
 "use strict";
 
-// The kit's own proxy (see lib/proxy.js), which every request of the run's
-// browser goes through, without a browser: what it takes, what it refuses
+// The kit's own proxy (see lib/proxy.js), which every request the run's
+// browser sends goes through, without a browser: what it takes, what it refuses
 // and keeps, and that it connects only to the addresses the rule took.
 
 const assert = require("node:assert/strict");
@@ -166,6 +166,147 @@ test("a tunnel the rule takes carries its bytes both ways to the address it took
   assert.deepEqual(proxy.refused, []);
 });
 
+// A browser can give a tunnel up at any point of it: Chrome closes its
+// connections as it builds its certificate verifier anew, and the run then
+// asks for its page once more (see chrome.js navigate). The proxy keeps
+// nothing of such a tunnel, as nothing failed that the run should hear of:
+// not while the rule judges its address, not while the proxy connects, and
+// not once it carries bytes. A connection the proxy has not begun for one
+// that has gone is not begun at all. Each client closes in both of the
+// ways a browser's end can close: with its FIN, and with a reset.
+test("a client that closes its end of a tunnel while the rule judges its address, while the proxy connects, or once the tunnel carries bytes, leaves nothing in what the proxy keeps for the run", { timeout: 30_000 }, async (t) => {
+  const echo = net.createServer((socket) => {
+    socket.on("error", () => {});
+    socket.pipe(socket);
+  });
+  echo.listen(0, "127.0.0.1");
+  await once(echo, "listening");
+  t.after(() => echo.close());
+  // The rule takes every address, once the test lets it answer.
+  let answer = () => {};
+  const asked = [];
+  const proxy = await startProxy({
+    route: async (raw) => {
+      asked.push(raw);
+      if (raw.startsWith("https://judged.test")) await new Promise((resolve) => (answer = resolve));
+      return { why: "", addresses: ["93.184.216.35"] };
+    },
+  });
+  t.after(() => proxy.close());
+  // Where the proxy connects: the echo server, for echo.test; a connection
+  // that is made when the test says, for held.test, failing as one to a
+  // port where nothing listens; and port 9, where nothing does, for the
+  // rest.
+  const dials = [];
+  const held = [];
+  t.mock.method(dialLib.wire, "dial", (address, port, name) => {
+    dials.push(name);
+    if (name === "held.test") {
+      const socket = new net.Socket();
+      held.push(socket);
+      return socket;
+    }
+    return net.connect({ host: "127.0.0.1", port: name === "echo.test" ? echo.address().port : 9 });
+  });
+  const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+  const waitFor = async (done, what) => {
+    for (let waited = 0; !done(); waited += 10) {
+      if (waited > 5_000) assert.fail(`${what} did not happen in 5 s`);
+      await pause(10);
+    }
+  };
+  const ask = (authority) => {
+    const client = net.connect(proxy.port, "127.0.0.1", () => client.write(`CONNECT ${authority} HTTP/1.1\r\nHost: ${authority}\r\n\r\n`));
+    client.on("error", () => {});
+    return client;
+  };
+  const close = (client, how) => {
+    if (how === "reset") client.resetAndDestroy();
+    else client.destroy();
+    return once(client, "close");
+  };
+  for (const how of ["fin", "reset"]) {
+    // While the rule judges the address: the proxy then makes no
+    // connection.
+    const judged = ask(`judged.test:${how === "fin" ? 443 : 8443}`);
+    await waitFor(() => asked.length === (how === "fin" ? 1 : 3), "the rule's question");
+    await close(judged, how);
+    await pause(50);
+    answer();
+    await pause(100);
+    assert.ok(!dials.includes("judged.test"), `a connection for a client that had gone (${how}): ${dials.join(" ")}`);
+    // While the proxy connects: the connection fails once the client has
+    // gone.
+    const connecting = ask("held.test:443");
+    await waitFor(() => held.length === (how === "fin" ? 1 : 2), "the proxy's connection");
+    await close(connecting, how);
+    await pause(50);
+    held[held.length - 1].destroy(Object.assign(new Error("connect ECONNREFUSED 93.184.216.35:443"), { code: "ECONNREFUSED", syscall: "connect" }));
+    await pause(100);
+  }
+  // Once the tunnel carries bytes: the start of a TLS hello, then the
+  // client is gone.
+  for (const how of ["fin", "reset"]) {
+    const { line, socket } = await tunnel(proxy, "echo.test:443");
+    assert.equal(line, "HTTP/1.1 200 Connection Established");
+    socket.on("error", () => {});
+    socket.write(Buffer.from([0x16, 0x03, 0x01, 0x02, 0x00, 0x01]));
+    await once(socket, "data");
+    await close(socket, how);
+    await pause(100);
+  }
+  assert.deepEqual(proxy.failed, []);
+  assert.equal(proxy.failedCount, 0);
+  assert.deepEqual(proxy.refused, []);
+  assert.deepEqual(asked, ["https://judged.test/", "https://held.test/", "https://judged.test:8443/", "https://held.test/", "https://echo.test/", "https://echo.test/"]);
+});
+
+// A client that ends its side of a tunnel with its FIN alone, before the
+// tunnel is made, gets the proxy's end at once: the proxy kept its side
+// open until the run's end, a socket of the run's for each tunnel a browser
+// gave up so.
+test("a client that sends its FIN alone while the rule judges its address, or while the proxy connects, has the proxy end its side of the tunnel at once, and leaves nothing in what the proxy keeps", { timeout: 30_000 }, async (t) => {
+  let answer = () => {};
+  const proxy = await startProxy({
+    route: async (raw) => {
+      if (raw.startsWith("https://judged.test")) await new Promise((resolve) => (answer = resolve));
+      return { why: "", addresses: ["93.184.216.35"] };
+    },
+  });
+  t.after(() => proxy.close());
+  // A connection that is never made, as to a host that does not answer.
+  const dials = [];
+  t.mock.method(dialLib.wire, "dial", (address, port, name) => {
+    dials.push(name);
+    const socket = new net.Socket();
+    t.after(() => socket.destroy());
+    return socket;
+  });
+  const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+  // The client's FIN once the proxy has its request, then what it gets back
+  // within 2 s: the proxy's end, and no line of an answer.
+  const halfClose = async (authority, then = () => {}) => {
+    const client = net.connect({ port: proxy.port, host: "127.0.0.1", allowHalfOpen: true }, () => client.write(`CONNECT ${authority} HTTP/1.1\r\nHost: ${authority}\r\n\r\n`));
+    client.on("error", () => {});
+    t.after(() => client.destroy());
+    const got = [];
+    client.on("data", (data) => got.push(String(data).split("\r\n")[0]));
+    const ended = new Promise((resolve) => client.once("end", () => resolve(true)));
+    await pause(200);
+    client.end();
+    then();
+    const at = await Promise.race([ended, pause(2_000).then(() => false)]);
+    return { ended: at, got };
+  };
+  assert.deepEqual(await halfClose("judged.test:443", () => setTimeout(() => answer(), 50)), { ended: true, got: [] }, "while the rule judges its address");
+  assert.deepEqual(dials, [], "no connection for a client that had gone");
+  assert.deepEqual(await halfClose("held.test:443"), { ended: true, got: [] }, "while the proxy connects");
+  assert.deepEqual(dials, ["held.test"]);
+  assert.deepEqual(proxy.failed, []);
+  assert.equal(proxy.failedCount, 0);
+  assert.deepEqual(proxy.refused, []);
+});
+
 test("an address the rule took that is an IP address is connected to as it is, and a request it cannot make is ended unanswered and kept", async (t) => {
   const port = await serve(t, (req, res) => res.end("ok"));
   const dials = dialHere(t, { "93.184.216.34:80": port, "93.184.216.36:80": 9 });
@@ -228,6 +369,44 @@ test("the proxy keeps 50 refused addresses, each once, and says there were more"
   for (let i = 0; i < 52; i++) await viaProxy(proxy, `http://10.0.0.${i}/`);
   assert.equal(proxy.refused.length, 50);
   assert.equal(proxy.refusedMore, true);
+});
+
+// The proxy keeps an address once a page: a request the browser made by
+// itself before the kit opened a page, as Chrome's updater's tunnel to its
+// host, does not hide a page's request for the same host and port, which
+// the kit's notes then name. An address refused on two pages is named once,
+// with the first page that asked for it.
+test("a refused address is kept once a page, so the browser's own request for it before any page does not hide the page's from the notes", async (t) => {
+  const { proxyNotes } = require("../skills/easybrandkit/scripts/lib/chrome");
+  dialHere(t);
+  const proxy = await startProxy(ruleOf(() => null));
+  t.after(() => proxy.close());
+  const refuse = async (authority) => {
+    const { line, socket } = await tunnel(proxy, authority);
+    socket.destroy();
+    assert.equal(line, "HTTP/1.1 403 Forbidden", authority);
+  };
+  await refuse("10.0.0.1:443");
+  proxy.reading = "https://acme.example/";
+  await refuse("10.0.0.1:443");
+  await refuse("10.0.0.1:443");
+  proxy.reading = "https://acme.example/pricing";
+  await refuse("10.0.0.1:443");
+  assert.deepEqual(proxy.refused.map(({ what, page }) => [what, page]), [
+    ["10.0.0.1:443", ""],
+    ["10.0.0.1:443", "https://acme.example/"],
+    ["10.0.0.1:443", "https://acme.example/pricing"],
+  ]);
+  assert.deepEqual(proxyNotes(proxy.refused, proxy.refusedMore), ["While easybrandkit read https://acme.example/, the browser asked for 10.0.0.1:443, which is not on the public internet: it was not reached."]);
+  // With the list full, a page's refusal of an address the notes name
+  // already is no address more; one the notes do not name is.
+  for (let i = 2; proxy.refused.length < 50; i++) await refuse(`10.0.0.${i}:443`);
+  proxy.reading = "https://acme.example/about";
+  await refuse("10.0.0.1:443");
+  assert.equal(proxy.refusedMore, false, "an address the notes name already");
+  await refuse("10.0.1.1:443");
+  assert.equal(proxy.refusedMore, true, "an address the notes do not name");
+  assert.equal(proxy.refused.length, 50);
 });
 
 // A server of the test's own that reads each request a connection carries,

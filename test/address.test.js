@@ -1244,6 +1244,60 @@ test("route gives the addresses a connection may go to, every address the lookup
   assert.equal(asked.filter((host) => host === "www.acme.com").length, 1);
 });
 
+// The kit's browser sends what it asks update.googleapis.com for past the
+// kit's proxy, where the name is not found, so the browser can read nothing
+// there (see launch in chrome.js). The rule takes no address on that host:
+// not as the address given, not on any port, however the host is written,
+// and not for a request the kit makes itself, with no lookup and in words
+// that say why. A host that only looks like it is judged as any other.
+test("nothing on update.googleapis.com, where Chrome's own reports go, is opened: the address given there, every port and way of writing that host, and a request the kit makes itself are refused in words that say why, with no lookup, and a host that only looks like it is judged as any other", async (t) => {
+  const asked = [];
+  t.mock.method(dns.promises, "lookup", async (host) => {
+    asked.push(host);
+    return [{ address: "93.184.216.34", family: 4 }];
+  });
+  const why = "is on update.googleapis.com, where easybrandkit's browser opens nothing because Chrome's own reports go there";
+  const written = [
+    "https://update.googleapis.com/",
+    "https://update.googleapis.com/service/update2/json",
+    "http://update.googleapis.com/",
+    "http://update.googleapis.com:8081/",
+    "https://update.googleapis.com:8443/",
+    "https://UPDATE.GoogleAPIs.com/",
+    "https://update.googleapis.com./",
+    "https://update.googleapis.com../",
+    "https://user:secret@update.googleapis.com/",
+    "https://update%2Egoogleapis.com/",
+  ];
+  for (const given of ["https://update.googleapis.com/", "https://acme.com/", "http://localhost:3000/", null]) {
+    const guard = guardFor(given);
+    for (const raw of written) {
+      assert.equal(await guard.judge(raw), why, `${given}: ${raw}`);
+      assert.deepEqual(await guard.route(raw), { why, addresses: [] }, `${given}: ${raw}`);
+    }
+    await assert.rejects(guard.addressesFor("https://update.googleapis.com/robots.txt"), (err) => err.code === "ENOTPUBLIC" && err.message === `https://update.googleapis.com/robots.txt ${why}`, String(given));
+  }
+  assert.deepEqual(asked, [], "no name was looked up");
+  const guard = guardFor("https://acme.com/");
+  for (const raw of ["https://sub.update.googleapis.com/", "https://xupdate.googleapis.com/", "https://update.googleapis.com.example/", "https://googleapis.com/", "https://142.250.1.1/"]) assert.equal(await guard.judge(raw), "", raw);
+});
+
+// The README's Limits and SKILL.md quote the last lines of a run given an
+// address on that host and of one whose page led there in the words the
+// rule gives (kit.test.js holds that a run ends in them).
+test("the README and SKILL.md quote the last lines of a run given an address on update.googleapis.com, or led there, in the words the rule gives", () => {
+  const fs = require("node:fs");
+  const path = require("node:path");
+  const { REPORTS_HOST, ON_REPORTS_HOST } = require("../skills/easybrandkit/scripts/lib/address");
+  const flat = (file) => fs.readFileSync(path.join(__dirname, "..", file), "utf8").replace(/\s+/g, " ");
+  const readme = flat("README.md");
+  assert.ok(readme.includes(`\`https://${REPORTS_HOST}/ ${ON_REPORTS_HOST}, so no kit was made.\``), "README: an address given there");
+  assert.ok(readme.includes(`\`https://acme.com/ led to https://${REPORTS_HOST}/, which ${ON_REPORTS_HOST}, so no kit was made.\``), "README: a page led there");
+  const skill = flat("skills/easybrandkit/SKILL.md");
+  assert.ok(skill.includes(`\`<url> ${ON_REPORTS_HOST}, so no kit was made.\``), "SKILL.md: an address given there");
+  assert.ok(skill.includes(`\`<url> led to <address>, which is on ${REPORTS_HOST}, ...\``), "SKILL.md: a page led there");
+});
+
 test("MAKERSMCP_REFUSE_ADDRESSES is refused for every address a run opens, the one given and its own pages included, by the setting's name", async (t) => {
   t.mock.method(dns.promises, "lookup", async (host) => {
     if (host === "vm.acme.com") return [{ address: "185.137.215.163", family: 4 }];

@@ -18,15 +18,15 @@ const { once, EventEmitter } = require("node:events");
 const { Readable } = require("node:stream");
 const { pickPages, robotsRules, robotsAllow, readRobots, pageLines, readModel, writeFacts, readFactPages, FACT_FILES } = require("../skills/easybrandkit/scripts/lib/facts");
 const { makeKit } = require("../skills/easybrandkit/scripts/lib/kit");
-const { findChrome, launch, openPage, navigate, inOwnWorld } = require("../skills/easybrandkit/scripts/lib/chrome");
+const { launch, openPage, navigate, inOwnWorld } = require("../skills/easybrandkit/scripts/lib/chrome");
 const { setTimeLimit } = require("../skills/easybrandkit/scripts/lib/time");
 const { guardFor } = require("../skills/easybrandkit/scripts/lib/address");
 const dialLib = require("../skills/easybrandkit/scripts/lib/dial");
-const { partedTemp, roomlessTemp } = require("./temp-skip");
+const { noBrowserHere } = require("./temp-skip");
 const { withoutBusyNotes } = require("./busy-notes");
 const { endsInTime } = require("./ends-in-time");
 
-const noBrowser = (!findChrome() && "no Chrome, Chromium, Edge or Brave installed") || partedTemp || roomlessTemp;
+const noBrowser = noBrowserHere();
 const CLI = path.resolve(__dirname, "../skills/easybrandkit/scripts/easybrandkit.js");
 
 // robots.txt as a site answers it to the kit's own request for it, over
@@ -570,6 +570,64 @@ test("a page that trips the rules costs its claims, and a page of many backticks
   const ticks = model("https://acme.test/", [el("p", {}, "` x ".repeat(190000))]);
   await writeFacts(dir, { name: "Acme", site: "https://acme.test/", generator: "easybrandkit 0.0.0", pages: [page("home", ticks)] });
   assert.match(fs.readFileSync(path.join(dir, "pages", "home.md"), "utf8"), /\n```text\n/);
+});
+
+// A page read for its facts without files of its own that the browser lost
+// as their connections were closed under it (see readFactPages): FACTS.md,
+// facts.json and the summary's notes name the page and the files, three at
+// most and how many more, say what its facts may hold or lack and to run it
+// again. With none lost, nothing of it is said, and facts.json has no lost.
+test("a page read without files the browser lost is named in FACTS.md, facts.json and the summary's notes with those files, and the words say to run it again", async (t) => {
+  const { factsNotes } = require("../skills/easybrandkit/scripts/lib/facts");
+  const dir = fs.mkdtempSync(path.join(path.resolve(os.tmpdir()), "easybrandkit-facts-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  setTimeLimit(120_000);
+  const home = page("home", model("https://acme.test/", [el("p", {}, "Acme sends email that sells.")]));
+  const pricing = page("pricing", model("https://acme.test/pricing", [el("p", {}, "Pro is $12 per month.")]));
+  const lost = [
+    { role: "home", url: "https://acme.test/", files: [{ kind: "script", file: "https://acme.test/app.js", error: "net::ERR_CONNECTION_CLOSED" }], more: 0 },
+    {
+      role: "pricing",
+      url: "https://acme.test/pricing",
+      files: [
+        { kind: "style sheet", file: "https://cdn.acme.test/site_2.css", error: "net::ERR_CONNECTION_CLOSED" },
+        { kind: "script", file: "https://cdn.acme.test/plans.js", error: "net::ERR_SOCKET_NOT_CONNECTED" },
+        { kind: "data", file: "https://acme.test/plans.json", error: "net::ERR_NETWORK_CHANGED" },
+      ],
+      more: 2,
+    },
+  ];
+  const facts = await writeFacts(dir, { name: "Acme", site: "https://acme.test/", generator: "easybrandkit 0.0.0", pages: [home, pricing], skipped: [], lost });
+  assert.deepEqual(facts.lost, lost);
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(dir, "facts.json"), "utf8")).lost, lost);
+  const one = "was read without its script https://acme.test/app.js (net::ERR_CONNECTION_CLOSED), as its connection was closed under the browser, so its facts may lack what that file brings or hold text it hides. Run it again.";
+  const many = "was read without its style sheet https://cdn.acme.test/site_2.css (net::ERR_CONNECTION_CLOSED), its script https://cdn.acme.test/plans.js (net::ERR_SOCKET_NOT_CONNECTED), the data https://acme.test/plans.json its script asked for (net::ERR_NETWORK_CHANGED) and 2 more of its files, as their connections were closed under the browser, so its facts may lack what those files bring or hold text they hide. Run it again.";
+  // FACTS.md sets the page's address as a link and the rest as plain text.
+  const plain = (text) => text.replace(/_/g, "\\_");
+  const md = fs.readFileSync(path.join(dir, "FACTS.md"), "utf8");
+  assert.ok(md.includes(`\n\nThe home page, <https://acme.test/>, ${plain(one)}\n\nThe pricing page, <https://acme.test/pricing>, ${plain(many)}\n`), md);
+  assert.deepEqual(factsNotes({ ...facts, skipped: [{ role: "about", url: "https://acme.test/about", reason: "it answered 404" }], claimsError: "the rules took too long" }), [
+    "Did not read https://acme.test/about: it answered 404.",
+    `The home page, https://acme.test/, ${one}`,
+    `The pricing page, https://acme.test/pricing, ${many}`,
+    "Could not list the claims of https://acme.test/: the rules took too long.",
+  ]);
+  const none = await writeFacts(dir, { name: "Acme", site: "https://acme.test/", generator: "easybrandkit 0.0.0", pages: [home], skipped: [] });
+  assert.equal("lost" in none, false);
+  assert.equal("lost" in JSON.parse(fs.readFileSync(path.join(dir, "facts.json"), "utf8")), false);
+  assert.doesNotMatch(fs.readFileSync(path.join(dir, "FACTS.md"), "utf8"), /was read without/);
+  assert.deepEqual(factsNotes(none), []);
+  // What readFactPages keeps of a page's lost files: the first three by
+  // address, and how many more; nothing for a page that lost none.
+  const { lostEntry, lostLine } = require("../skills/easybrandkit/scripts/lib/facts");
+  const file = (name) => ({ kind: "script", file: `https://acme.test/${name}.js`, error: "net::ERR_CONNECTION_CLOSED" });
+  assert.deepEqual(lostEntry("about", "https://acme.test/about", [file("d"), file("b"), file("e"), file("a"), file("c")]), { role: "about", url: "https://acme.test/about", files: [file("a"), file("b"), file("c")], more: 2 });
+  assert.deepEqual(lostEntry("about", "https://acme.test/about", [file("b"), file("a")]), { role: "about", url: "https://acme.test/about", files: [file("a"), file("b")], more: 0 });
+  assert.equal(lostEntry("about", "https://acme.test/about", []), null);
+  // The README's Limits quote such a line as the summary gives it.
+  const readme = fs.readFileSync(path.join(__dirname, "..", "README.md"), "utf8").replace(/\s+/g, " ");
+  const line = lostLine({ role: "pricing", url: "https://acme.com/pricing", files: [{ kind: "style sheet", file: "https://acme.com/pricing.css", error: "net::ERR_CONNECTION_CLOSED" }], more: 0 });
+  assert.ok(readme.includes(`as in \`${line}\``), line);
 });
 
 test("what a page says stays out of FACTS.md and facts.json with its control characters", async (t) => {

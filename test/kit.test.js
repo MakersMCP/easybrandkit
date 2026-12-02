@@ -29,7 +29,7 @@ const { guardFor } = require("../skills/easybrandkit/scripts/lib/address");
 const proxyLib = require("../skills/easybrandkit/scripts/lib/proxy");
 const dialLib = require("../skills/easybrandkit/scripts/lib/dial");
 const { storeAnswers } = require("./store-answers");
-const { partedTemp, roomlessTemp, roomlessIn } = require("./temp-skip");
+const { partedTemp, roomlessTemp, roomlessIn, noBrowserHere } = require("./temp-skip");
 const { withoutBusyNotes, withoutUndrawnCard, withoutWordsNote, cardTimedOut, drawingCard } = require("./busy-notes");
 const { endsInTime } = require("./ends-in-time");
 
@@ -41,7 +41,7 @@ const CLI = path.resolve(__dirname, "../skills/easybrandkit/scripts/easybrandkit
 // Each test starts with the settings for the browser this file started
 // with: a test whose cleanup failed part way, before it gave them back,
 // would leave its stand-in browser to every test after it.
-const BROWSER_SETTINGS = ["CHROME_PATH", "STAND_IN_BROWSER", "STAND_IN_RELAY", "STAND_IN_ARGS", "STAND_IN_DROP", "STAND_IN_LOG", "STAND_IN_LOCAL_STATE"];
+const BROWSER_SETTINGS = ["CHROME_PATH", "STAND_IN_BROWSER", "STAND_IN_RELAY", "STAND_IN_ARGS", "STAND_IN_DROP", "STAND_IN_LOG", "STAND_IN_LOCAL_STATE", "STAND_IN_ASKED"];
 const STARTED_WITH = Object.fromEntries(BROWSER_SETTINGS.map((name) => [name, process.env[name]]));
 test.beforeEach(() => {
   setTimeLimit(120_000);
@@ -51,7 +51,7 @@ test.beforeEach(() => {
   }
 });
 const LIB = path.resolve(__dirname, "../skills/easybrandkit/scripts/lib");
-const noBrowser = (!findChrome() && "no Chrome, Chromium, Edge or Brave installed") || partedTemp || roomlessTemp;
+const noBrowser = noBrowserHere();
 
 // A value written into a shell script as one word, whatever it holds, as a
 // temp folder's path with a space, a quote or a $ in it: in single quotes,
@@ -360,7 +360,7 @@ test("a page's text cannot hold the thread that answers Ctrl-C and the run's own
     ["one long site name on many elements", `many(20000, () => ({ name: "META", parent: 1, attrs: { property: "og:site_name", content: long } }))`, ""],
     ["one long attribute name on many elements", `many(20000, () => ({ name: "DIV", parent: 2, attrs: { [longName]: "1" } }))`, ""],
     ["one long script address on many elements", `many(40000, () => ({ name: "SCRIPT", parent: 1, attrs: { src: long } }))`, ""],
-    ["one long address on many images", `many(20000, () => ({ name: "IMG", parent: 2, attrs: { src: longAddress, alt: "Acme logo" } }))`, ""],
+    ["one long address on many images", `many(20000, () => ({ name: "IMG", parent: 2, attrs: { src: longAddress, alt: "Acme logo" } }))`, `if (page.marks.length !== 1 || page.marks[0].copies.length !== 5) throw new Error("copies kept: " + JSON.stringify(page.marks.map((mark) => (mark.copies || []).length)));`],
     ["one long address on the links around many images", `[{ name: "A", parent: 2, attrs: { href: longAddress } }, ...many(20000, (i) => ({ name: "IMG", parent: 3, attrs: { src: "/a" + i + ".png", alt: "acme" } }))]`, ""],
     ["one link of slashes on many links", `many(40000, () => ({ name: "A", parent: 2, attrs: { href: slashes } }))`, ""],
     ["one label on many images under a site name of many words", `[{ name: "META", parent: 1, attrs: { property: "og:site_name", content: fiftyWords } }, ...many(40000, () => ({ name: "IMG", parent: 2, attrs: { alt: label, title: label, "aria-label": label } }))]`, ""],
@@ -1138,7 +1138,25 @@ function ended(pid) {
 // each call's method is added to, with " session" after one sent to a tab.
 // A page it is told to open is asked for through the proxy its arguments
 // name, as a browser asks for it, and the call answered once that is done.
+// For a Page.navigate a rule can also be the browser's error text, as
+// "net::ERR_CONNECTION_CLOSED": the page is not asked for, as when the
+// browser's own connection was closed before it reached the proxy, and the
+// call is answered with that text; "through:" and the text, for a page asked
+// for through the proxy and then answered with it; or "past:" and the text,
+// for one asked of the proxy's port as an address of its own, as a browser
+// that goes past the proxy asks it. A Runtime.evaluate whose rule is "udp"
+// sends a datagram to the STUN port its expression names before it is
+// answered, as a browser whose WebRTC sends UDP past the proxy does.
+// STAND_IN_ASKED names a file the address of each Page.navigate is added to.
+// Each Page.navigate is told as a request the tab sends
+// (Network.requestWillBeSent) as it comes, also one never answered, as a
+// browser tells the request of a navigation it starts. It reads its calls as
+// a socket, which its process can end beside: read as a file, on Node 22,
+// the read waited in a thread that process.exit waits for, so "exit" ended
+// nothing, and each close of a stand-in waited the kit's 9 s for a browser
+// to quit before the kit killed it.
 const ANSWERER = `"use strict";
+const dgram = require("dgram");
 const fs = require("fs");
 const http = require("http");
 const rules = JSON.parse(process.env.STAND_IN_ANSWERS || "{}");
@@ -1149,22 +1167,36 @@ const results = { "Browser.getVersion": { product: "StandIn/1", userAgent: "Stan
 const out = fs.createWriteStream(null, { fd: 4 });
 const asked = {};
 let rest = "";
-fs.createReadStream(null, { fd: 3 }).on("data", (chunk) => {
+new (require("net").Socket)({ fd: 3, readable: true, writable: false }).on("data", (chunk) => {
   const parts = (rest + chunk).split("\\0");
   rest = parts.pop();
   for (const part of parts) {
     const { id, method, sessionId, params } = JSON.parse(part);
     if (log) fs.appendFileSync(log, method + (sessionId ? " session" : "") + "\\n");
+    if (method === "Page.navigate" && process.env.STAND_IN_ASKED) fs.appendFileSync(process.env.STAND_IN_ASKED, String(params && params.url) + "\\n");
     const rule = [].concat(method in rules ? rules[method] : 0);
     asked[method] = (asked[method] || 0) + 1;
+    if (method === "Page.navigate") out.write(JSON.stringify({ method: "Network.requestWillBeSent", sessionId, params: { requestId: "r" + asked[method], loaderId: "r" + asked[method], type: "Document", frameId: "x", request: { url: String(params && params.url) } } }) + "\\0");
     const now = rule[Math.min(asked[method], rule.length) - 1];
     if (now === "never") continue;
     // It preloads no page, as a browser started with the kit's profile does.
     if (method === "Preload.enable" && now !== "error") out.write(JSON.stringify({ method: "Preload.preloadEnabledStateUpdated", sessionId, params: { disabledByPreference: true } }) + "\\0");
-    const reply = () => out.write(JSON.stringify(now === "error" ? { id, error: { code: -32000, message: "Not allowed" } } : { id, result: results[method] || {} }) + "\\0", () => now === "exit" && process.exit(0));
-    const opens = method === "Page.navigate" && proxy && params && /^https?:/.test(String(params.url || ""));
+    const said = typeof now === "string" && /^(through:|past:)?net::/.test(now) ? now : "";
+    const errorText = said.replace(/^(through|past):/, "");
+    const reply = () => out.write(JSON.stringify(now === "error" ? { id, error: { code: -32000, message: "Not allowed" } } : { id, result: errorText ? { frameId: "x", loaderId: "l", errorText } : results[method] || {} }) + "\\0", () => now === "exit" && process.exit(0));
+    const opens = method === "Page.navigate" && proxy && params && /^https?:/.test(String(params.url || "")) && !said.startsWith("net::");
+    const stun = now === "udp" && /stun:127\\.0\\.0\\.1:(\\d+)/.exec(String(params && params.expression));
+    if (stun) {
+      const udp = dgram.createSocket("udp4");
+      udp.send("stand-in", Number(stun[1]), "127.0.0.1", () => {
+        udp.close();
+        reply();
+      });
+      continue;
+    }
     const answer = !opens ? reply : () => {
-      const req = http.request({ host: proxy.hostname.replace(/^\\[|\\]$/g, ""), port: proxy.port, path: params.url, headers: { host: new URL(params.url).host }, agent: false }, (res) => {
+      const page = new URL(params.url);
+      const req = http.request({ host: proxy.hostname.replace(/^\\[|\\]$/g, ""), port: proxy.port, path: said.startsWith("past:") ? page.pathname + page.search : params.url, headers: { host: page.host }, agent: false }, (res) => {
         res.resume();
         res.on("end", reply);
         res.on("error", reply);
@@ -1180,11 +1212,11 @@ fs.createReadStream(null, { fd: 3 }).on("data", (chunk) => {
 
 // The answerer above, for the stand-in browsers of a test: written into dir,
 // and named by STAND_IN_NODE and STAND_IN_ANSWERER, which the stand-ins run.
-// STAND_IN_ANSWERS and STAND_IN_LOG start unset.
+// STAND_IN_ANSWERS, STAND_IN_LOG and STAND_IN_ASKED start unset.
 function useAnswerer(t, dir) {
   const file = path.join(dir, "answerer.js");
   fs.writeFileSync(file, ANSWERER);
-  const names = ["STAND_IN_NODE", "STAND_IN_ANSWERER", "STAND_IN_ANSWERS", "STAND_IN_LOG"];
+  const names = ["STAND_IN_NODE", "STAND_IN_ANSWERER", "STAND_IN_ANSWERS", "STAND_IN_LOG", "STAND_IN_ASKED"];
   const env = Object.fromEntries(names.map((name) => [name, process.env[name]]));
   t.after(() => {
     for (const [name, value] of Object.entries(env)) {
@@ -1195,6 +1227,7 @@ function useAnswerer(t, dir) {
   Object.assign(process.env, { STAND_IN_NODE: process.execPath, STAND_IN_ANSWERER: file });
   delete process.env.STAND_IN_ANSWERS;
   delete process.env.STAND_IN_LOG;
+  delete process.env.STAND_IN_ASKED;
 }
 
 // What a stand-in runs to answer on its pipe, with its own arguments, which
@@ -1738,6 +1771,30 @@ test("a browser slow to start, to open a tab or to answer the connection to it i
   assert.deepEqual(fs.readdirSync(temp), [], "nothing is left in the temp folder");
 });
 
+// The stand-in browser of these tests ends as it answers the kit's request
+// to quit under its "exit" rule. Its read of the kit's pipe as a file held
+// its process from ending on Node 22, so the kit waited its 9 s for a
+// browser to quit and then killed it, at every close of a stand-in.
+test("a stand-in browser that ends as it answers the kit's request to quit is closed at once, far within the wait the kit gives a browser to quit", { skip: (process.platform === "win32" && "a shell script stands in for the browser") || partedTemp, timeout: 60_000 }, async (t) => {
+  const parent = fs.mkdtempSync(path.join(path.resolve(os.tmpdir()), "easybrandkit-out-"));
+  t.after(() => {
+    killBrowsers();
+    fs.rmSync(parent, { recursive: true, force: true });
+  });
+  useAnswerer(t, parent);
+  process.env.STAND_IN_ANSWERS = JSON.stringify({ "Browser.close": "exit" });
+  const chrome = path.join(parent, "chrome");
+  fs.writeFileSync(chrome, `#!/bin/sh\nexec ${ANSWER}\n`, { mode: 0o755 });
+  setEnv(t, { CHROME_PATH: chrome });
+  for (let i = 0; i < 2; i++) {
+    const browser = await launch({ width: 800, height: 600 });
+    const started = Date.now();
+    await browser.close();
+    const took = Date.now() - started;
+    assert.ok(took < 3_000, `the stand-in was closed ${took} ms after the kit asked it to quit`);
+  }
+});
+
 test("a profile whose Local State cannot be written, which turns the browser's own DNS over HTTPS off, stops the run before the browser starts: with no room, told as the temp folder's, and in any other way, in words that name it", { skip: (process.platform === "win32" && "a shell script stands in for the browser") || partedTemp }, async (t) => {
   const parent = fs.mkdtempSync(path.join(path.resolve(os.tmpdir()), "easybrandkit-out-"));
   const temp = path.join(parent, "temp");
@@ -1770,6 +1827,53 @@ test("a profile whose Local State cannot be written, which turns the browser's o
     assert.deepEqual(fs.readdirSync(temp), [], `${err.code}: the profile is removed`);
     assert.deepEqual(filesOf(dir), before);
   }
+});
+
+// The same for the profile's Preferences, which hold the browser's
+// downloads, preloading, signed exchanges, WebRTC and error pages: started
+// with Chrome's defaults, its error pages had it ask the kit's proxy for
+// Google's connectivity check, which the proxy sent on.
+test("a profile whose Preferences cannot be written, which keep the browser's error pages from asking Google, stops the run before the browser starts: with no room, told as the temp folder's, and in any other way, in words that name them", { skip: (process.platform === "win32" && "a shell script stands in for the browser") || partedTemp }, async (t) => {
+  const parent = fs.mkdtempSync(path.join(path.resolve(os.tmpdir()), "easybrandkit-out-"));
+  const temp = path.join(parent, "temp");
+  fs.mkdirSync(temp);
+  // A browser that keeps it was started, and then waits.
+  const started = path.join(parent, "started");
+  const chrome = path.join(parent, "chrome");
+  fs.writeFileSync(chrome, `#!/bin/sh\necho started >> ${sh(started)}\nexec sleep 60\n`, { mode: 0o755 });
+  setEnv(t, { TMPDIR: temp, CHROME_PATH: chrome });
+  t.after(() => {
+    killBrowsers();
+    fs.rmSync(parent, { recursive: true, force: true });
+  });
+  const dir = path.join(parent, "kit");
+  writeFiles(dir, EARLIER);
+  const before = filesOf(dir);
+  let failing = null;
+  const write = fs.writeFileSync;
+  t.mock.method(fs, "writeFileSync", function (file, ...rest) {
+    if (failing && path.basename(String(file)) === "Preferences" && String(file).startsWith(temp)) throw failing;
+    return write.call(this, file, ...rest);
+  });
+  const prefs = `chrome was not started: easybrandkit could not write the browser's Preferences, which keep its downloads in its throwaway profile and turn off its preloading, its signed exchanges, its WebRTC's UDP past the proxy and what its error pages ask Google, in ${temp}`;
+  for (const [err, said] of [
+    [Object.assign(new Error("EACCES: permission denied, open"), { code: "EACCES", errno: -13, syscall: "open" }), `${prefs}: permission denied (EACCES).`],
+    [Object.assign(new Error("EIO: i/o error, write"), { code: "EIO", errno: -5, syscall: "write" }), `${prefs}: i/o error (EIO).`],
+    [Object.assign(new Error("EMFILE: too many open files, open"), { code: "EMFILE", errno: -24, syscall: "open" }), `${prefs}: too many open files (EMFILE). This process has as many files open as it may: raise that limit, as ulimit -n does, and run it again.`],
+    [Object.assign(new Error("ENOSPC: no space left on device, write"), { code: "ENOSPC", errno: -28, syscall: "write" }), `The disk that holds the temp folder, ${temp}, is full (ENOSPC). Free some space on it, or set TMPDIR to a folder on another disk.`],
+  ]) {
+    failing = err;
+    await assert.rejects(makeKit("https://acme.example/", { dir, stores: false }), (got) => got.message === said && got.earlierKit === dir, err.code);
+    assert.equal(fs.existsSync(started), false, `${err.code}: the browser was not started`);
+    assert.deepEqual(fs.readdirSync(temp), [], `${err.code}: the profile is removed`);
+    assert.deepEqual(filesOf(dir), before);
+  }
+  // The README and SKILL.md name the Preferences among what of the profile
+  // stops the run before the browser starts, in the words of the last line.
+  const what = "which keep its downloads in the profile and turn off its preloading, its signed exchanges, its WebRTC's UDP past the proxy and what its error pages ask Google";
+  const read = (name) => fs.readFileSync(path.join(__dirname, "..", name), "utf8").replace(/\s+/g, " ");
+  assert.ok(read("README.md").includes(`A profile whose Local State, the setting that turns the browser's own DNS over HTTPS off, or whose Preferences, ${what}, cannot be written there in another way`), "README");
+  assert.ok(read("skills/easybrandkit/SKILL.md").includes(`means the kit could not make what it starts the browser with there, its stand-ins, the setting of its profile that turns its own DNS over HTTPS off, the Preferences of its profile, ${what}, or the folder in its profile that its downloads go into`), "SKILL.md");
 });
 
 test("what the browser is started with, that cannot be made as this process or the system has as many files open as they may, stops the run before the browser starts, saying to raise that limit or close some programs, where another temp folder would not help", { skip: (process.platform === "win32" && "a shell script stands in for the browser") || partedTemp }, async (t) => {
@@ -1819,7 +1923,7 @@ test("what the browser is started with, that cannot be made as this process or t
           ["downloads", `chrome was not started: easybrandkit could not make the folder the browser's downloads go into in ${temp}, which keeps the first bytes of a download out of your Downloads folder: file table overflow (ENFILE). ${close}`],
         ]
       : []),
-    ["proxy", `chrome was not started: easybrandkit could not start the proxy that every request of the browser goes through, on 127.0.0.1: too many open files (EMFILE). ${raise}`],
+    ["proxy", `chrome was not started: easybrandkit could not start the proxy the browser's requests go through, on 127.0.0.1: too many open files (EMFILE). ${raise}`],
   ]) {
     failing = what;
     await assert.rejects(makeKit("https://acme.example/", { dir, stores: false }), (got) => got.message === said && got.earlierKit === dir, what);
@@ -2723,6 +2827,24 @@ test("a deeper address whose home page fails is read as given and says so, and i
   assert.deepEqual(filesOf(dir), before);
 });
 
+// The browser's resolver rules as the kit gives them (see chrome.js launch).
+// Chrome reads only the last --host-resolver-rules it is given, so a relay
+// that gives rules of its own keeps these after its own, as the README asks
+// of a program that CHROME_PATH names: with its own alone, the browser
+// looked up the host of Chrome's own reports, which the kit sends past its
+// proxy, with the system's resolver, and connected to it past the proxy.
+const KIT_RESOLVER_RULES = "MAP * ^NOTFOUND, EXCLUDE 127.0.0.1";
+
+// The names the browser that wrote the net log file looked up itself, by
+// Chrome's own DNS client or by the system's resolver (see readNetLog),
+// once the log is seen to name both kinds of event.
+function namesLookedUp(file) {
+  const log = readNetLog(file);
+  for (const name of ["DNS_TRANSACTION", "HOST_RESOLVER_MANAGER_JOB"]) assert.ok(Object.hasOwn(log.constants.logEventTypes, name), `the log of ${log.chrome} names ${name}`);
+  const names = [...log.begun("DNS_TRANSACTION").filter((event) => event.params && event.params.hostname).map((event) => event.params.hostname), ...log.begun("HOST_RESOLVER_MANAGER_JOB").map((event) => String(event.params && event.params.host))];
+  return names.map((name) => `${name} (${log.chrome})`);
+}
+
 // Every connection of a run, the kit's proxy's and the kit's own requests',
 // goes to the addresses the kit's own lookup judged (see lib/dial.js), which
 // the lookups these tests mock put on the public internet. Here a name of
@@ -2733,10 +2855,10 @@ test("a deeper address whose home page fails is read as given and says so, and i
 // went; "close" for a server that takes the connection and closes it with
 // no answer, as a site down on that port, and 9 where nothing listens.
 // This machine's own names, as localhost, and an IP address are connected
-// to at the address the attempt is for; any other name, as the hosts of the
-// browser's own maker it asks for its updates, goes to port 9, so that none
-// reaches a server of the test's. dials keeps each attempt as host:port,
-// and the address it was for, none for a host that is an IP address.
+// to at the address the attempt is for; any other name the proxy is asked
+// for goes to port 9, so that none reaches a server of the test's. dials
+// keeps each attempt as host:port, and the address it was for, none for a
+// host that is an IP address.
 async function dialHere(t, at = () => null, names = /(^|\.)test$/) {
   const net = require("node:net");
   const closing = net.createServer((socket) => socket.destroy());
@@ -3442,6 +3564,2342 @@ test("a page that gives no answer in its time, or to which the browser makes no 
   await assert.rejects(navigate(tab(late, hop), "http://acme.test/"), (err) => !err.silent && err.outOfTime && err.pageFailed === `led to ${hop}, which did not answer` && err.message === `http://acme.test/ led to ${hop}, which did not answer before the run's time ran out, so no kit was made. Try again, or give it more time with --timeout.`);
 });
 
+// What the browser answers for an address whose connection was closed under
+// it before anything came, by the browser itself: as it builds its
+// certificate verifier anew, or as an address of the machine changes (see
+// CLOSED_UNDER in chrome.js).
+const CLOSED_UNDER = ["net::ERR_CONNECTION_CLOSED", "net::ERR_SOCKET_NOT_CONNECTED", "net::ERR_CERT_VERIFIER_CHANGED", "net::ERR_NETWORK_CHANGED"];
+
+// A turn of the event loop, in which navigate goes on with what it was
+// answered or told.
+const turn = () => new Promise((resolve) => setImmediate(resolve));
+
+// A tab that navigate opens address in, standing in for the browser's. The
+// kit's own openPage sets it up, as for a browser that preloads nothing, so
+// that the kit's own watch of the tab keeps what its page came from
+// (cdp.answer). The test answers each Page.navigate (reply, noAnswer) and
+// has the browser tell what it would (tell). A call that is not one of the
+// setup's, Page.navigate of address or Page.getNavigationHistory fails, in
+// words that name it, and so does a third Page.navigate; each is kept in
+// unexpected, but for a call a test answers itself (answers, by method).
+// open() starts navigate: outcome is how it ended, { now } or { error },
+// and ended whether it has; sent is the calls since, and given each
+// Page.navigate's time to answer. errorPage() has Chrome's error page for a
+// try come into the tab, standing for address or the address given, which
+// a second try waits for. histories are the answers of the next
+// Page.getNavigationHistory calls, an Error for a call that fails and a
+// promise for one answered when it settles, before the tab's usual one: the
+// page at address after about:blank.
+async function openingTab(address, { proxy = null } = {}) {
+  const { navigate } = require("../skills/easybrandkit/scripts/lib/chrome");
+  const listeners = {};
+  const waiting = [];
+  const setup = {
+    "Preload.enable": {},
+    "Preload.disable": {},
+    "Page.enable": {},
+    "Page.addScriptToEvaluateOnNewDocument": { identifier: "1" },
+    "Page.getFrameTree": { frameTree: { frame: { id: "main", loaderId: "blank", url: "about:blank" } } },
+    "Network.enable": {},
+    "Emulation.setDeviceMetricsOverride": {},
+    "Browser.getVersion": { userAgent: "Mozilla/5.0 Chrome/155.0.0.0" },
+    "Page.getNavigationHistory": { currentIndex: 1, entries: [{ url: "about:blank" }, { url: address }] },
+  };
+  const tell = (method, params = {}) => {
+    for (const listener of listeners[method] || []) listener(params);
+  };
+  const tab = {
+    sent: [],
+    given: [],
+    unexpected: [],
+    histories: [],
+    answers: {},
+    ended: false,
+    tell,
+    closed: new Promise(() => {}),
+    on(method, listener) {
+      (listeners[method] ||= []).push(listener);
+    },
+    send(method, params = {}, timeoutMs) {
+      tab.sent.push(method);
+      if (method === "Preload.enable") tell("Preload.preloadEnabledStateUpdated", { disabledByPreference: true });
+      if (method === "Page.getNavigationHistory" && tab.histories.length) {
+        const history = tab.histories.shift();
+        return history instanceof Error ? Promise.reject(history) : Promise.resolve(history);
+      }
+      if (method in setup) return Promise.resolve(setup[method]);
+      if (method in tab.answers) return tab.answers[method](params);
+      if (method === "Page.navigate" && params.url === address && tab.given.length < 2) {
+        tab.given.push(timeoutMs);
+        return new Promise((resolve, reject) => waiting.push({ resolve, reject }));
+      }
+      const what = method === "Page.navigate" ? `a Page.navigate of ${params.url} after ${tab.given.length}` : method;
+      tab.unexpected.push(what);
+      return Promise.reject(new Error(`the stand-in tab was not to get ${what}`));
+    },
+    async reply(errorText = "", loaderId = `try${tab.given.length}`) {
+      if (!waiting.length) assert.fail(`no Page.navigate waits for an answer; sent: ${tab.sent.join(", ")}`);
+      waiting.shift().resolve({ frameId: "main", loaderId, ...(errorText ? { errorText } : {}), isDownload: false });
+      await turn();
+    },
+    async noAnswer() {
+      waiting.shift().reject(Object.assign(new Error("Page.navigate timed out"), { timedOut: true }));
+      await turn();
+    },
+    // Chrome's error page for the navigation of loaderId comes into the
+    // tab, by default for the try answered last, standing for the address
+    // that failed (unreachable).
+    async errorPage(loaderId = `try${tab.given.length}`, unreachable = address) {
+      tell("Page.frameNavigated", { frame: { id: "main", loaderId, url: "chrome-error://chromewebdata/", unreachableUrl: unreachable } });
+      await turn();
+    },
+    open() {
+      tab.sent.length = 0;
+      tab.outcome = navigate(tab, address).then(
+        (now) => ({ now }),
+        (error) => ({ error }),
+      );
+      tab.outcome.then(() => (tab.ended = true));
+      return tab;
+    },
+  };
+  await openPage({ newTab: async () => "main", attach: async () => tab, proxy }, { width: 800, height: 600 });
+  return tab;
+}
+
+// The page of the tab's main frame comes, as the browser tells it: its
+// document's request and answer, and its commit.
+function pageComes(tab, address, loaderId) {
+  tab.tell("Network.requestWillBeSent", { requestId: loaderId, loaderId, type: "Document", frameId: "main", request: { url: address } });
+  tab.tell("Network.responseReceived", { requestId: loaderId, type: "Document", frameId: "main", response: { status: 200, url: address } });
+  tab.tell("Page.frameNavigated", { frame: { id: "main", loaderId, url: address } });
+}
+
+// The browser closes its connections as it builds its certificate verifier
+// anew, which Chrome 158 still did once as it started, and as an address of
+// the machine changes; a page whose connection it is making then is not
+// opened, and a run would end with "Could not open ...:
+// net::ERR_CONNECTION_CLOSED" though the site is up. Such a page is asked
+// for once more, once Chrome's error page for the first try is in the tab,
+// as Chrome then puts the page in that page's place in the tab's history.
+// The first try here was led by a redirect before its connection was
+// closed: the second, which the site answers at once, is told as a page
+// that came at once is, also by what the kit keeps of where its page came
+// from. A first try whose error page stands for the address a redirect led
+// it to has the tab taken back to its about:blank first, where that is the
+// entry before. And the second try goes within a second of the first
+// answer, whatever the tab does not answer in that time.
+test("a page whose first answer is one of the four errors of a connection the browser closed under it is asked for once more, and the page that comes then is told as one that came at once", { timeout: 30_000 }, async () => {
+  const address = "https://acme.example/";
+  const once = (await openingTab(address)).open();
+  await once.reply();
+  assert.equal(once.ended, false, "the page has not loaded yet");
+  pageComes(once, address, "page");
+  once.tell("Page.loadEventFired");
+  const atOnce = await once.outcome;
+  assert.deepEqual(atOnce, { now: address });
+  assert.deepEqual(once.sent, ["Page.navigate", "Page.getNavigationHistory"], "a page that came at once is asked for once");
+  for (const errorText of CLOSED_UNDER) {
+    const proxy = { failed: [], failedCount: 0, reading: "", refused: [] };
+    const tab = (await openingTab(address, { proxy })).open();
+    tab.tell("Network.requestWillBeSent", { requestId: "try1", loaderId: "try1", type: "Document", frameId: "main", request: { url: address } });
+    tab.tell("Network.requestWillBeSent", { requestId: "try1", loaderId: "try1", type: "Document", frameId: "main", request: { url: "https://www.acme.example/" }, redirectResponse: { status: 301 } });
+    await tab.reply(errorText);
+    // The error page of another navigation is not the first try's.
+    await tab.errorPage("earlier");
+    assert.deepEqual(tab.sent, ["Page.navigate"], `${errorText}: the second try waits for Chrome's error page for the first`);
+    await tab.errorPage();
+    assert.deepEqual(tab.sent, ["Page.navigate", "Page.getNavigationHistory", "Page.navigate"], errorText);
+    await tab.reply();
+    pageComes(tab, address, "page");
+    tab.tell("Page.loadEventFired");
+    assert.deepEqual(await tab.outcome, atOnce, errorText);
+    assert.deepEqual(tab.answer, once.answer, `${errorText}: what the kit keeps of where the page came from`);
+    assert.deepEqual(tab.sent, ["Page.navigate", "Page.getNavigationHistory", "Page.navigate", "Page.getNavigationHistory"], errorText);
+    assert.equal(proxy.reading, address);
+    assert.deepEqual(tab.unexpected, []);
+  }
+  // An error page that came into the tab before the browser answered the
+  // first try is not waited for again.
+  const early = (await openingTab(address)).open();
+  await early.errorPage("try1");
+  await early.reply("net::ERR_CONNECTION_CLOSED", "try1");
+  assert.deepEqual(early.sent, ["Page.navigate", "Page.getNavigationHistory", "Page.navigate"]);
+  await early.reply();
+  pageComes(early, address, "page");
+  early.tell("Page.loadEventFired");
+  assert.deepEqual(await early.outcome, atOnce);
+  assert.deepEqual(early.unexpected, []);
+  // The error page's own process tells its commit, and the browser can have
+  // that commit in the tab's history a moment later: until then it says the
+  // tab is not attached to a page, or gives the entry before. The second
+  // try waits until the entry the tab is on is the error page's, which
+  // stands for the address, and after a second with none it goes all the
+  // same.
+  const behind = (await openingTab(address)).open();
+  behind.histories.push(new Error("Not attached to an active page"), { currentIndex: 0, entries: [{ url: "about:blank" }] });
+  await behind.reply("net::ERR_CONNECTION_CLOSED");
+  await behind.errorPage();
+  await until(() => behind.given.length > 1, 3_000);
+  assert.deepEqual(behind.sent, ["Page.navigate", "Page.getNavigationHistory", "Page.getNavigationHistory", "Page.getNavigationHistory", "Page.navigate"], "the second try waits for the error page in the tab's history");
+  await behind.reply();
+  pageComes(behind, address, "page");
+  behind.tell("Page.loadEventFired");
+  assert.deepEqual(await behind.outcome, atOnce);
+  assert.deepEqual(behind.unexpected, []);
+  const never = (await openingTab(address)).open();
+  never.histories.push(...Array.from({ length: 500 }, () => ({ currentIndex: 0, entries: [{ url: "about:blank" }] })));
+  await never.reply("net::ERR_CONNECTION_CLOSED");
+  const waited = Date.now();
+  await never.errorPage();
+  await until(() => never.given.length > 1, 3_000);
+  assert.equal(never.given.length, 2, "the second try went within 3 s");
+  assert.ok(Date.now() - waited >= 900, `the second try went after ${Date.now() - waited} ms`);
+  never.histories.length = 0;
+  await never.reply();
+  pageComes(never, address, "page");
+  never.tell("Page.loadEventFired");
+  assert.deepEqual(await never.outcome, atOnce);
+  assert.deepEqual(never.unexpected, []);
+  // A history call the tab answers late holds the second try no longer
+  // than that second: here the error page comes 700 ms after the first
+  // answer, and the call asked then is not answered before the second try.
+  const slow = await openingTab(address);
+  let secondAt = 0;
+  const sendOn = slow.send;
+  slow.send = (method, params, timeoutMs) => {
+    if (method === "Page.navigate" && slow.given.length === 1) secondAt = Date.now();
+    return sendOn(method, params, timeoutMs);
+  };
+  slow.open();
+  let answerLate;
+  slow.histories.push(new Promise((resolve) => (answerLate = resolve)));
+  await slow.reply("net::ERR_CONNECTION_CLOSED");
+  const answered = Date.now();
+  await new Promise((resolve) => setTimeout(resolve, 700));
+  await slow.errorPage();
+  await until(() => slow.given.length > 1, 3_000);
+  assert.deepEqual(slow.sent, ["Page.navigate", "Page.getNavigationHistory", "Page.navigate"], "the second try did not wait for the tab's late history");
+  assert.ok(secondAt - answered < 1_400, `the second try went ${secondAt - answered} ms after the first answer`);
+  answerLate({ currentIndex: 1, entries: [{ url: "about:blank" }, { url: address }] });
+  await slow.reply();
+  pageComes(slow, address, "page");
+  slow.tell("Page.loadEventFired");
+  assert.deepEqual(await slow.outcome, atOnce);
+  assert.deepEqual(slow.unexpected, []);
+  // A first try led by a redirect fails at the address it was led to, which
+  // Chrome's error page stands for, so the page asked for once more would
+  // take an entry of its own after that page's. Where the entry before is
+  // the tab's about:blank, as on the tab's first navigation, the tab goes
+  // back to it, and the second try is sent once the tab is there.
+  const hop = "https://www.acme.example/";
+  const blank = { frame: { id: "main", loaderId: "back", url: "about:blank" } };
+  const ledOn = (tab) => {
+    tab.tell("Network.requestWillBeSent", { requestId: "try1", loaderId: "try1", type: "Document", frameId: "main", request: { url: address } });
+    tab.tell("Network.requestWillBeSent", { requestId: "try1", loaderId: "try1", type: "Document", frameId: "main", request: { url: hop }, redirectResponse: { status: 301 } });
+  };
+  const firstVisit = { currentIndex: 1, entries: [{ id: 7, url: "about:blank" }, { id: 8, url: hop }] };
+  const wentTo = [];
+  const goBack = async ({ entryId }) => {
+    wentTo.push(entryId);
+    return {};
+  };
+  const back = (await openingTab(address)).open();
+  back.answers["Page.navigateToHistoryEntry"] = goBack;
+  back.histories.push(firstVisit);
+  ledOn(back);
+  await back.reply("net::ERR_CONNECTION_CLOSED");
+  await back.errorPage(undefined, hop);
+  assert.deepEqual(back.sent, ["Page.navigate", "Page.getNavigationHistory", "Page.navigateToHistoryEntry"], "the tab goes back to its about:blank first");
+  assert.deepEqual(wentTo, [7]);
+  back.tell("Page.frameNavigated", blank);
+  await turn();
+  assert.deepEqual(back.sent, ["Page.navigate", "Page.getNavigationHistory", "Page.navigateToHistoryEntry", "Page.navigate"], "the second try goes once the tab is on about:blank");
+  // The load event of about:blank, which Chrome can tell after the second
+  // Page.navigate was sent, is not the page's.
+  back.tell("Page.loadEventFired");
+  await back.reply();
+  await turn();
+  assert.equal(back.ended, false, "about:blank's load event ended the wait for the page");
+  pageComes(back, address, "page");
+  back.tell("Page.loadEventFired");
+  assert.deepEqual(await back.outcome, atOnce);
+  assert.deepEqual(back.answer, once.answer, "what the kit keeps of where the page came from");
+  assert.deepEqual(back.unexpected, []);
+  // The tab that does not reach about:blank within that second has the
+  // second try go all the same, and about:blank's commit and load event
+  // that come after it are not the page's.
+  const stuck = (await openingTab(address)).open();
+  stuck.answers["Page.navigateToHistoryEntry"] = goBack;
+  stuck.histories.push(firstVisit);
+  ledOn(stuck);
+  await stuck.reply("net::ERR_CONNECTION_CLOSED");
+  const stuckFrom = Date.now();
+  await stuck.errorPage(undefined, hop);
+  await until(() => stuck.given.length > 1, 3_000);
+  assert.deepEqual(stuck.sent, ["Page.navigate", "Page.getNavigationHistory", "Page.navigateToHistoryEntry", "Page.navigate"]);
+  assert.ok(Date.now() - stuckFrom >= 900, `the second try went after ${Date.now() - stuckFrom} ms`);
+  stuck.tell("Page.frameNavigated", blank);
+  stuck.tell("Page.loadEventFired");
+  await stuck.reply();
+  await turn();
+  assert.equal(stuck.ended, false, "a late about:blank ended the wait for the page");
+  pageComes(stuck, address, "page");
+  stuck.tell("Page.loadEventFired");
+  assert.deepEqual(await stuck.outcome, atOnce);
+  assert.deepEqual(stuck.unexpected, []);
+  // A tab that cannot go back has the second try go at once.
+  const refused = (await openingTab(address)).open();
+  refused.answers["Page.navigateToHistoryEntry"] = async () => {
+    throw new Error("No entry with passed id");
+  };
+  refused.histories.push(firstVisit);
+  ledOn(refused);
+  await refused.reply("net::ERR_CONNECTION_CLOSED");
+  await refused.errorPage(undefined, hop);
+  assert.deepEqual(refused.sent, ["Page.navigate", "Page.getNavigationHistory", "Page.navigateToHistoryEntry", "Page.navigate"]);
+  await refused.reply();
+  pageComes(refused, address, "page");
+  refused.tell("Page.loadEventFired");
+  assert.deepEqual(await refused.outcome, atOnce);
+  assert.deepEqual(refused.unexpected, []);
+  // A later navigation of the tab, whose entry before is a page, is not
+  // taken back there, which would load that page again: the entry stays.
+  const later = (await openingTab(address)).open();
+  later.histories.push({ currentIndex: 2, entries: [{ id: 1, url: "about:blank" }, { id: 2, url: "https://acme.example/home" }, { id: 3, url: hop }] });
+  ledOn(later);
+  await later.reply("net::ERR_CONNECTION_CLOSED");
+  await later.errorPage(undefined, hop);
+  assert.deepEqual(later.sent, ["Page.navigate", "Page.getNavigationHistory", "Page.navigate"], "a later navigation is not taken back");
+  await later.reply();
+  pageComes(later, address, "page");
+  later.tell("Page.loadEventFired");
+  assert.deepEqual(await later.outcome, atOnce);
+  assert.deepEqual(later.unexpected, []);
+});
+
+// The first try leaves Chrome's error page coming into the tab. The second
+// try waits for its commit, a second at most, and its own load event can
+// come after the second Page.navigate was sent, before the page itself
+// (Chrome 155, with the page 40 ms to 3 s later); so can its commit when it
+// came later than that second. A wait that took them for the page's would
+// have the page read before it was there, and the kit's watch of the tab
+// would tell it as the error page. They are told here before the browser
+// answers the second Page.navigate, as Chrome told them, and after.
+test("the error page the first try leaves in the tab tells its own commit and load event late, and the page asked for once more is waited for until its own load event and not told as an error page", { timeout: 30_000 }, async () => {
+  const address = "https://acme.example/";
+  const errorPage = { frame: { id: "main", loaderId: "try1", url: "chrome-error://chromewebdata/", unreachableUrl: address } };
+  const once = (await openingTab(address)).open();
+  await once.reply();
+  pageComes(once, address, "page");
+  once.tell("Page.loadEventFired");
+  await once.outcome;
+  for (const commit of ["waited for", "late"]) {
+    for (const before of [true, false]) {
+      const told = `the error page's commit ${commit}, its load told ${before ? "before" : "after"} the second answer`;
+      const tab = (await openingTab(address)).open();
+      await tab.reply("net::ERR_CONNECTION_CLOSED", "try1");
+      const started = Date.now();
+      if (commit === "waited for") await tab.errorPage("try1");
+      else await until(() => tab.sent.length > 1, 5_000);
+      // The tab's history is asked for the error page once it came.
+      assert.deepEqual(tab.sent, commit === "waited for" ? ["Page.navigate", "Page.getNavigationHistory", "Page.navigate"] : ["Page.navigate", "Page.navigate"], told);
+      if (commit === "late") assert.ok(Date.now() - started >= 900, `${told}: the second try was sent after ${Date.now() - started} ms`);
+      if (!before) await tab.reply("", "try2");
+      if (commit === "late") tab.tell("Page.frameNavigated", errorPage);
+      tab.tell("Page.domContentEventFired");
+      tab.tell("Page.loadEventFired");
+      // And a frame inside a page, which is not the page.
+      tab.tell("Page.frameNavigated", { frame: { id: "inner", parentId: "main", loaderId: "try3", url: `${address}frame` } });
+      tab.tell("Page.loadEventFired");
+      if (before) await tab.reply("", "try2");
+      await turn();
+      assert.equal(tab.ended, false, `a load event that was not the page's ended the wait (${told})`);
+      pageComes(tab, address, "page");
+      await turn();
+      assert.equal(tab.ended, false, `the page's commit ended the wait before its load event (${told})`);
+      tab.tell("Page.loadEventFired");
+      assert.deepEqual(await tab.outcome, { now: address }, told);
+      assert.deepEqual(tab.answer, once.answer, `the page asked for once more is not told as the error page (${told})`);
+      assert.deepEqual(tab.unexpected, [], told);
+    }
+  }
+});
+
+// A second failure is the run's, told in the words a first failure has, and
+// there is no third try. The second try has the time the run has left then,
+// 30 s at most, and none when the run's time is used up.
+test("a page asked for once more that fails again is told in the words a first failure has, with no third try, and the second try has what is left of the run's time", { timeout: 30_000 }, async () => {
+  const address = "https://acme.example/";
+  for (const [first, second, silent] of [
+    ["net::ERR_CONNECTION_CLOSED", "net::ERR_CONNECTION_CLOSED", true],
+    ["net::ERR_SOCKET_NOT_CONNECTED", "net::ERR_CERT_VERIFIER_CHANGED", false],
+    ["net::ERR_CERT_VERIFIER_CHANGED", "net::ERR_NETWORK_CHANGED", false],
+    ["net::ERR_NETWORK_CHANGED", "net::ERR_SOCKET_NOT_CONNECTED", false],
+    ["net::ERR_CONNECTION_CLOSED", "net::ERR_CONNECTION_REFUSED", true],
+    ["net::ERR_NETWORK_CHANGED", "net::ERR_NAME_NOT_RESOLVED", false],
+  ]) {
+    const tab = (await openingTab(address)).open();
+    await tab.reply(first);
+    await tab.errorPage();
+    await tab.reply(second);
+    const { error } = await tab.outcome;
+    assert.equal(error.message, `Could not open ${address}: ${second}`, `${first} then ${second}`);
+    assert.equal(error.pageFailed, `could not be opened (${second})`);
+    assert.equal(error.silent, silent ? `could not be opened (${second})` : undefined, `${first} then ${second}`);
+    assert.deepEqual(tab.sent, ["Page.navigate", "Page.getNavigationHistory", "Page.navigate"], `${first} then ${second}`);
+    assert.deepEqual(tab.unexpected, []);
+  }
+  // A second failure after a redirect is told by where it led.
+  const hop = "https://shop.acme.example/";
+  const led = (await openingTab(address)).open();
+  await led.reply("net::ERR_CONNECTION_CLOSED");
+  await led.errorPage();
+  led.tell("Network.requestWillBeSent", { requestId: "try2", loaderId: "try2", type: "Document", frameId: "main", request: { url: address } });
+  led.tell("Network.requestWillBeSent", { requestId: "try2", loaderId: "try2", type: "Document", frameId: "main", request: { url: hop }, redirectResponse: { status: 302 } });
+  await led.reply("net::ERR_CONNECTION_CLOSED");
+  assert.equal((await led.outcome).error.message, `${address} led to ${hop}, which could not be opened (net::ERR_CONNECTION_CLOSED), so no kit was made.`);
+  // The first try took 12 s of the run's 20: the second has the 8 left, and
+  // a site that does not answer it is told as one that did not answer.
+  setTimeLimit(20_000);
+  const timed = (await openingTab(address)).open();
+  setTimeLimit(8_000);
+  await timed.reply("net::ERR_NETWORK_CHANGED");
+  await timed.errorPage();
+  assert.equal(timed.given.length, 2);
+  assert.ok(Math.abs(timed.given[0] - 20_000) < 1_000, `${timed.given[0]} ms for the first try`);
+  assert.ok(Math.abs(timed.given[1] - 8_000) < 1_000, `${timed.given[1]} ms for the second try`);
+  await timed.noAnswer();
+  const { error } = await timed.outcome;
+  assert.equal(error.message, `${address} did not answer in 8 s, so no kit was made. The site may be down or slow: try again later.`);
+  assert.equal(error.silent, "did not answer in 8 s");
+  // With the run's time used up when the first try ends, there is no second,
+  // and the first failure is told.
+  setTimeLimit(20_000);
+  const spent = (await openingTab(address)).open();
+  setTimeLimit(1_500);
+  await spent.reply("net::ERR_CONNECTION_CLOSED");
+  assert.deepEqual(spent.sent, ["Page.navigate"]);
+  assert.equal((await spent.outcome).error.message, `Could not open ${address}: net::ERR_CONNECTION_CLOSED`);
+  // A first try that runs out of time is not tried again either.
+  setTimeLimit(120_000);
+  const slow = (await openingTab(address)).open();
+  await slow.noAnswer();
+  assert.deepEqual(slow.sent, ["Page.navigate"]);
+  assert.equal((await slow.outcome).error.message, `${address} did not answer in 30 s, so no kit was made. The site may be down or slow: try again later.`);
+});
+
+// Where the kit's own rule or proxy ended the request, the browser's answer
+// is not tried again, whatever it is: a page or a hop of its redirects the
+// run's rule refused, a browser that takes signed exchanges, and a
+// connection to the page's host and port, or to the last hop's, that the
+// kit's proxy kept as one it could not make while the page was asked for.
+// Nor is a page whose first try was led by a redirect that set a cookie,
+// which the second try would send where a run that was not cut sends none,
+// though a cookie an earlier page of the tab set does not count, nor any
+// other error, the proxy's own two among them. What the first try
+// refused stays told. Chrome's error page for the first try comes into the
+// tab each time, as it does after such an answer, so that a second try
+// would be sent at once.
+test("a page is not asked for once more where the run's rule refused it or a hop, where the browser takes signed exchanges, where the kit's proxy could not make its connection, where a redirect on the way set a cookie, or after any other error, and what the first try refused stays", { timeout: 30_000 }, async () => {
+  const address = "http://acme.example/";
+  const hop = "http://shop.acme.example/";
+  const why = "is not on the public internet";
+  // The first try led to hop by a redirect, which said headers.
+  const ledOn = (tab, headers = {}) => {
+    tab.tell("Network.requestWillBeSent", { requestId: "try1", loaderId: "try1", type: "Document", frameId: "main", request: { url: address } });
+    tab.tell("Network.responseReceivedExtraInfo", { requestId: "try1", statusCode: 302, headers: { Location: hop, ...headers } });
+    tab.tell("Network.requestWillBeSent", { requestId: "try1", loaderId: "try1", type: "Document", frameId: "main", request: { url: hop }, redirectResponse: { status: 302 } });
+  };
+  for (const errorText of CLOSED_UNDER) {
+    const barred = (await openingTab(address)).open();
+    barred.refused.push({ page: address, url: address, why, main: true });
+    await barred.reply(errorText);
+    await barred.errorPage();
+    assert.deepEqual(barred.sent, ["Page.navigate"], errorText);
+    assert.equal((await barred.outcome).error.message, `${address} ${why}, so no kit was made.`, errorText);
+    const led = (await openingTab(address)).open();
+    led.refused.push({ page: address, url: hop, why, main: true });
+    await led.reply(errorText);
+    await led.errorPage();
+    assert.deepEqual(led.sent, ["Page.navigate"], errorText);
+    assert.equal((await led.outcome).error.message, `${address} led to ${hop}, which ${why}, so no kit was made.`, errorText);
+    const signed = (await openingTab(address)).open();
+    signed.signedExchanges = true;
+    await signed.reply(errorText);
+    await signed.errorPage();
+    assert.deepEqual(signed.sent, ["Page.navigate"], errorText);
+    assert.match((await signed.outcome).error.message, /^The browser takes signed exchanges though its profile asks it not to/, errorText);
+    // The proxy could not make the connection while the page was asked for.
+    const proxy = { failed: [{ n: 1, key: "acme.example:80", code: "ECONNREFUSED" }], failedCount: 1, reading: "", refused: [] };
+    const failed = (await openingTab(address, { proxy })).open();
+    proxy.failed.push({ n: ++proxy.failedCount, key: "acme.example:80", code: "ECONNRESET" });
+    await failed.reply(errorText);
+    await failed.errorPage();
+    assert.deepEqual(failed.sent, ["Page.navigate"], errorText);
+    assert.equal((await failed.outcome).error.message, `Could not open ${address}: ${errorText}`, errorText);
+    // Nor to the host of the last hop of the first try's redirects, which is
+    // told by where the address led.
+    const hopProxy = { failed: [{ n: 1, key: "acme.example:80", code: "ECONNREFUSED" }], failedCount: 1, reading: "", refused: [] };
+    const hopFailed = (await openingTab(address, { proxy: hopProxy })).open();
+    ledOn(hopFailed);
+    hopProxy.failed.push({ n: ++hopProxy.failedCount, key: "shop.acme.example:80", code: "ECONNREFUSED" });
+    await hopFailed.reply(errorText);
+    await hopFailed.errorPage();
+    assert.deepEqual(hopFailed.sent, ["Page.navigate"], `${errorText} at a hop the proxy could not connect to`);
+    assert.equal((await hopFailed.outcome).error.message, `${address} led to ${hop}, which could not be opened (${errorText}), so no kit was made.`, errorText);
+    // A redirect of the first try set a cookie.
+    for (const name of ["Set-Cookie", "set-cookie"]) {
+      const cookie = (await openingTab(address)).open();
+      ledOn(cookie, { [name]: "seen=1; Path=/" });
+      await cookie.reply(errorText);
+      await cookie.errorPage();
+      assert.deepEqual(cookie.sent, ["Page.navigate"], `${errorText} after a redirect that said ${name}`);
+      assert.equal((await cookie.outcome).error.message, `${address} led to ${hop}, which could not be opened (${errorText}), so no kit was made.`, errorText);
+    }
+    // One it kept before the page was asked for, or for another host, says
+    // nothing of this page, which is asked for once more.
+    const before = { failed: [{ n: 1, key: "acme.example:80", code: "ECONNREFUSED" }], failedCount: 1, reading: "", refused: [] };
+    const again = (await openingTab(address, { proxy: before })).open();
+    before.failed.push({ n: ++before.failedCount, key: "cdn.acme.example:80", code: "ECONNREFUSED" });
+    await again.reply(errorText);
+    await again.errorPage();
+    await again.reply();
+    pageComes(again, address, "try2");
+    again.tell("Page.loadEventFired");
+    assert.deepEqual(await again.outcome, { now: address }, errorText);
+    assert.deepEqual(again.sent, ["Page.navigate", "Page.getNavigationHistory", "Page.navigate", "Page.getNavigationHistory"], errorText);
+    // So is a page whose first try was led on by a redirect that set no
+    // cookie.
+    const plain = (await openingTab(address)).open();
+    ledOn(plain, { "Cache-Control": "no-store" });
+    await plain.reply(errorText);
+    await plain.errorPage();
+    await plain.reply();
+    pageComes(plain, address, "try2");
+    plain.tell("Page.loadEventFired");
+    assert.deepEqual(await plain.outcome, { now: address }, `${errorText} after a redirect that set no cookie`);
+    assert.deepEqual(plain.sent, ["Page.navigate", "Page.getNavigationHistory", "Page.navigate", "Page.getNavigationHistory"], errorText);
+    // And so is a page the tab opens after an earlier page of its own that
+    // set a cookie, as most home pages do: that answer was not this
+    // navigation's.
+    const home = await openingTab(address);
+    home.tell("Network.requestWillBeSent", { requestId: "home", loaderId: "home", type: "Document", frameId: "main", request: { url: "http://acme.example/home" } });
+    home.tell("Network.responseReceivedExtraInfo", { requestId: "home", statusCode: 200, headers: { "Set-Cookie": "session=1; Path=/" } });
+    home.tell("Network.responseReceived", { requestId: "home", type: "Document", frameId: "main", response: { status: 200, url: "http://acme.example/home" } });
+    home.tell("Page.frameNavigated", { frame: { id: "main", loaderId: "home", url: "http://acme.example/home" } });
+    home.open();
+    await home.reply(errorText);
+    await home.errorPage();
+    assert.deepEqual(home.sent, ["Page.navigate", "Page.getNavigationHistory", "Page.navigate"], `${errorText} after an earlier page of the tab set a cookie`);
+    await home.reply();
+    pageComes(home, address, "try2");
+    home.tell("Page.loadEventFired");
+    assert.deepEqual(await home.outcome, { now: address }, `${errorText} after an earlier page of the tab set a cookie`);
+    assert.deepEqual(home.unexpected, []);
+  }
+  // Any other error ends at once, with one Page.navigate: the proxy's own
+  // two, told by what the proxy kept, among them.
+  for (const [errorText, said] of [
+    ["net::ERR_EMPTY_RESPONSE", "net::ERR_CONNECTION_REFUSED"],
+    ["net::ERR_TUNNEL_CONNECTION_FAILED", "net::ERR_CONNECTION_REFUSED"],
+    ["net::ERR_CONNECTION_RESET", "net::ERR_CONNECTION_RESET"],
+    ["net::ERR_CONNECTION_REFUSED", "net::ERR_CONNECTION_REFUSED"],
+    ["net::ERR_CONNECTION_ABORTED", "net::ERR_CONNECTION_ABORTED"],
+    ["net::ERR_NAME_NOT_RESOLVED", "net::ERR_NAME_NOT_RESOLVED"],
+    ["net::ERR_CERT_AUTHORITY_INVALID", "net::ERR_CERT_AUTHORITY_INVALID"],
+    ["net::ERR_TIMED_OUT", "net::ERR_TIMED_OUT"],
+    ["net::ERR_INTERNET_DISCONNECTED", "net::ERR_INTERNET_DISCONNECTED"],
+  ]) {
+    const proxy = { failed: [], failedCount: 0, reading: "", refused: [] };
+    const tab = (await openingTab(address, { proxy })).open();
+    if (errorText !== said) proxy.failed.push({ n: ++proxy.failedCount, key: "acme.example:80", code: "ECONNREFUSED" });
+    await tab.reply(errorText);
+    await tab.errorPage();
+    assert.deepEqual(tab.sent, ["Page.navigate"], errorText);
+    assert.equal((await tab.outcome).error.message, `Could not open ${address}: ${said}`, errorText);
+  }
+  // A refusal the first try kept, of a frame or of what the browser asked
+  // the proxy for, stays for the notes after a second try that worked.
+  const proxy = { failed: [], failedCount: 0, reading: "", refused: [] };
+  const kept = (await openingTab(address, { proxy })).open();
+  const frame = { page: address, url: "http://10.0.0.5/frame", why, main: false };
+  const asked = { what: "http://10.0.0.5/pixel.png", why, page: address };
+  kept.refused.push(frame);
+  proxy.refused.push(asked);
+  await kept.reply("net::ERR_CONNECTION_CLOSED");
+  await kept.errorPage();
+  await kept.reply();
+  pageComes(kept, address, "try2");
+  kept.tell("Page.loadEventFired");
+  assert.deepEqual(await kept.outcome, { now: address });
+  assert.deepEqual(kept.refused, [frame]);
+  assert.deepEqual(proxy.refused, [asked]);
+});
+
+// A real browser and the whole kit, behind the kit's own proxy. The site
+// here ends each connection made for the run's first try for its page at
+// once, during its handshake, which the browser tells as
+// net::ERR_CONNECTION_CLOSED, as it tells a connection Chrome closed under
+// it as it built its certificate verifier anew; it serves those made once
+// the run has asked for the page again, at once or 40 ms or 300 ms later,
+// so that Chrome's error page for the first try comes into the tab before
+// the page, as it did on Chrome 155. The run gives what a run gives that got
+// the page at once, in its kit, its files and its notes, and says nothing of
+// the first try. A site that ends every connection gets the second try too,
+// and the run then ends in the words it had for such a site before.
+test("a page whose site ends the connections of the run's first try during their handshake is asked for once more, and the run gives what a run that got the page at once gives; one whose site ends every connection ends as before", { skip: noBrowser || (process.platform === "win32" && "a shell script stands in for the browser") || (!openssl && "no openssl to make the test site's certificate"), timeout: 240_000 }, async (t) => {
+  const https = require("node:https");
+  const parent = fs.mkdtempSync(path.join(path.resolve(os.tmpdir()), "easybrandkit-out-"));
+  t.after(() => fs.rmSync(parent, { recursive: true, force: true }));
+  const made = spawnSync("openssl", ["req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1", "-nodes", "-keyout", "key.pem", "-out", "cert.pem", "-days", "2", "-subj", "/CN=127.0.0.1", "-addext", "subjectAltName=IP:127.0.0.1"], { cwd: parent, encoding: "utf8" });
+  assert.equal(made.status, 0, made.stderr);
+  // What the run has asked the browser for (see RELAY), read by the site as
+  // each connection comes: how many times the page was asked for.
+  const asked = path.join(parent, "asked.log");
+  const tries = () => (fs.existsSync(asked) ? fs.readFileSync(asked, "utf8").split("\n").filter((one) => one === address).length : 0);
+  // cut: the connections made while the page was asked for once are ended;
+  // every: all are; none: none is.
+  let cut = "none";
+  // How long the page asked for again waits for its answer.
+  let late = 0;
+  let ended = 0;
+  const gets = [];
+  const server = https.createServer({ key: fs.readFileSync(path.join(parent, "key.pem")), cert: fs.readFileSync(path.join(parent, "cert.pem")) }, (req, res) => {
+    gets.push(req.url);
+    setTimeout(() => res.writeHead(200, { "content-type": "text/html" }).end(brandPage("rgb(255,0,0)")), req.url === "/" && tries() === 2 ? late : 0);
+  });
+  server.on("connection", (socket) => {
+    if (cut === "every" || (cut === "cut" && tries() < 2)) {
+      ended++;
+      socket.destroy();
+    }
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  t.after(() => server.close());
+  const address = `https://127.0.0.1:${server.address().port}/`;
+  // The browser takes the certificate as a machine that trusts it would.
+  useRelay(t, parent, {}, ["--ignore-certificate-errors"]);
+  process.env.STAND_IN_ASKED = asked;
+  // A run into a folder of its own: its kit and brand.json with the time it
+  // was made left out, BRAND.md with its day left out, and every other file
+  // it wrote, byte for byte.
+  const read = async (name) => {
+    fs.rmSync(asked, { force: true });
+    gets.length = 0;
+    ended = 0;
+    const dir = path.join(parent, name);
+    const { kit } = await makeKit(address, { dir, stores: false });
+    const day = kit.capturedAt.slice(0, 10);
+    const files = filesOf(dir).map((line) => line.replace(/^(BRAND\.md|brand\.json) .*/, "$1"));
+    const brand = fs.readFileSync(path.join(dir, "BRAND.md"), "utf8");
+    const json = fs.readFileSync(path.join(dir, "brand.json"), "utf8");
+    for (const text of [JSON.stringify(kit), brand, json]) assert.doesNotMatch(text, /net::|ERR_|chrome-error/, `${name}: nothing of a try that failed`);
+    return { kit: { ...kit, capturedAt: "" }, json: { ...JSON.parse(json), capturedAt: "" }, brand: brand.replaceAll(day, "the day"), files, tries: tries(), ended, gets: [...gets] };
+  };
+  const cuts = [];
+  for (const ms of [0, 40, 300]) {
+    cut = "cut";
+    late = ms;
+    const again = await read(`again-${ms}`);
+    assert.equal(again.tries, 2, `the page was asked for twice (${ms} ms)`);
+    assert.ok(again.ended >= 1, `the first try's connections were ended (${ms} ms)`);
+    cuts.push([ms, again]);
+  }
+  cut = "none";
+  late = 0;
+  const atOnce = await read("at-once");
+  assert.equal(atOnce.tries, 1, "the page was asked for once");
+  assert.equal(atOnce.ended, 0);
+  assert.deepEqual(atOnce.kit.logos.map((logo) => logo.file), ["logo-01.png"]);
+  for (const [ms, again] of cuts) {
+    assert.deepEqual(again.gets, atOnce.gets, `the site was asked for the same (${ms} ms)`);
+    for (const key of ["kit", "json", "brand", "files"]) assert.deepEqual(again[key], atOnce[key], `${key} (${ms} ms)`);
+  }
+  // A site that ends every connection: one more try, then the words the
+  // run had for it before.
+  cut = "every";
+  fs.rmSync(asked, { force: true });
+  gets.length = 0;
+  ended = 0;
+  await assert.rejects(makeKit(address, { dir: path.join(parent, "every"), stores: false }), (err) => err.message === `Could not open ${address}: net::ERR_CONNECTION_CLOSED`);
+  assert.equal(tries(), 2, "the page was asked for twice, not more");
+  assert.ok(ended >= 2, `${ended} connections ended`);
+  assert.deepEqual(gets, [], "the site answered no request");
+});
+
+// The style sheets of the page the kit reads that the browser told as not
+// loaded (see chrome.js watchAnswer), and what the run makes of them. One
+// whose connection was closed under it, as Chrome closes its connections as
+// it builds its certificate verifier anew, stops the run: read without it
+// the page shows none of the fonts and colors it sets, which no visitor
+// sees. Of several, the first by its address is told, whichever the browser
+// told first. One lost in another way is named in the notes, each once, the
+// first three by address. Those of a page the tab has left say nothing of
+// the page it shows.
+test("a style sheet the browser lost as its connection was closed under it stops the run, one lost in another way is named in the notes, and those of a page the tab left say nothing", () => {
+  const { lostSheets, sheetLostUnder, lostSheetNotes } = require("../skills/easybrandkit/scripts/lib/chrome");
+  const page = "https://acme.example/";
+  const answer = {
+    document: "page",
+    sheetsFailed: [
+      { sheet: "https://acme.example/before.css", document: "before", error: "net::ERR_CONNECTION_CLOSED" },
+      { sheet: "https://cdn.acme.example/b.css", document: "page", error: "net::ERR_EMPTY_RESPONSE" },
+      { sheet: "https://acme.example/a.css", document: "page", error: "net::ERR_CONNECTION_RESET" },
+    ],
+  };
+  assert.deepEqual(lostSheets(answer), [
+    { sheet: "https://cdn.acme.example/b.css", error: "net::ERR_EMPTY_RESPONSE" },
+    { sheet: "https://acme.example/a.css", error: "net::ERR_CONNECTION_RESET" },
+  ]);
+  assert.equal(sheetLostUnder(lostSheets(answer)), null);
+  for (const error of CLOSED_UNDER) {
+    const lost = [{ sheet: "https://cdn.acme.example/z.css", error }, { sheet: "https://acme.example/b.css", error: "net::ERR_EMPTY_RESPONSE" }, { sheet: "https://acme.example/c.css", error }];
+    assert.deepEqual(sheetLostUnder(lost), { sheet: "https://acme.example/c.css", error }, error);
+    assert.deepEqual(sheetLostUnder([...lost].reverse()), { sheet: "https://acme.example/c.css", error }, `${error}, told in the other order`);
+  }
+  assert.equal(sheetLostUnder([]), null);
+  const failed = ["e", "b", "d", "a", "b", "c"].map((name) => ({ sheet: `https://acme.example/${name}.css`, error: "net::ERR_EMPTY_RESPONSE" }));
+  assert.deepEqual(lostSheetNotes(failed, page), [
+    "The style sheet https://acme.example/a.css of https://acme.example/ did not load (net::ERR_EMPTY_RESPONSE), so fonts and colors it sets may be missing from the kit.",
+    "The style sheet https://acme.example/b.css of https://acme.example/ did not load (net::ERR_EMPTY_RESPONSE), so fonts and colors it sets may be missing from the kit.",
+    "The style sheet https://acme.example/c.css of https://acme.example/ did not load (net::ERR_EMPTY_RESPONSE), so fonts and colors it sets may be missing from the kit.",
+    "2 more style sheets of https://acme.example/ did not load either.",
+  ]);
+  assert.deepEqual(lostSheetNotes(failed.slice(0, 4), page).slice(3), ["1 more style sheet of https://acme.example/ did not load either."]);
+  assert.deepEqual(lostSheetNotes([], page), []);
+  // A sheet the run kept out itself is not named as one that did not load:
+  // one on the host of Chrome's own reports, which the browser finds no
+  // address for, and one the kit's proxy refused, by its tunnel's host and
+  // port or by its whole plain http address, which the proxy's own note
+  // names, or leaves out for a name not found.
+  const asked = [{ what: "10.0.0.5:443", why: "is not on the public internet", page }, { what: "http://10.0.0.5/plain.css", why: "is not on the public internet", page }, { what: "gone.acme.example:443", why: "is on a host whose name could not be looked up", page }];
+  const keptOutToo = [
+    { sheet: "https://update.googleapis.com/reports.css", error: "net::ERR_NAME_NOT_RESOLVED" },
+    { sheet: "http://update.googleapis.com/reports.css", error: "net::ERR_NAME_NOT_RESOLVED" },
+    { sheet: "https://10.0.0.5/private.css", error: "net::ERR_TUNNEL_CONNECTION_FAILED" },
+    { sheet: "http://10.0.0.5/plain.css", error: "net::ERR_EMPTY_RESPONSE" },
+    { sheet: "https://gone.acme.example/gone.css", error: "net::ERR_TUNNEL_CONNECTION_FAILED" },
+  ];
+  assert.deepEqual(lostSheetNotes([...keptOutToo, { sheet: "https://10.0.0.5:8443/other-port.css", error: "net::ERR_TUNNEL_CONNECTION_FAILED" }, { sheet: "http://10.0.0.5/other.css", error: "net::ERR_EMPTY_RESPONSE" }], page, asked), [
+    "The style sheet http://10.0.0.5/other.css of https://acme.example/ did not load (net::ERR_EMPTY_RESPONSE), so fonts and colors it sets may be missing from the kit.",
+    "The style sheet https://10.0.0.5:8443/other-port.css of https://acme.example/ did not load (net::ERR_TUNNEL_CONNECTION_FAILED), so fonts and colors it sets may be missing from the kit.",
+  ]);
+  // The README's Limits quote such a note as the kit writes it, and the
+  // last line of a run that lost a sheet so; SKILL.md has that line's form.
+  const readme = fs.readFileSync(path.join(__dirname, "..", "README.md"), "utf8").replace(/\s+/g, " ");
+  const skill = fs.readFileSync(path.join(__dirname, "..", "skills", "easybrandkit", "SKILL.md"), "utf8").replace(/\s+/g, " ");
+  const [note] = lostSheetNotes([{ sheet: "https://acme.com/site.css", error: "net::ERR_EMPTY_RESPONSE" }], "https://acme.com/");
+  assert.ok(readme.includes(`as in \`${note}\``), note);
+  const { sheetLostFailure } = require("../skills/easybrandkit/scripts/lib/chrome");
+  const stop = sheetLostFailure("https://acme.com/", { sheet: "https://acme.com/site.css", error: "net::ERR_CONNECTION_CLOSED" });
+  assert.ok(readme.includes(`as in \`${stop.message}\``), stop.message);
+  const form = sheetLostFailure("<url>", { sheet: "<sheet>", error: "<error>" });
+  const head = `${form.message.slice(0, form.message.length - form.ending.length)}: ...`;
+  assert.ok(skill.includes(`A last line like \`${head}\``), head);
+});
+
+// The pictures of the page's logos the browser told as not loaded, and what
+// the run makes of them, as of its style sheets above: one whose connection
+// was closed under it stops the run, as the kit would be without that logo
+// and its color with no word of either; one lost in another way is named
+// in the notes; and the run's own refusals are not named so. A picture the
+// page shows, as one asked for again by the page that came, and those of a
+// page the tab left say nothing.
+test("a logo's picture the browser lost as its connection was closed under it stops the run, one lost in another way is named in the notes, and those the page shows or of a page the tab left say nothing", () => {
+  const { lostPictures, pictureLostUnder, lostPictureNotes, pictureLostFailure } = require("../skills/easybrandkit/scripts/lib/chrome");
+  const page = "https://acme.example/";
+  const answer = {
+    document: "page",
+    picturesFailed: [
+      { picture: "https://acme.example/before.svg", document: "before", error: "net::ERR_CONNECTION_CLOSED" },
+      { picture: "https://acme.example/logo.svg", document: "page", error: "net::ERR_CONNECTION_CLOSED" },
+      { picture: "https://cdn.acme.example/mark.png", document: "page", error: "net::ERR_EMPTY_RESPONSE" },
+      { picture: "https://acme.example/hero.jpg", document: "page", error: "net::ERR_CONNECTION_CLOSED" },
+    ],
+  };
+  // The logos the page does not show: the header's, written with a
+  // fragment, which the browser does not send, the footer's and that of the
+  // page the tab left. The hero's picture is no logo.
+  const unshown = ["https://acme.example/logo.svg#mark", "https://cdn.acme.example/mark.png", "https://acme.example/before.svg"];
+  assert.deepEqual(lostPictures(answer, unshown), [
+    { picture: "https://acme.example/logo.svg", error: "net::ERR_CONNECTION_CLOSED" },
+    { picture: "https://cdn.acme.example/mark.png", error: "net::ERR_EMPTY_RESPONSE" },
+  ]);
+  assert.deepEqual(lostPictures(answer, []), []);
+  assert.deepEqual(pictureLostUnder(lostPictures(answer, unshown)), { picture: "https://acme.example/logo.svg", error: "net::ERR_CONNECTION_CLOSED" });
+  // A picture led on by a redirect and lost where it was led is the logo
+  // whose <img> names the address the page gave it, or where it was led,
+  // and is told by the address the page gave it.
+  const moved = { document: "page", picturesFailed: [{ picture: "https://acme.example/logo.svg", last: "https://acme.example/img/logo.svg", document: "page", error: "net::ERR_CONNECTION_CLOSED" }] };
+  const told = { picture: "https://acme.example/logo.svg", last: "https://acme.example/img/logo.svg", error: "net::ERR_CONNECTION_CLOSED" };
+  assert.deepEqual(lostPictures(moved, ["https://acme.example/logo.svg"]), [told]);
+  assert.deepEqual(lostPictures(moved, ["https://acme.example/img/logo.svg"]), [told]);
+  assert.deepEqual(lostPictures(moved, ["https://acme.example/other.svg"]), []);
+  assert.equal(pictureLostFailure(page, pictureLostUnder(lostPictures(moved, ["https://acme.example/logo.svg"]))).message, `${page} lost its logo picture https://acme.example/logo.svg while it was read (net::ERR_CONNECTION_CLOSED), so no kit was made: that logo would be missing from the kit. Try again, or check the page in a normal browser.`);
+  for (const error of CLOSED_UNDER) {
+    const lost = [{ picture: "https://acme.example/z.svg", error }, { picture: "https://acme.example/b.svg", error: "net::ERR_EMPTY_RESPONSE" }, { picture: "https://acme.example/c.svg", error }];
+    assert.deepEqual(pictureLostUnder(lost), { picture: "https://acme.example/c.svg", error }, error);
+    assert.deepEqual(pictureLostUnder([...lost].reverse()), { picture: "https://acme.example/c.svg", error }, `${error}, told in the other order`);
+  }
+  assert.equal(pictureLostUnder([{ picture: "https://acme.example/b.svg", error: "net::ERR_EMPTY_RESPONSE" }]), null);
+  const asked = [{ what: "10.0.0.5:443", why: "is not on the public internet", page }];
+  const failed = [
+    ...["d", "b", "c", "a", "b"].map((name) => ({ picture: `https://acme.example/${name}.svg`, error: "net::ERR_EMPTY_RESPONSE" })),
+    { picture: "https://update.googleapis.com/logo.png", error: "net::ERR_NAME_NOT_RESOLVED" },
+    { picture: "https://10.0.0.5/logo.png", error: "net::ERR_TUNNEL_CONNECTION_FAILED" },
+  ];
+  assert.deepEqual(lostPictureNotes(failed, page, asked), [
+    "The logo picture https://acme.example/a.svg of https://acme.example/ did not load (net::ERR_EMPTY_RESPONSE), so that logo is not in the kit.",
+    "The logo picture https://acme.example/b.svg of https://acme.example/ did not load (net::ERR_EMPTY_RESPONSE), so that logo is not in the kit.",
+    "The logo picture https://acme.example/c.svg of https://acme.example/ did not load (net::ERR_EMPTY_RESPONSE), so that logo is not in the kit.",
+    "1 more logo picture of https://acme.example/ did not load either.",
+  ]);
+  assert.deepEqual(lostPictureNotes([], page), []);
+  // One led on by a redirect is judged where it was led: there the proxy
+  // refused it, which the proxy's own note tells, or it is told by the
+  // address the page gave it.
+  const ledTo = { picture: "https://acme.example/l.svg", last: "https://10.0.0.5/l.svg", error: "net::ERR_TUNNEL_CONNECTION_FAILED" };
+  assert.deepEqual(lostPictureNotes([ledTo], page, asked), []);
+  assert.deepEqual(lostPictureNotes([{ ...ledTo, last: "https://cdn.acme.example/l.svg" }], page, asked), ["The logo picture https://acme.example/l.svg of https://acme.example/ did not load (net::ERR_TUNNEL_CONNECTION_FAILED), so that logo is not in the kit."]);
+  // The README and SKILL.md quote the note and the last line as the kit
+  // writes them.
+  const readme = fs.readFileSync(path.join(__dirname, "..", "README.md"), "utf8").replace(/\s+/g, " ");
+  const skill = fs.readFileSync(path.join(__dirname, "..", "skills", "easybrandkit", "SKILL.md"), "utf8").replace(/\s+/g, " ");
+  const [note] = lostPictureNotes([{ picture: "https://acme.com/logo.svg", error: "net::ERR_EMPTY_RESPONSE" }], "https://acme.com/");
+  assert.ok(readme.includes(`as in \`${note}\``), note);
+  const stop = pictureLostFailure("https://acme.com/", { picture: "https://acme.com/logo.svg", error: "net::ERR_CONNECTION_CLOSED" });
+  assert.ok(readme.includes(`as in \`${stop.message}\``), stop.message);
+  const form = pictureLostFailure("<url>", { picture: "<picture>", error: "<error>" });
+  const head = `${form.message.slice(0, form.message.length - form.ending.length)}: ...`;
+  assert.ok(skill.includes(`A last line like \`${head}\``), head);
+});
+
+// What the kit's own watch of the tab keeps of the pictures and style sheets
+// that did not load, as the browser tells them. A picture led on by a
+// redirect is kept by the address the page gave it, which its <img> names,
+// and where it was led, since the browser tells the redirect as the next
+// request of the same one. Each address is kept once a document, with the
+// first error told for it, unless a later loss of it came with one of the
+// four errors of a connection closed under the browser and the first did
+// not: then with that one, in the same place, as a loss so stops the run.
+// That is what a page whose header and footer give one logo picture, the
+// footer's lazy, meets when the header's request is taken and ended and the
+// footer's connection is closed under the browser, where the kit kept the
+// first error and made a kit without that logo. And a logo's picture lost
+// before many more pictures is still told, as on a page whose site ends
+// every connection after its page's, where the kit kept only the last 50
+// that did not load; past what it keeps, those of a page the tab left go
+// first.
+test("the kit keeps a picture that did not load by the address the page gave it, also after a redirect, each address once a page, with one of the four errors when a loss of it came with one, and a logo's picture lost before many more pictures is still told, but a style sheet the page then got on a later ask before the kit read the page is not, on a page the tab opened after the one marked as read too, and one got only once the read began is told for that read by its first loss, also when the page loses it again", { timeout: 30_000 }, async () => {
+  const { lostPictures, pictureLostUnder, lostSheets, sheetLostUnder } = require("../skills/easybrandkit/scripts/lib/chrome");
+  const address = "https://acme.example/";
+  const tab = await openingTab(address);
+  let n = 0;
+  const lose = (type, url, { error = "net::ERR_CONNECTION_CLOSED", loaderId = "page", ledTo = [] } = {}) => {
+    const requestId = `r${++n}`;
+    tab.tell("Network.requestWillBeSent", { requestId, loaderId, type, frameId: "main", request: { url } });
+    for (const to of ledTo) tab.tell("Network.requestWillBeSent", { requestId, loaderId, type, frameId: "main", request: { url: to }, redirectResponse: { status: 302 } });
+    tab.tell("Network.loadingFailed", { requestId, errorText: error, canceled: false });
+  };
+  // The tab's earlier page lost 2,000 pictures.
+  tab.tell("Page.frameNavigated", { frame: { id: "main", loaderId: "before", url: `${address}before` } });
+  for (let i = 0; i < 2_000; i++) lose("Image", `${address}before/${i}.png`, { loaderId: "before" });
+  tab.tell("Page.frameNavigated", { frame: { id: "main", loaderId: "page", url: address } });
+  const logo = `${address}logo.svg`;
+  lose("Image", logo, { ledTo: [`${address}img/logo.svg`] });
+  const told = { picture: logo, last: `${address}img/logo.svg`, error: "net::ERR_CONNECTION_CLOSED" };
+  assert.deepEqual(lostPictures(tab.answer, [logo]), [told]);
+  assert.deepEqual(pictureLostUnder(lostPictures(tab.answer, [logo])), told);
+  // A sheet that a redirect led on is kept by where it was led, as before.
+  lose("Stylesheet", `${address}a.css`, { ledTo: [`${address}b.css`] });
+  assert.deepEqual(lostSheets(tab.answer), [{ sheet: `${address}b.css`, error: "net::ERR_CONNECTION_CLOSED" }]);
+  // The page asks for the logo again, which fails in another way, and for
+  // another picture again and again: each is kept once, with its first error.
+  lose("Image", logo, { error: "net::ERR_EMPTY_RESPONSE" });
+  for (let i = 0; i < 3_000; i++) lose("Image", `${address}spinner.gif`, { error: "net::ERR_EMPTY_RESPONSE" });
+  assert.deepEqual(lostPictures(tab.answer, [logo]), [told]);
+  assert.equal(tab.answer.picturesFailed.filter((one) => one.picture === `${address}spinner.gif`).length, 1);
+  // A picture that fails in another way and then, asked for again, with one
+  // of the four errors is kept once, with that error, which stops the run;
+  // the same for a style sheet. One of the four after another of them
+  // leaves the first.
+  ["net::ERR_CONNECTION_CLOSED", "net::ERR_SOCKET_NOT_CONNECTED", "net::ERR_CERT_VERIFIER_CHANGED", "net::ERR_NETWORK_CHANGED"].forEach((error, i) => {
+    const mark = `${address}mark/${i}.svg`;
+    lose("Image", mark, { error: "net::ERR_EMPTY_RESPONSE" });
+    lose("Image", mark, { error });
+    assert.deepEqual(lostPictures(tab.answer, [mark]), [{ picture: mark, error }], error);
+    assert.deepEqual(pictureLostUnder(lostPictures(tab.answer, [mark])), { picture: mark, error }, error);
+  });
+  lose("Image", logo, { error: "net::ERR_NETWORK_CHANGED" });
+  assert.deepEqual(lostPictures(tab.answer, [logo]), [told], "the first of the four errors stays");
+  lose("Stylesheet", `${address}a/site.css`, { error: "net::ERR_EMPTY_RESPONSE" });
+  lose("Stylesheet", `${address}a/site.css`, { error: "net::ERR_CONNECTION_CLOSED" });
+  assert.deepEqual(sheetLostUnder(lostSheets(tab.answer)), { sheet: `${address}a/site.css`, error: "net::ERR_CONNECTION_CLOSED" });
+  assert.equal(tab.answer.sheetsFailed.length, 2, "the sheet is kept once");
+  // A frame inside the page has a document of its own (loader id "frame"),
+  // and what it loses is kept apart from what the page loses at the same
+  // address: the page's loss keeps its own error, which alone can stop the
+  // run, whichever of the two came first.
+  for (const [type, key, lost, under] of [
+    ["Image", "picture", (at) => lostPictures(tab.answer, [at]), pictureLostUnder],
+    ["Stylesheet", "sheet", (at) => lostSheets(tab.answer).filter((one) => one.sheet === at), sheetLostUnder],
+  ]) {
+    const at = (name) => `${address}docs/${name}.${key === "picture" ? "svg" : "css"}`;
+    // The page loses it in another way, then a frame with one of the four.
+    lose(type, at("page-first"), { error: "net::ERR_EMPTY_RESPONSE" });
+    lose(type, at("page-first"), { loaderId: "frame" });
+    assert.deepEqual(lost(at("page-first")), [{ [key]: at("page-first"), error: "net::ERR_EMPTY_RESPONSE" }], `${type}: the page's loss keeps its error after the frame's`);
+    assert.equal(under(lost(at("page-first"))), null, `${type}: the frame's loss stops nothing`);
+    // A frame loses it in another way, then the page with one of the four.
+    lose(type, at("frame-first"), { error: "net::ERR_EMPTY_RESPONSE", loaderId: "frame" });
+    lose(type, at("frame-first"));
+    assert.deepEqual(under(lost(at("frame-first"))), { [key]: at("frame-first"), error: "net::ERR_CONNECTION_CLOSED" }, `${type}: the page's loss after the frame's stops the run`);
+    // A frame loses it with one of the four, then the page in another way.
+    lose(type, at("frame-four"), { loaderId: "frame" });
+    lose(type, at("frame-four"), { error: "net::ERR_EMPTY_RESPONSE" });
+    assert.deepEqual(lost(at("frame-four")), [{ [key]: at("frame-four"), error: "net::ERR_EMPTY_RESPONSE" }], `${type}: the page's loss is told with its own error`);
+    assert.equal(under(lost(at("frame-four"))), null, `${type}: the frame's loss of the four stops nothing`);
+    const list = key === "picture" ? tab.answer.picturesFailed : tab.answer.sheetsFailed;
+    assert.deepEqual(list.filter((one) => one[key].startsWith(`${address}docs/`)).map((one) => [one[key].slice(address.length), one.document]), ["page-first", "frame-first", "frame-four"].flatMap((name) => {
+      const file = at(name).slice(address.length);
+      return name === "page-first" ? [[file, "page"], [file, "frame"]] : [[file, "frame"], [file, "page"]];
+    }), `${type}: each address kept once a document`);
+  }
+  // 10,000 more pictures of the page are lost after the logo's.
+  for (let i = 0; i < 10_000; i++) lose("Image", `${address}p/${i}.png`);
+  assert.deepEqual(pictureLostUnder(lostPictures(tab.answer, [logo])), told, "the logo's picture lost before 10,000 more");
+  assert.equal(tab.answer.picturesFailed.length, 2_000, "what the tab keeps has its bound");
+  // With the list full of the page's own, the picture asked for again and
+  // again takes one of the four errors in its own place, and nothing is
+  // added or dropped.
+  const spinner = tab.answer.picturesFailed.findIndex((one) => one.picture === `${address}spinner.gif`);
+  const kept = tab.answer.picturesFailed.slice();
+  lose("Image", `${address}spinner.gif`, { error: "net::ERR_CERT_VERIFIER_CHANGED" });
+  assert.deepEqual(tab.answer.picturesFailed[spinner], { picture: `${address}spinner.gif`, document: "page", error: "net::ERR_CERT_VERIFIER_CHANGED" });
+  assert.deepEqual(tab.answer.picturesFailed.map((one) => one.picture), kept.map((one) => one.picture), "the same pictures in the same places");
+  assert.equal(tab.answer.picturesFailed.filter((one) => one.document === "before").length, 0, "those of the page the tab left went first");
+  // A sheet the page lost and then asked for again in the same document and
+  // got (see chrome.js takeBack) is taken back, whatever its error, at the
+  // address the page gave or the one a redirect led it to. One answered with
+  // a status of 400 or more, one a frame got, one asked for as a script and
+  // one still on its way take nothing back; nor does a logo's picture got
+  // again, as whether the page shows it tells (see lostPictures).
+  const get = (type, url, { status = 200, loaderId = "page", ledTo = [], finished = true } = {}) => {
+    const requestId = `r${++n}`;
+    tab.tell("Network.requestWillBeSent", { requestId, loaderId, type, frameId: "main", request: { url } });
+    for (const to of ledTo) tab.tell("Network.requestWillBeSent", { requestId, loaderId, type, frameId: "main", request: { url: to }, redirectResponse: { status: 302 } });
+    if (!finished) return;
+    tab.tell("Network.responseReceived", { requestId, loaderId, type, frameId: "main", response: { url: ledTo.length ? ledTo[ledTo.length - 1] : url, status } });
+    tab.tell("Network.loadingFinished", { requestId });
+  };
+  const again = (name) => `${address}again/${name}.css`;
+  const back = () => lostSheets(tab.answer).filter(({ sheet }) => sheet.startsWith(`${address}again/`));
+  lose("Stylesheet", again("four"));
+  assert.deepEqual(sheetLostUnder(back()), { sheet: again("four"), error: "net::ERR_CONNECTION_CLOSED" }, "lost, it stops the run");
+  get("Stylesheet", again("four"));
+  assert.deepEqual(back(), [], "got again, it is taken back");
+  lose("Stylesheet", again("other"), { error: "net::ERR_EMPTY_RESPONSE" });
+  get("Stylesheet", again("other"), { status: 304 });
+  lose("Stylesheet", again("led"), { ledTo: [again("led-on")] });
+  get("Stylesheet", again("led"), { ledTo: [again("led-on")] });
+  lose("Stylesheet", again("first"));
+  get("Stylesheet", again("first"), { ledTo: [again("first-on")] });
+  assert.deepEqual(back(), [], "taken back in another way, after a redirect and at the address the page gave");
+  for (const [name, how] of [["400", { status: 400 }], ["404", { status: 404 }], ["frame", { loaderId: "frame" }], ["on-its-way", { finished: false }]]) {
+    lose("Stylesheet", again(name));
+    get("Stylesheet", again(name), how);
+  }
+  lose("Stylesheet", again("script"));
+  get("Script", again("script"));
+  assert.deepEqual(back(), ["400", "404", "frame", "on-its-way", "script"].map((name) => ({ sheet: again(name), error: "net::ERR_CONNECTION_CLOSED" })));
+  get("Image", logo);
+  assert.deepEqual(lostPictures(tab.answer, [logo]), [told], "a picture got again is told by whether the page shows it");
+  // Once the kit has begun to read the page (see chrome.js markRead), a
+  // sheet the page gets takes back no loss for that read, one asked for
+  // after the mark as one still on its way at it; each takes its loss back
+  // as the next read of the page begins, which has it. A loss of it that
+  // comes after it came is kept, with that loss's error.
+  const { markRead } = require("../skills/easybrandkit/scripts/lib/chrome");
+  const late = (name) => `${address}read/${name}.css`;
+  const lateLost = () => lostSheets(tab.answer).filter(({ sheet }) => sheet.startsWith(`${address}read/`));
+  lose("Stylesheet", late("after"));
+  lose("Stylesheet", late("under-way"));
+  tab.tell("Network.requestWillBeSent", { requestId: "under-way", loaderId: "page", type: "Stylesheet", frameId: "main", request: { url: late("under-way") } });
+  markRead(tab.answer);
+  get("Stylesheet", late("after"));
+  tab.tell("Network.responseReceived", { requestId: "under-way", loaderId: "page", type: "Stylesheet", frameId: "main", response: { url: late("under-way"), status: 200 } });
+  tab.tell("Network.loadingFinished", { requestId: "under-way" });
+  assert.deepEqual(sheetLostUnder(lateLost()), { sheet: late("after"), error: "net::ERR_CONNECTION_CLOSED" }, "got once the page is read, it still stops the run");
+  assert.deepEqual(lateLost(), [late("after"), late("under-way")].map((sheet) => ({ sheet, error: "net::ERR_CONNECTION_CLOSED" })), "on its way as the page is read, it still stops the run");
+  markRead(tab.answer);
+  assert.deepEqual(lateLost(), [], "the next read of the page has them");
+  lose("Stylesheet", late("lost-after"), { error: "net::ERR_EMPTY_RESPONSE" });
+  markRead(tab.answer);
+  get("Stylesheet", late("lost-after"));
+  lose("Stylesheet", late("lost-after"));
+  markRead(tab.answer);
+  assert.deepEqual(lateLost(), [{ sheet: late("lost-after"), error: "net::ERR_CONNECTION_CLOSED" }], "a loss after it came is kept, with its error");
+  // Lost with one of the four, got once the page is read and then lost
+  // again: the read under way, made without it, is still told its first
+  // loss, by the rule for an address lost again, and stops the run; the
+  // next read, which began after it came, is told the losses after it came
+  // alone, by the same rule, so one in another way is a note. Got again
+  // after those, the next read has it.
+  const lostOf = (name) => lateLost().filter(({ sheet }) => sheet === late(name));
+  for (const [name, after, next] of [
+    ["empty", ["net::ERR_EMPTY_RESPONSE"], "net::ERR_EMPTY_RESPONSE"],
+    ["empty-four", ["net::ERR_EMPTY_RESPONSE", "net::ERR_NETWORK_CHANGED"], "net::ERR_NETWORK_CHANGED"],
+    ["four-empty", ["net::ERR_NETWORK_CHANGED", "net::ERR_EMPTY_RESPONSE"], "net::ERR_NETWORK_CHANGED"],
+    ["got-again", ["net::ERR_EMPTY_RESPONSE", "got"], null],
+  ]) {
+    lose("Stylesheet", late(name));
+    markRead(tab.answer);
+    get("Stylesheet", late(name));
+    for (const error of after) {
+      if (error === "got") get("Stylesheet", late(name));
+      else lose("Stylesheet", late(name), { error });
+    }
+    assert.deepEqual(sheetLostUnder(lostOf(name)), { sheet: late(name), error: "net::ERR_CONNECTION_CLOSED" }, `${name}: the read under way stops the run on the first loss`);
+    markRead(tab.answer);
+    assert.deepEqual(lostOf(name), next ? [{ sheet: late(name), error: next }] : [], `${name}: what the next read is told`);
+  }
+  // A request of another document than the page marked as read takes its
+  // loss back at once, as on a menu page read with --facts that the tab has
+  // opened since: that page's text is read after it came.
+  markRead(tab.answer);
+  tab.tell("Page.frameNavigated", { frame: { id: "main", loaderId: "menu", url: `${address}pricing` } });
+  lose("Stylesheet", `${address}pricing.css`, { loaderId: "menu" });
+  assert.deepEqual(sheetLostUnder(lostSheets(tab.answer)), { sheet: `${address}pricing.css`, error: "net::ERR_CONNECTION_CLOSED" }, "lost on the menu page");
+  get("Stylesheet", `${address}pricing.css`, { loaderId: "menu" });
+  assert.deepEqual(lostSheets(tab.answer), [], "got again on the menu page before it is marked as read, it is taken back at once");
+  markRead(tab.answer);
+  assert.deepEqual(lostSheets(tab.answer), [], "and the menu page's read has it");
+  assert.deepEqual(tab.unexpected, []);
+});
+
+// The scripts of the page and the data its scripts ask for (Fetch and XHR),
+// with a stand-in tab and the kit's own watchAnswer: those the browser lost
+// as their connections were closed under it are kept, each address once a
+// document, and told for the page the tab shows; those lost in another way,
+// given up (canceled) or of a frame inside the page are not. Read for the
+// page's facts, its style sheets lost so come with them. The notes name the
+// first three by address and count the rest, and say to run it again.
+test("the kit keeps the scripts and data of the page the browser lost as their connections were closed under it, but not one the page then got on a later ask of the same before the kit read the page, and its notes name them and say to run it again", { timeout: 30_000 }, async () => {
+  const { lostScripts, lostScriptNotes, lostForFacts } = require("../skills/easybrandkit/scripts/lib/chrome");
+  const address = "https://acme.example/";
+  const tab = await openingTab(address);
+  let n = 0;
+  const lose = (type, url, { error = "net::ERR_CONNECTION_CLOSED", loaderId = "page", canceled = false, asked = {} } = {}) => {
+    const requestId = `r${++n}`;
+    tab.tell("Network.requestWillBeSent", { requestId, loaderId, type, frameId: "main", request: { url, ...asked } });
+    tab.tell("Network.loadingFailed", { requestId, errorText: error, canceled });
+  };
+  tab.tell("Page.frameNavigated", { frame: { id: "main", loaderId: "before", url: `${address}before` } });
+  lose("Script", `${address}before.js`, { loaderId: "before" });
+  tab.tell("Page.frameNavigated", { frame: { id: "main", loaderId: "page", url: address } });
+  lose("Script", `${address}app.js`);
+  lose("Script", `${address}app.js`, { error: "net::ERR_NETWORK_CHANGED" });
+  lose("Fetch", `${address}api/brand.json`, { error: "net::ERR_SOCKET_NOT_CONNECTED" });
+  lose("XHR", `${address}api/plans.json`, { error: "net::ERR_CERT_VERIFIER_CHANGED" });
+  lose("Script", `${address}gone.js`, { error: "net::ERR_EMPTY_RESPONSE" });
+  lose("Fetch", `${address}api/gone.json`, { error: "net::ERR_CONNECTION_REFUSED" });
+  lose("Script", `${address}left.js`, { canceled: true });
+  lose("Fetch", `${address}api/frame.json`, { loaderId: "frame" });
+  lose("Stylesheet", `${address}site.css`);
+  lose("Stylesheet", `${address}other.css`, { error: "net::ERR_EMPTY_RESPONSE" });
+  lose("Font", `${address}font.woff2`);
+  const scripts = lostScripts(tab.answer);
+  assert.deepEqual(scripts, [
+    { kind: "script", file: `${address}app.js`, error: "net::ERR_CONNECTION_CLOSED" },
+    { kind: "data", file: `${address}api/brand.json`, error: "net::ERR_SOCKET_NOT_CONNECTED" },
+    { kind: "data", file: `${address}api/plans.json`, error: "net::ERR_CERT_VERIFIER_CHANGED" },
+  ]);
+  assert.deepEqual(lostForFacts(tab.answer), [{ kind: "style sheet", file: `${address}site.css`, error: "net::ERR_CONNECTION_CLOSED" }, ...scripts]);
+  const more = [1, 2].map((i) => ({ kind: "data", file: `${address}z/${i}.json`, error: "net::ERR_CONNECTION_CLOSED" }));
+  assert.deepEqual(lostScriptNotes([...scripts, ...more], address), [
+    `The data ${address}api/brand.json that a script of ${address} asked for did not load, as its connection was closed under the browser (net::ERR_SOCKET_NOT_CONNECTED), so the kit may lack what the script makes of it, as a logo, colors or words. Run it again.`,
+    `The data ${address}api/plans.json that a script of ${address} asked for did not load, as its connection was closed under the browser (net::ERR_CERT_VERIFIER_CHANGED), so the kit may lack what the script makes of it, as a logo, colors or words. Run it again.`,
+    `The script ${address}app.js of ${address} did not load, as its connection was closed under the browser (net::ERR_CONNECTION_CLOSED), so the kit may lack what that script puts on the page, as a logo, colors or words. Run it again.`,
+    `2 more scripts or data of ${address} did not load so either.`,
+  ]);
+  assert.deepEqual(lostScriptNotes(more.slice(1), address).length, 1);
+  assert.deepEqual(lostScriptNotes([...scripts, more[0]], address).slice(3), [`1 more script or data of ${address} did not load so either.`]);
+  // A script or data the page lost and then asked for again in the same
+  // document and got (see chrome.js takeBack) is taken back, data asked for
+  // with fetch and then by XHR too, also when a redirect led the later
+  // request on; so is a style sheet read for the page's facts. One answered
+  // with a status of 400 or more, one a frame got, one asked for as another
+  // kind and one still on its way take nothing back.
+  const get = (type, url, { status = 200, loaderId = "page", ledTo = [], finished = true, asked = {} } = {}) => {
+    const requestId = `r${++n}`;
+    tab.tell("Network.requestWillBeSent", { requestId, loaderId, type, frameId: "main", request: { url, ...asked } });
+    for (const to of ledTo) tab.tell("Network.requestWillBeSent", { requestId, loaderId, type, frameId: "main", request: { url: to }, redirectResponse: { status: 302 } });
+    if (!finished) return;
+    tab.tell("Network.responseReceived", { requestId, loaderId, type, frameId: "main", response: { url: ledTo.length ? ledTo[ledTo.length - 1] : url, status } });
+    tab.tell("Network.loadingFinished", { requestId });
+  };
+  const again = `${address}again/`;
+  lose("Script", `${again}app.js`);
+  lose("Fetch", `${again}brand.json`);
+  lose("XHR", `${again}plans.json`);
+  lose("Stylesheet", `${again}facts.css`);
+  get("Script", `${again}app.js`);
+  get("XHR", `${again}brand.json`);
+  get("XHR", `${again}plans.json`, { ledTo: [`${again}plans/2.json`] });
+  get("Stylesheet", `${again}facts.css`);
+  for (const [name, how] of [["400.js", { status: 400 }], ["404.js", { status: 404 }], ["frame.js", { loaderId: "frame" }], ["on-its-way.js", { finished: false }]]) {
+    lose("Script", `${again}${name}`);
+    get("Script", `${again}${name}`, how);
+  }
+  lose("Script", `${again}kind.js`);
+  get("Fetch", `${again}kind.js`);
+  lose("Fetch", `${again}kind.json`);
+  get("Script", `${again}kind.json`);
+  const kept = ["400.js", "404.js", "frame.js", "on-its-way.js", "kind.js"].map((name) => ({ kind: "script", file: `${again}${name}`, error: "net::ERR_CONNECTION_CLOSED" }));
+  kept.push({ kind: "data", file: `${again}kind.json`, error: "net::ERR_CONNECTION_CLOSED" });
+  assert.deepEqual(lostScripts(tab.answer).filter(({ file }) => file.startsWith(again)), kept);
+  assert.deepEqual(lostForFacts(tab.answer).filter(({ file }) => file.startsWith(again)), kept);
+  // Data is taken back only by a later request that asks the same at its
+  // address, with the same method and the same body (see chrome.js askOf):
+  // at an address that answers every question of a page, as one of GraphQL
+  // does, a question answered takes back no other question's loss, and an
+  // address that lost two questions is told once, with its first loss, until
+  // both came. A body Chrome does not give is the same as no other.
+  const asks = `${address}asks/`;
+  const post = (body, more = {}) => ({ asked: { method: "POST", hasPostData: true, ...(body === null ? {} : { postData: body }) }, ...more });
+  const askedAt = (name, error = "net::ERR_CONNECTION_CLOSED") => ({ kind: "data", file: `${asks}${name}`, error });
+  const asked = () => lostScripts(tab.answer).filter(({ file }) => file.startsWith(asks));
+  lose("Fetch", `${asks}graphql`, post("{ brand { logo } }"));
+  get("Fetch", `${asks}graphql`, post("{ cart { count } }"));
+  lose("Fetch", `${asks}same`, post("{ brand { logo } }"));
+  get("XHR", `${asks}same`, post("{ brand { logo } }"));
+  lose("Fetch", `${asks}get`);
+  get("Fetch", `${asks}get`, post(""));
+  lose("Fetch", `${asks}post`, post(""));
+  get("Fetch", `${asks}post`);
+  lose("Fetch", `${asks}put`, { asked: { method: "PUT", hasPostData: true, postData: "{ brand { logo } }" } });
+  get("Fetch", `${asks}put`, post("{ brand { logo } }"));
+  lose("XHR", `${asks}unseen`, post(null));
+  get("XHR", `${asks}unseen`, post(null));
+  // A redirect's next request, of which Chrome gives no body here, is known
+  // by what the page asked.
+  lose("Fetch", `${asks}led`, post("{ brand { logo } }"));
+  get("Fetch", `${asks}led`, post("{ brand { logo } }", { ledTo: [`${asks}led/2`] }));
+  lose("Fetch", `${asks}two`, post("{ brand { logo } }"));
+  lose("Fetch", `${asks}two`, post("{ cart { count } }", { error: "net::ERR_NETWORK_CHANGED" }));
+  assert.deepEqual(asked(), [askedAt("graphql"), askedAt("get"), askedAt("post"), askedAt("put"), askedAt("unseen"), askedAt("two")]);
+  get("Fetch", `${asks}two`, post("{ brand { logo } }"));
+  assert.deepEqual(asked(), [askedAt("graphql"), askedAt("get"), askedAt("post"), askedAt("put"), askedAt("unseen"), askedAt("two", "net::ERR_NETWORK_CHANGED")]);
+  assert.deepEqual(lostForFacts(tab.answer).filter(({ file }) => file.startsWith(asks)), asked());
+  get("Fetch", `${asks}two`, post("{ cart { count } }"));
+  assert.deepEqual(asked().map(({ file }) => file.slice(asks.length)), ["graphql", "get", "post", "put", "unseen"], "each question of the address got again");
+  // Got once the kit has begun to read the page (see chrome.js markRead),
+  // data takes back no loss for that read; it does as the next read begins.
+  const { markRead } = require("../skills/easybrandkit/scripts/lib/chrome");
+  lose("Fetch", `${asks}late`, post("{ brand { logo } }"));
+  markRead(tab.answer);
+  get("Fetch", `${asks}late`, post("{ brand { logo } }"));
+  assert.deepEqual(asked().filter(({ file }) => file.endsWith("late")), [askedAt("late")], "got once the page is read");
+  markRead(tab.answer);
+  assert.deepEqual(asked().filter(({ file }) => file.endsWith("late")), [], "the next read has it");
+  assert.deepEqual(tab.unexpected, []);
+  // The README's Limits quote such a note as the kit writes it.
+  const readme = fs.readFileSync(path.join(__dirname, "..", "README.md"), "utf8").replace(/\s+/g, " ");
+  const [note] = lostScriptNotes([{ kind: "script", file: "https://acme.com/app.js", error: "net::ERR_CONNECTION_CLOSED" }], "https://acme.com/");
+  assert.ok(readme.includes(`as in \`${note}\``), note);
+});
+
+// A page's text read for its facts (see facts.js readModel) is read from a
+// mark of its own (see chrome.js markRead), with a stand-in tab and the
+// kit's own watchAnswer. The home page's script, lost and then got again
+// once the kit's read for the brand had begun, is still lost for the brand,
+// but the home page's text, read after it came, is read with it: no page is
+// named as read without it. The same for a script the page gets as the kit
+// settles it for its text, as it opens the page's closed details or reads
+// its figures for the last time, which came before the text was read: with
+// the mark before the kit settled the page, the page was named as read
+// without it. Data a page gets while its text is read takes back no loss
+// for that text, which was read without it.
+test("a page's text read with --facts takes back the loss of a file that came before its text was read, after the read for the brand, and not of one that came while it was read", { timeout: 30_000 }, async (t) => {
+  const { lostScripts, markRead } = require("../skills/easybrandkit/scripts/lib/chrome");
+  const { readFactPages } = require("../skills/easybrandkit/scripts/lib/facts");
+  t.mock.method(dns.promises, "lookup", async () => [{ address: "93.184.216.34", family: 4 }]);
+  const address = "https://acme.example/";
+  let n = 0;
+  const lose = (tab, type, url) => {
+    const requestId = `r${++n}`;
+    tab.tell("Network.requestWillBeSent", { requestId, loaderId: "page", type, frameId: "main", request: { url } });
+    tab.tell("Network.loadingFailed", { requestId, errorText: "net::ERR_CONNECTION_CLOSED", canceled: false });
+  };
+  const get = (tab, type, url) => {
+    const requestId = `r${++n}`;
+    tab.tell("Network.requestWillBeSent", { requestId, loaderId: "page", type, frameId: "main", request: { url } });
+    tab.tell("Network.responseReceived", { requestId, loaderId: "page", type, frameId: "main", response: { url, status: 200 } });
+    tab.tell("Network.loadingFinished", { requestId });
+  };
+  // A tab on the home page, whose text, as the kit reads it, has no link to
+  // another page. Each step of the read is added to the tab's steps and told
+  // to at with its number: "settle", as the kit finishes the page's
+  // animations and opens its closed details, "figures", each time it reads
+  // the page's figures to see them hold still, and "text", as it reads the
+  // page's text.
+  const home = async (at = () => {}) => {
+    const tab = await openingTab(address);
+    pageComes(tab, address, "page");
+    tab.answers["Page.createIsolatedWorld"] = async () => ({ executionContextId: 7 });
+    tab.steps = [];
+    tab.answers["Runtime.evaluate"] = async ({ expression }) => {
+      const step = expression.includes("const SKIP") ? "text" : expression.includes("details:not([open])") ? "settle" : "figures";
+      tab.steps.push(step);
+      at(tab, step, tab.steps.length);
+      if (step !== "text") return { result: { value: "" } };
+      return { result: { value: { url: address, title: "Acme", description: "", lang: "en", canonical: "", jsonLd: [], tree: { tag: "body", block: 1, kids: ["We ship in 3 days."] } } } };
+    };
+    return tab;
+  };
+  const read = await home();
+  lose(read, "Script", `${address}app.js`);
+  markRead(read.answer);
+  get(read, "Script", `${address}app.js`);
+  assert.deepEqual(lostScripts(read.answer), [{ kind: "script", file: `${address}app.js`, error: "net::ERR_CONNECTION_CLOSED" }], "lost for the brand");
+  const facts = await readFactPages(read, address, () => {});
+  assert.deepEqual(facts.pages.map(({ role, url }) => [role, url]), [["home", address]]);
+  assert.deepEqual(facts.lost, [], "the home page's text was read with it");
+  // The kit settles the page once, reads its figures twice, as the stand-in's
+  // do not change, and then reads its text.
+  const steps = ["settle", "figures", "figures", "text"];
+  assert.deepEqual(read.steps, steps);
+  const settled = [];
+  for (const [when, at] of [["as the kit opened its closed details", 1], ["as the kit read its figures for the last time", 3]]) {
+    const settling = await home((tab, step, nth) => nth === at && get(tab, "Script", `${address}app.js`));
+    lose(settling, "Script", `${address}app.js`);
+    markRead(settling.answer);
+    const after = await readFactPages(settling, address, () => {});
+    assert.deepEqual(settling.steps, steps);
+    assert.deepEqual(after.pages.map(({ role, url }) => [role, url]), [["home", address]]);
+    assert.deepEqual(after.lost, [], `got ${when}, before the text was read`);
+    settled.push(settling);
+  }
+  const during = await home((tab, step) => step === "text" && get(tab, "Fetch", `${address}brand.json`));
+  lose(during, "Fetch", `${address}brand.json`);
+  const late = await readFactPages(during, address, () => {});
+  assert.deepEqual(during.steps, steps);
+  assert.deepEqual(late.pages.map(({ role, url }) => [role, url]), [["home", address]]);
+  assert.deepEqual(late.lost, [{ role: "home", url: address, files: [{ kind: "data", file: `${address}brand.json`, error: "net::ERR_CONNECTION_CLOSED" }], more: 0 }], "got while the text was read");
+  assert.deepEqual([...read.unexpected, ...settled.flatMap((tab) => tab.unexpected), ...during.unexpected], []);
+});
+
+// The same with a real browser and the whole kit. The site answers its page
+// on a connection it then closes, so the page's style sheet comes on a
+// connection of its own. Served, the sheet gives the kit its fonts and
+// colors. Its connections ended during their handshake, which the browser
+// tells as net::ERR_CONNECTION_CLOSED: no kit, and the earlier kit stays.
+// Its request taken and its connection ended, which the browser tells as
+// net::ERR_EMPTY_RESPONSE: the kit, read without the sheet, with a note
+// that names it. Answered 404: the kit, with no note, as every visitor gets
+// that page.
+test("a page whose style sheet's connection is closed under the browser gives no kit and says to try again, one whose sheet fails in another way gives the kit with a note, and one whose sheet answers 404 gives the kit", { skip: noBrowser || (process.platform === "win32" && "a shell script stands in for the browser") || (!openssl && "no openssl to make the test site's certificate"), timeout: 240_000 }, async (t) => {
+  const https = require("node:https");
+  const parent = fs.mkdtempSync(path.join(path.resolve(os.tmpdir()), "easybrandkit-out-"));
+  t.after(() => fs.rmSync(parent, { recursive: true, force: true }));
+  const made = spawnSync("openssl", ["req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1", "-nodes", "-keyout", "key.pem", "-out", "cert.pem", "-days", "2", "-subj", "/CN=127.0.0.1", "-addext", "subjectAltName=IP:127.0.0.1"], { cwd: parent, encoding: "utf8" });
+  assert.equal(made.status, 0, made.stderr);
+  const page = `<!doctype html><html><head><title>Acme</title><link rel="stylesheet" href="/style.css"></head><body>
+    <header><a href="/">${svg("rgb(255,0,0)", 120, 30)}</a></header>
+    <main><h1>Email that sells</h1><a class="cta" href="/start">Start free</a><p>Plain words about the product.</p></main>
+    <footer><a href="/">${svg("rgb(0,160,0)", 120, 30)}</a></footer></body></html>`;
+  const sheet = `body{margin:0;font-family:"Acme Sans",Georgia,serif;background:rgb(250,245,230)}
+    header{height:80px;background:rgb(29,36,62);display:flex;align-items:center;padding-left:20px}
+    h1{font-family:"Acme Display",Impact,sans-serif;color:rgb(120,20,160)}
+    a.cta{display:inline-block;width:180px;height:44px;background:rgb(15,118,110);color:rgb(255,255,255)}
+    footer{height:200px;background:rgb(29,36,62)}`;
+  // served, cut (each connection after the page's ended at once), taken
+  // (the sheet's request taken and its connection ended) or missing (404).
+  let sheetIs = "served";
+  let connections = 0;
+  const server = https.createServer({ key: fs.readFileSync(path.join(parent, "key.pem")), cert: fs.readFileSync(path.join(parent, "cert.pem")) }, (req, res) => {
+    if (req.url === "/") return res.writeHead(200, { "content-type": "text/html", connection: "close" }).end(page);
+    if (req.url !== "/style.css") return res.writeHead(404).end();
+    if (sheetIs === "taken") return req.socket.destroy();
+    if (sheetIs === "missing") return res.writeHead(404, { "content-type": "text/css" }).end("");
+    res.writeHead(200, { "content-type": "text/css" }).end(sheet);
+  });
+  server.on("connection", (socket) => {
+    connections++;
+    if (sheetIs === "cut" && connections > 1) socket.destroy();
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  t.after(() => server.close());
+  const address = `https://127.0.0.1:${server.address().port}/`;
+  // The browser takes the certificate as a machine that trusts it would.
+  useRelay(t, parent, {}, ["--ignore-certificate-errors"]);
+  const run = (is, dir) => {
+    sheetIs = is;
+    connections = 0;
+    return makeKit(address, { dir, stores: false });
+  };
+  const served = await run("served", path.join(parent, "served"));
+  assert.deepEqual(served.kit.fonts, { heading: "Acme Display", body: "Acme Sans" }, "the sheet gives the page its fonts");
+  assert.ok(served.kit.colors.some((color) => color.hex === "#0f766e"), JSON.stringify(served.kit.colors));
+  assert.deepEqual(served.kit.notes, []);
+  const dir = path.join(parent, "kit");
+  writeFiles(dir, EARLIER);
+  const before = filesOf(dir);
+  await assert.rejects(run("cut", dir), (err) => err.message === `${address} lost its style sheet ${address}style.css while it was read (net::ERR_CONNECTION_CLOSED), so no kit was made: the fonts and colors it sets would be missing from the kit. Try again, or check the page in a normal browser.` && err.earlierKit === dir);
+  assert.deepEqual(filesOf(dir), before);
+  const taken = await run("taken", path.join(parent, "taken"));
+  assert.deepEqual(taken.kit.notes, [`The style sheet ${address}style.css of ${address} did not load (net::ERR_EMPTY_RESPONSE), so fonts and colors it sets may be missing from the kit.`]);
+  const missing = await run("missing", path.join(parent, "missing"));
+  assert.deepEqual(missing.kit.notes, []);
+  assert.notDeepEqual(missing.kit.fonts, served.kit.fonts, "a page without its sheet has other fonts");
+});
+
+// The same for the picture of a logo, with a real browser and the whole kit.
+// The site answers its page on a connection it then closes, so the picture
+// of the header's logo comes on a connection of its own. Served, it gives
+// the kit that logo and its color. Its connections ended during their
+// handshake, which the browser tells as net::ERR_CONNECTION_CLOSED: no kit,
+// and the earlier kit stays, where the kit was made without that logo and
+// its color, with no word of either. Its request taken and its connection
+// ended, net::ERR_EMPTY_RESPONSE: the kit without that logo, with a note
+// that names its picture. Answered 404: the kit without that logo and no
+// note, as every visitor gets that answer.
+test("a page whose logo's picture has its connection closed under the browser gives no kit and says to try again, one whose logo's picture fails in another way gives the kit with a note, and one whose picture answers 404 gives the kit without that logo", { skip: noBrowser || (process.platform === "win32" && "a shell script stands in for the browser") || (!openssl && "no openssl to make the test site's certificate"), timeout: 240_000 }, async (t) => {
+  const https = require("node:https");
+  const parent = fs.mkdtempSync(path.join(path.resolve(os.tmpdir()), "easybrandkit-out-"));
+  t.after(() => fs.rmSync(parent, { recursive: true, force: true }));
+  const made = spawnSync("openssl", ["req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1", "-nodes", "-keyout", "key.pem", "-out", "cert.pem", "-days", "2", "-subj", "/CN=127.0.0.1", "-addext", "subjectAltName=IP:127.0.0.1"], { cwd: parent, encoding: "utf8" });
+  assert.equal(made.status, 0, made.stderr);
+  const page = `<!doctype html><html><head><title>Acme</title><style>
+    body{margin:0;background:#fff} header{height:60px;display:flex;align-items:center;padding-left:20px}
+    main{height:1400px} footer{height:200px;background:rgb(29,36,62);display:flex;align-items:center;padding-left:20px}
+    </style></head><body>
+    <header><a href="/"><img src="/logo.svg" alt="Acme" width="120" height="30"></a></header><main><h1>Acme</h1></main>
+    <footer><a href="/">${svg("rgb(255,255,255)", 140, 36)}</a></footer></body></html>`;
+  // served, cut (each connection after the page's ended at once), taken
+  // (the picture's request taken and its connection ended) or missing (404).
+  let pictureIs = "served";
+  let connections = 0;
+  const server = https.createServer({ key: fs.readFileSync(path.join(parent, "key.pem")), cert: fs.readFileSync(path.join(parent, "cert.pem")) }, (req, res) => {
+    if (req.url === "/") return res.writeHead(200, { "content-type": "text/html", connection: "close" }).end(page);
+    if (req.url !== "/logo.svg") return res.writeHead(404).end();
+    if (pictureIs === "taken") return req.socket.destroy();
+    if (pictureIs === "missing") return res.writeHead(404, { "content-type": "image/svg+xml" }).end("");
+    res.writeHead(200, { "content-type": "image/svg+xml" }).end(svg("rgb(255,0,0)", 120, 30));
+  });
+  server.on("connection", (socket) => {
+    connections++;
+    if (pictureIs === "cut" && connections > 1) socket.destroy();
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  t.after(() => server.close());
+  const address = `https://127.0.0.1:${server.address().port}/`;
+  // The browser takes the certificate as a machine that trusts it would.
+  useRelay(t, parent, {}, ["--ignore-certificate-errors"]);
+  const run = (is, dir) => {
+    pictureIs = is;
+    connections = 0;
+    return makeKit(address, { dir, stores: false });
+  };
+  const where = (kit) => kit.logos.map((logo) => logo.where);
+  const served = await run("served", path.join(parent, "served"));
+  assert.deepEqual(where(served.kit), ["header", "footer"]);
+  assert.ok(served.kit.colors.some((color) => color.hex === "#ff0000"), JSON.stringify(served.kit.colors));
+  assert.deepEqual(served.kit.notes, []);
+  const dir = path.join(parent, "kit");
+  writeFiles(dir, EARLIER);
+  const before = filesOf(dir);
+  await assert.rejects(run("cut", dir), (err) => err.message === `${address} lost its logo picture ${address}logo.svg while it was read (net::ERR_CONNECTION_CLOSED), so no kit was made: that logo would be missing from the kit. Try again, or check the page in a normal browser.`);
+  assert.deepEqual(filesOf(dir), before);
+  const taken = await run("taken", path.join(parent, "taken"));
+  assert.deepEqual(where(taken.kit), ["footer"]);
+  assert.deepEqual(taken.kit.notes, [`The logo picture ${address}logo.svg of ${address} did not load (net::ERR_EMPTY_RESPONSE), so that logo is not in the kit.`]);
+  const missing = await run("missing", path.join(parent, "missing"));
+  assert.deepEqual(where(missing.kit), ["footer"]);
+  assert.deepEqual(missing.kit.notes, []);
+});
+
+// The same page with its header's picture at /logo.svg answering a redirect
+// to /img/logo.svg, which the browser tells as the next request of the same
+// one. Served there, the kit has both logos and the picture's color. Each
+// connection after the redirect's ended at once: no kit, and the last line
+// names the address the page gave. Its request at /img/logo.svg taken and
+// its connection ended: the kit without that logo, and a note that names
+// the address the page gave. And the page with 60 more pictures below its
+// first screen, each connection after the page's ended at once, so that
+// they are lost after the logo's: no kit, as for the logo's picture alone,
+// where the kit kept the last 50 pictures that did not load and made a kit
+// without the logo and its color in silence.
+test("a logo's picture led on by a redirect, or lost before 60 more pictures, gives no kit when its connection is closed under the browser and a note when it fails in another way, told by the address the page gave it", { skip: noBrowser || (process.platform === "win32" && "a shell script stands in for the browser") || (!openssl && "no openssl to make the test site's certificate"), timeout: 240_000 }, async (t) => {
+  const https = require("node:https");
+  const parent = fs.mkdtempSync(path.join(path.resolve(os.tmpdir()), "easybrandkit-out-"));
+  t.after(() => fs.rmSync(parent, { recursive: true, force: true }));
+  const made = spawnSync("openssl", ["req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1", "-nodes", "-keyout", "key.pem", "-out", "cert.pem", "-days", "2", "-subj", "/CN=127.0.0.1", "-addext", "subjectAltName=IP:127.0.0.1"], { cwd: parent, encoding: "utf8" });
+  assert.equal(made.status, 0, made.stderr);
+  const page = (more) => `<!doctype html><html><head><title>Acme</title><style>
+    body{margin:0;background:#fff} header{height:60px;display:flex;align-items:center;padding-left:20px}
+    main{height:1400px} footer{height:200px;background:rgb(29,36,62);display:flex;align-items:center;padding-left:20px}
+    </style></head><body>
+    <header><a href="/"><img src="/logo.svg" alt="Acme" width="120" height="30"></a></header><main><h1>Acme</h1>${more ? `<div style="height:1000px"></div>${Array.from({ length: 60 }, (_, i) => `<img src="/p${i}.png" width="10" height="10" alt="">`).join("")}` : ""}</main>
+    <footer><a href="/">${svg("rgb(255,255,255)", 140, 36)}</a></footer></body></html>`;
+  // served, cut or taken at /img/logo.svg after the redirect; many: the page
+  // with 60 more pictures and no redirect, each connection after the page's
+  // ended at once.
+  let pictureIs = "served";
+  let redirected = false;
+  let connections = 0;
+  const server = https.createServer({ key: fs.readFileSync(path.join(parent, "key.pem")), cert: fs.readFileSync(path.join(parent, "cert.pem")) }, (req, res) => {
+    if (req.url === "/") return res.writeHead(200, { "content-type": "text/html", connection: "close" }).end(page(pictureIs === "many"));
+    if (req.url === "/logo.svg" && pictureIs !== "many") {
+      redirected = true;
+      return res.writeHead(302, { location: "/img/logo.svg", connection: "close", "content-length": "0" }).end();
+    }
+    if (req.url !== "/img/logo.svg" && req.url !== "/logo.svg") return res.writeHead(404).end();
+    if (pictureIs === "taken") return req.socket.destroy();
+    res.writeHead(200, { "content-type": "image/svg+xml" }).end(svg("rgb(255,0,0)", 120, 30));
+  });
+  server.on("connection", (socket) => {
+    connections++;
+    if ((pictureIs === "cut" && redirected) || (pictureIs === "many" && connections > 1)) socket.destroy();
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  t.after(() => server.close());
+  const address = `https://127.0.0.1:${server.address().port}/`;
+  // The browser takes the certificate as a machine that trusts it would.
+  useRelay(t, parent, {}, ["--ignore-certificate-errors"]);
+  const run = (is, dir) => {
+    pictureIs = is;
+    redirected = false;
+    connections = 0;
+    return makeKit(address, { dir, stores: false });
+  };
+  const where = (kit) => kit.logos.map((logo) => logo.where);
+  const served = await run("served", path.join(parent, "served"));
+  assert.deepEqual(where(served.kit), ["header", "footer"]);
+  assert.ok(served.kit.colors.some((color) => color.hex === "#ff0000"), JSON.stringify(served.kit.colors));
+  assert.deepEqual(served.kit.notes, []);
+  const stop = `${address} lost its logo picture ${address}logo.svg while it was read (net::ERR_CONNECTION_CLOSED), so no kit was made: that logo would be missing from the kit. Try again, or check the page in a normal browser.`;
+  const dir = path.join(parent, "kit");
+  writeFiles(dir, EARLIER);
+  const before = filesOf(dir);
+  await assert.rejects(run("cut", dir), (err) => err.message === stop);
+  assert.deepEqual(filesOf(dir), before);
+  const taken = await run("taken", path.join(parent, "taken"));
+  assert.deepEqual(where(taken.kit), ["footer"]);
+  assert.deepEqual(taken.kit.notes, [`The logo picture ${address}logo.svg of ${address} did not load (net::ERR_EMPTY_RESPONSE), so that logo is not in the kit.`]);
+  await assert.rejects(run("many", dir), (err) => err.message === stop);
+  assert.deepEqual(filesOf(dir), before);
+});
+
+// A page whose header and footer give one logo picture, the footer's marked
+// lazy, as WordPress marks the pictures below a page's first screen: when
+// the header's request fails, the browser asks for the picture again as the
+// run walks the page. Served, the kit has the logo and its color. The
+// header's request taken and its connection ended, which the browser tells
+// as net::ERR_EMPTY_RESPONSE, and each connection after it ended at once, so
+// that the footer's request ends with net::ERR_CONNECTION_CLOSED: no kit,
+// and the earlier kit stays, where the kit kept the first error alone and
+// made a kit without that logo, with a note that named that error. The
+// header's request taken so and the footer's served: the kit has the logo,
+// cut from the footer's copy, and its color, with no note, where it had no
+// logo, a note that the picture did not load and one that no logo was found
+// on the page itself (see logos.js captureLogos). Every request for it taken
+// so: the kit has no logo, a note that names the picture, and one, as
+// BRAND.md, that no logo was found in the page as it was read, not on the
+// page itself, which would say that the page has none.
+test("a logo's picture that fails in another way and then, asked for again by a lazy picture of the same address, has its connection closed under the browser gives no kit and says to try again, and one whose later request is served gives the kit that logo from the later copy, with no note, while one never served gives the kit without it and does not say that the page has no logo", { skip: noBrowser || (process.platform === "win32" && "a shell script stands in for the browser") || (!openssl && "no openssl to make the test site's certificate"), timeout: 240_000 }, async (t) => {
+  const https = require("node:https");
+  const parent = fs.mkdtempSync(path.join(path.resolve(os.tmpdir()), "easybrandkit-out-"));
+  t.after(() => fs.rmSync(parent, { recursive: true, force: true }));
+  const made = spawnSync("openssl", ["req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1", "-nodes", "-keyout", "key.pem", "-out", "cert.pem", "-days", "2", "-subj", "/CN=127.0.0.1", "-addext", "subjectAltName=IP:127.0.0.1"], { cwd: parent, encoding: "utf8" });
+  assert.equal(made.status, 0, made.stderr);
+  const page = `<!doctype html><html><head><title>Acme</title><style>
+    body{margin:0;background:#fff} header{height:60px;display:flex;align-items:center;padding-left:20px}
+    main{height:6000px} footer{height:200px;background:rgb(29,36,62);display:flex;align-items:center;padding-left:20px}
+    </style></head><body>
+    <header><a href="/"><img src="/logo.svg" alt="Acme" width="120" height="30"></a></header><main><h1>Acme</h1></main>
+    <footer><a href="/"><img src="/logo.svg" alt="Acme" width="120" height="30" loading="lazy"></a></footer></body></html>`;
+  // served; cut: the first request for the picture taken and its
+  // connection ended, and each connection after that one ended at once;
+  // taken: the first request taken so, and every later one served; or lost:
+  // every request for it taken so.
+  let pictureIs = "served";
+  let connections = 0;
+  let asked = [];
+  const server = https.createServer({ key: fs.readFileSync(path.join(parent, "key.pem")), cert: fs.readFileSync(path.join(parent, "cert.pem")) }, (req, res) => {
+    asked.push(req.url);
+    if (req.url === "/") return res.writeHead(200, { "content-type": "text/html", connection: "close" }).end(page);
+    if (req.url !== "/logo.svg") return res.writeHead(404, { connection: "close" }).end();
+    if (pictureIs === "cut" || pictureIs === "lost" || (pictureIs === "taken" && asked.filter((url) => url === "/logo.svg").length === 1)) return req.socket.destroy();
+    res.writeHead(200, { "content-type": "image/svg+xml", connection: "close" }).end(svg("rgb(255,0,0)", 120, 30));
+  });
+  server.on("connection", (socket) => {
+    connections++;
+    if (pictureIs === "cut" && connections > 2) socket.destroy();
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  t.after(() => server.close());
+  const address = `https://127.0.0.1:${server.address().port}/`;
+  // The browser takes the certificate as a machine that trusts it would.
+  useRelay(t, parent, {}, ["--ignore-certificate-errors"]);
+  const run = (is, dir) => {
+    pictureIs = is;
+    connections = 0;
+    asked = [];
+    return makeKit(address, { dir, stores: false });
+  };
+  const served = await run("served", path.join(parent, "served"));
+  assert.deepEqual(served.kit.logos.map((logo) => logo.where), ["header"]);
+  assert.ok(served.kit.colors.some((color) => color.hex === "#ff0000"), JSON.stringify(served.kit.colors));
+  assert.deepEqual(served.kit.notes, []);
+  const dir = path.join(parent, "kit");
+  writeFiles(dir, EARLIER);
+  const before = filesOf(dir);
+  await assert.rejects(run("cut", dir), (err) => err.message === `${address} lost its logo picture ${address}logo.svg while it was read (net::ERR_CONNECTION_CLOSED), so no kit was made: that logo would be missing from the kit. Try again, or check the page in a normal browser.` && err.earlierKit === dir);
+  assert.deepEqual(filesOf(dir), before);
+  assert.deepEqual(asked.filter((url) => url === "/logo.svg"), ["/logo.svg"], "the header's request was the one taken");
+  const taken = await run("taken", path.join(parent, "taken"));
+  assert.ok(asked.filter((url) => url === "/logo.svg").length > 1, "the footer's copy was asked for after the header's request was taken");
+  assert.deepEqual(taken.kit.logos.map((logo) => logo.where), ["footer"]);
+  assert.ok(taken.kit.colors.some((color) => color.hex === "#ff0000"), JSON.stringify(taken.kit.colors));
+  assert.deepEqual(taken.kit.notes, []);
+  const lost = await run("lost", path.join(parent, "lost"));
+  assert.deepEqual(lost.kit.logos, []);
+  assert.deepEqual(withoutBusyNotes(lost.kit.notes), ["No logo was found in the page as it was read.", `The logo picture ${address}logo.svg of ${address} did not load (net::ERR_EMPTY_RESPONSE), so that logo is not in the kit.`]);
+  assert.match(fs.readFileSync(path.join(parent, "lost", "BRAND.md"), "utf8"), /\nNo logo found in the page as it was read\. /);
+});
+
+// The copies of a mark's picture file (see logos.js findLogos), with a
+// stand-in tab: they are asked about only when the mark's own picture did
+// not show, in their order, and the first whose picture is whole is cut out
+// in its place. When none is whole, or the one taken gives no logo, the
+// mark's address goes into unshown, so that its loss is told.
+test("a logo whose own picture did not show is cut from the first copy of its picture file whose picture is whole, and is told as not shown when no copy gives it", async () => {
+  const { captureLogos } = require("../skills/easybrandkit/scripts/lib/logos");
+  const dir = fs.mkdtempSync(path.join(path.resolve(os.tmpdir()), "easybrandkit-out-"));
+  try {
+    // What each node's picture says: shown (the mark's own check) and whole
+    // (a copy's), by backendNodeId.
+    let shown = {};
+    let whole = {};
+    let asked = [];
+    const cdp = {
+      on() {},
+      async send(method, params = {}) {
+        if (method === "DOM.getDocument" || method === "Runtime.evaluate") return {};
+        if (method === "Page.getFrameTree") return { frameTree: { frame: { id: "main" } } };
+        if (method === "Page.createIsolatedWorld") return { executionContextId: 7 };
+        if (method === "DOM.resolveNode") return { object: { objectId: `node-${params.backendNodeId}` } };
+        if (method === "Page.getLayoutMetrics") return { cssLayoutViewport: { clientWidth: 1000, clientHeight: 800 }, cssVisualViewport: { pageY: 0 }, cssContentSize: { height: 800 } };
+        // Each cut finds the mark drawn too small to be a logo.
+        if (method === "DOM.getContentQuads") {
+          asked.push(`cut ${params.backendNodeId}`);
+          return { quads: [[0, 0, 4, 0, 4, 4, 0, 4]] };
+        }
+        if (method === "Runtime.callFunctionOn") {
+          const node = Number(String(params.objectId).slice("node-".length));
+          if (params.functionDeclaration === LOADED) {
+            asked.push(`shown ${node}`);
+            return { result: { value: shown[node] } };
+          }
+          if (/naturalWidth > 0/.test(params.functionDeclaration)) {
+            asked.push(`whole ${node}`);
+            return { result: { value: whole[node] } };
+          }
+          return { result: {} };
+        }
+        throw new Error(`the stand-in tab got a call it did not expect: ${method}`);
+      },
+    };
+    const src = "https://acme.example/logo.svg";
+    const at = (backendNodeId, where) => ({ kind: "img", where, x: 20, y: 20, w: 120, h: 30, src, alt: "Acme", background: "#ffffff", backendNodeId });
+    const read = async () => {
+      asked = [];
+      const unshown = [];
+      const logos = await captureLogos(cdp, [{ ...at(1, "header"), copies: [at(2, "footer"), at(3, "page")] }], dir, 1000, 800, unshown);
+      return { logos: logos.length, unshown, asked };
+    };
+    // The first copy still on its way, the second whole: the second is cut.
+    // It gives no logo here, so the mark is told as not shown.
+    shown = { 1: false };
+    whole = { 2: false, 3: true };
+    assert.deepEqual(await read(), { logos: 0, unshown: [src], asked: ["shown 1", "whole 2", "whole 3", "cut 3"] });
+    // No copy whole: none is cut.
+    whole = { 2: false, 3: false };
+    assert.deepEqual(await read(), { logos: 0, unshown: [src], asked: ["shown 1", "whole 2", "whole 3"] });
+    // The mark's own picture shown: no copy is asked about, and the mark is
+    // cut as it stands.
+    shown = { 1: true };
+    whole = { 2: true, 3: true };
+    assert.deepEqual(await read(), { logos: 0, unshown: [], asked: ["shown 1", "cut 1"] });
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// A page read in the place of the address given that loses a style sheet
+// while it is read ends the run as the page read as given does, its last
+// line naming what the address given did first and saying to try again. The
+// address given is http on a name of its own whose port 80 closes its
+// connections; its https page, served on the site's first connection, loses
+// its sheet as each later connection is ended during its handshake.
+test("a page read over https in the place of an http address that loses its style sheet while it is read ends the run with the whole last line, which says to try again", { skip: noBrowser || (process.platform === "win32" && "a shell script stands in for the browser") || (!openssl && "no openssl to make the test site's certificate"), timeout: 240_000 }, async (t) => {
+  const https = require("node:https");
+  const parent = fs.mkdtempSync(path.join(path.resolve(os.tmpdir()), "easybrandkit-out-"));
+  t.after(() => fs.rmSync(parent, { recursive: true, force: true }));
+  const made = spawnSync("openssl", ["req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1", "-nodes", "-keyout", "key.pem", "-out", "cert.pem", "-days", "2", "-subj", "/CN=brand.test", "-addext", "subjectAltName=DNS:brand.test"], { cwd: parent, encoding: "utf8" });
+  assert.equal(made.status, 0, made.stderr);
+  const page = `<!doctype html><html><head><title>Acme</title><link rel="stylesheet" href="/style.css"></head><body>
+    <header><a href="/">${svg("rgb(255,0,0)", 120, 30)}</a></header>
+    <main><h1>Email that sells</h1></main>
+    <footer><a href="/">${svg("rgb(0,160,0)", 120, 30)}</a></footer></body></html>`;
+  let connections = 0;
+  const server = https.createServer({ key: fs.readFileSync(path.join(parent, "key.pem")), cert: fs.readFileSync(path.join(parent, "cert.pem")) }, (req, res) => {
+    if (req.url === "/") return res.writeHead(200, { "content-type": "text/html", connection: "close" }).end(page);
+    res.writeHead(200, { "content-type": "text/css" }).end("body{margin:0}");
+  });
+  server.on("connection", (socket) => {
+    connections++;
+    if (connections > 1) socket.destroy();
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  t.after(() => server.close());
+  const tls = server.address().port;
+  await dialHere(t, (host, port) => (port === 443 ? tls : "close"));
+  useRelay(t, parent, {}, ["--ignore-certificate-errors"]);
+  t.mock.method(dns.promises, "lookup", async () => [{ address: "93.184.216.34", family: 4 }]);
+  const dir = path.join(parent, "kit");
+  writeFiles(dir, EARLIER);
+  const before = filesOf(dir);
+  await assert.rejects(makeKit("http://brand.test/", { dir, stores: false }), (err) => err.message === "http://brand.test/ could not be opened (net::ERR_EMPTY_RESPONSE), and https://brand.test/, tried in its place, lost its style sheet https://brand.test/style.css while it was read (net::ERR_CONNECTION_CLOSED), so no kit was made: the fonts and colors it sets would be missing from the kit. Try again, or check the page in a normal browser.");
+  assert.deepEqual(filesOf(dir), before);
+});
+
+// A frame inside the page has a document of its own, which the kit's watch
+// of the tab tells by its loader id (see chrome.js watchAnswer): what the
+// frame loses while the page is read says nothing of the page. Here a frame
+// the page's script makes, with no address of its own, and one of
+// about:srcdoc each take a style sheet and a picture from a host whose
+// connections are ended during their handshake, which the browser tells as
+// net::ERR_CONNECTION_CLOSED: the run reads the page as it is, with no note.
+test("a style sheet and a picture that a frame inside the page loses as their connections are closed under the browser stop no run and are named in no note", { skip: noBrowser || (process.platform === "win32" && "a shell script stands in for the browser") || (!openssl && "no openssl to make the test site's certificate"), timeout: 240_000 }, async (t) => {
+  const https = require("node:https");
+  const parent = fs.mkdtempSync(path.join(path.resolve(os.tmpdir()), "easybrandkit-out-"));
+  t.after(() => fs.rmSync(parent, { recursive: true, force: true }));
+  const made = spawnSync("openssl", ["req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1", "-nodes", "-keyout", "key.pem", "-out", "cert.pem", "-days", "2", "-subj", "/CN=brand.test", "-addext", "subjectAltName=DNS:brand.test"], { cwd: parent, encoding: "utf8" });
+  assert.equal(made.status, 0, made.stderr);
+  const lost = `<link rel="stylesheet" href="https://cdn.test/frame.css"><img src="https://cdn.test/frame.png" width="120" height="30">`;
+  const page = brandPage("rgb(255,0,0)", "rgb(255,255,255)").replace("</main>", `<iframe id="made"></iframe><iframe srcdoc='${lost}'></iframe><script>document.getElementById("made").contentDocument.body.innerHTML = '${lost}';</script></main>`);
+  const server = https.createServer({ key: fs.readFileSync(path.join(parent, "key.pem")), cert: fs.readFileSync(path.join(parent, "cert.pem")) }, (req, res) => {
+    if (req.url === "/") return res.writeHead(200, { "content-type": "text/html" }).end(page);
+    res.writeHead(404).end();
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  t.after(() => server.close());
+  const tls = server.address().port;
+  const dials = await dialHere(t, (host) => (host === "cdn.test" ? "close" : tls));
+  useRelay(t, parent, {}, ["--ignore-certificate-errors"]);
+  t.mock.method(dns.promises, "lookup", async () => [{ address: "93.184.216.34", family: 4 }]);
+  const { kit } = await makeKit("https://brand.test/", { dir: path.join(parent, "kit"), stores: false });
+  assert.ok(dials.to().filter((to) => to === "cdn.test:443").length >= 2, `the frames asked for what they lost: ${dials.to().join(" ")}`);
+  assert.deepEqual(kit.logos.map((logo) => logo.where), ["header", "footer"]);
+  assert.deepEqual(withoutBusyNotes(kit.notes), []);
+});
+
+// A site of its own names, which the lookup puts on a public address and the
+// kit's proxy reaches here (see dialHere): its pages over http, by host and
+// path, and the files they take from cdn.test over https, served by a server
+// of the test's own, or, when cut, taken and closed at once, which the
+// browser tells as net::ERR_CONNECTION_CLOSED. A page that asks its own
+// site for /errored, as the loaders of some pages below do when a file did
+// not load, ends the cut, and the site answers it with no content; held,
+// the site answers it, and ends the cut, only once release() is called. A
+// file given as a function answers by what it is asked: the request's body.
+// A file given with endFrom: n is taken and has its connection ended with
+// no answer from its nth request on, as asked counts them, and is served
+// with no-store, so that the browser asks cdn.test for it again rather than
+// take the copy it has.
+// Resolves to { cut(on), hold(on), release(), asked, posted, errored }: what
+// cdn.test was asked for, the bodies posted to it, and how many times a
+// page asked for /errored.
+async function cdnSite(t, parent, pages, files) {
+  const https = require("node:https");
+  const made = spawnSync("openssl", ["req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1", "-nodes", "-keyout", "key.pem", "-out", "cert.pem", "-days", "2", "-subj", "/CN=cdn.test", "-addext", "subjectAltName=DNS:cdn.test"], { cwd: parent, encoding: "utf8" });
+  assert.equal(made.status, 0, made.stderr);
+  let cut = false;
+  let holding = false;
+  const held = [];
+  const seen = { asked: [], posted: [], errored: 0 };
+  const site = await serve((req, res) => {
+    if (req.url === "/errored") {
+      seen.errored += 1;
+      const answer = () => {
+        cut = false;
+        res.writeHead(204).end();
+      };
+      return holding ? held.push(answer) : answer();
+    }
+    const page = pages[`${req.headers.host}${req.url}`];
+    if (!page) return res.writeHead(404).end();
+    res.writeHead(200, { "content-type": "text/html" }).end(page);
+  });
+  t.after(() => site.server.close());
+  const cdn = https.createServer({ key: fs.readFileSync(path.join(parent, "key.pem")), cert: fs.readFileSync(path.join(parent, "cert.pem")) }, (req, res) => {
+    seen.asked.push(req.url);
+    const file = files[req.url];
+    if (!file) return res.writeHead(404).end();
+    if (file.endFrom && seen.asked.filter((one) => one === req.url).length >= file.endFrom) return req.socket.destroy();
+    if (typeof file !== "function") return res.writeHead(200, { "content-type": file.type, "access-control-allow-origin": "*", ...(file.endFrom ? { "cache-control": "no-store" } : {}) }).end(file.body);
+    let body = "";
+    req.setEncoding("utf8");
+    req.on("data", (chunk) => (body += chunk));
+    req.on("end", () => {
+      seen.posted.push(body);
+      const { type, body: answer } = file(body);
+      res.writeHead(200, { "content-type": type, "access-control-allow-origin": "*" }).end(answer);
+    });
+  });
+  cdn.listen(0, "127.0.0.1");
+  await once(cdn, "listening");
+  t.after(() => cdn.close());
+  await dialHere(t, (host) => (host === "cdn.test" ? (cut ? "close" : cdn.address().port) : site.server.address().port));
+  useRelay(t, parent, {}, ["--ignore-certificate-errors"]);
+  t.mock.method(dns.promises, "lookup", async () => [{ address: "93.184.216.34", family: 4 }]);
+  return Object.assign(seen, {
+    cut: (on) => (cut = on),
+    hold: (on) => (holding = on),
+    release: () => {
+      holding = false;
+      while (held.length) held.shift()();
+    },
+  });
+}
+
+// A script of the page, or data a script of the page asks for, that the
+// browser lost as its connection was closed under it (see chrome.js
+// lostScripts). Here the script, or the data, puts the header's logo in:
+// served, the kit has that logo and its color; cut, the kit is made without
+// them, with a note that names the script or the data and says to run it
+// again, and the note on the missing logo does not say that the page has
+// none, where the kit said "No logo was found on the page itself." and no
+// word of the script.
+test("a script of the page, or data its script asks for, lost as its connection is closed under the browser gives the kit with a note that names it and says to run it again, and no note that the page has no logo", { skip: noBrowser || (process.platform === "win32" && "a shell script stands in for the browser") || (!openssl && "no openssl to make the test site's certificate"), timeout: 240_000 }, async (t) => {
+  const parent = fs.mkdtempSync(path.join(path.resolve(os.tmpdir()), "easybrandkit-out-"));
+  t.after(() => fs.rmSync(parent, { recursive: true, force: true }));
+  const logo = `<a href="/">${svg("rgb(255,0,0)", 120, 30)}</a>`;
+  const page = (script) => `<!doctype html><html><head><title>Acme</title><style>
+    body{margin:0;background:#fff} header{height:60px;display:flex;align-items:center;padding-left:20px} main{height:1400px}
+    </style></head><body><header id="top"></header><main><h1>Email that sells</h1></main>${script}</body></html>`;
+  const site = await cdnSite(t, parent, {
+    "script.test/": page(`<script src="https://cdn.test/app.js"></script>`),
+    "data.test/": page(`<script>fetch("https://cdn.test/brand.json").then((res) => res.json()).then((brand) => { document.getElementById("top").innerHTML = brand.logo; }).catch(() => {});</script>`),
+  }, {
+    "/app.js": { type: "text/javascript", body: `document.getElementById("top").innerHTML = ${JSON.stringify(logo)};` },
+    "/brand.json": { type: "application/json", body: JSON.stringify({ logo }) },
+  });
+  // BRAND.md's line on a missing logo says the same as the note.
+  const read = async (name, cut) => {
+    site.cut(cut);
+    const dir = path.join(parent, `${name}-${cut ? "cut" : "served"}`);
+    const { kit } = await makeKit(`http://${name}.test/`, { dir, stores: false });
+    const brand = (/No logo found [^.]*\./.exec(fs.readFileSync(path.join(dir, "BRAND.md"), "utf8")) || [""])[0];
+    return { logos: kit.logos.map((logo) => logo.where), red: kit.colors.some((color) => color.hex === "#ff0000"), brand, notes: withoutBusyNotes(kit.notes) };
+  };
+  const served = { logos: ["header"], red: true, brand: "", notes: [] };
+  assert.deepEqual(await read("script", false), served, "the script puts the logo in");
+  assert.deepEqual(await read("script", true), { logos: [], red: false, brand: "No logo found in the page as it was read.", notes: ["No logo was found in the page as it was read.", "The script https://cdn.test/app.js of http://script.test/ did not load, as its connection was closed under the browser (net::ERR_CONNECTION_CLOSED), so the kit may lack what that script puts on the page, as a logo, colors or words. Run it again."] });
+  assert.deepEqual(await read("data", false), served, "the data puts the logo in");
+  assert.deepEqual(await read("data", true), { logos: [], red: false, brand: "No logo found in the page as it was read.", notes: ["No logo was found in the page as it was read.", "The data https://cdn.test/brand.json that a script of http://data.test/ asked for did not load, as its connection was closed under the browser (net::ERR_CONNECTION_CLOSED), so the kit may lack what the script makes of it, as a logo, colors or words. Run it again."] });
+});
+
+// A style sheet of the page, a script of it or data its script asks for,
+// that the browser lost as its connection was closed under it, and that the
+// page's own loader asks for again when told of the error, as loaders do,
+// and gets (see chrome.js takeBack). The connections to cdn.test are cut
+// until the page tells its site of the error; every one after that is
+// served. The sheet gives the page its blue button, the script or the data
+// its header's logo. The kit is the one a run that was not cut gives, with
+// no note, where the tree before said that the script or the data did not
+// load and stopped the run for the style sheet.
+test("a style sheet, a script or data of the page lost as its connection is closed under the browser, which the page's own loader asks for again and gets, gives the kit that a run that was not cut gives, with no note", { skip: noBrowser || (process.platform === "win32" && "a shell script stands in for the browser") || (!openssl && "no openssl to make the test site's certificate"), timeout: 240_000 }, async (t) => {
+  const parent = fs.mkdtempSync(path.join(path.resolve(os.tmpdir()), "easybrandkit-out-"));
+  t.after(() => fs.rmSync(parent, { recursive: true, force: true }));
+  const logo = `<a href="/">${svg("rgb(255,0,0)", 120, 30)}</a>`;
+  const style = "body{margin:0;background:#fff;font-family:Georgia} header{height:60px;display:flex;align-items:center;padding-left:20px} main{height:1400px} .cta{background:rgb(0,0,255);color:#fff;padding:12px 24px;display:inline-block}";
+  // The loader adds its tag, or asks for its data, and when that fails,
+  // tells the site and does it again, three times at most.
+  const again = (once) => `<script>
+    function load(n) {
+      const failed = () => { if (n < 3) fetch("/errored").then(() => load(n + 1)); };
+      ${once}
+    }
+    load(1);
+    </script>`;
+  const page = (head, header, body = "") => `<!doctype html><html><head><title>Acme</title>${head}</head><body><header id="top">${header}</header><main><h1>Email that sells</h1><a class="cta" href="/start">Start</a></main>${body}</body></html>`;
+  const site = await cdnSite(t, parent, {
+    "sheet.test/": page(again(`const l = document.createElement("link"); l.rel = "stylesheet"; l.href = "https://cdn.test/site.css"; l.onerror = failed; document.head.appendChild(l);`), logo),
+    "script.test/": page(`<style>${style}</style>`, "", again(`const s = document.createElement("script"); s.src = "https://cdn.test/app.js"; s.onerror = failed; document.body.appendChild(s);`)),
+    "data.test/": page(`<style>${style}</style>`, "", again(`fetch("https://cdn.test/brand.json").then((res) => res.json()).then((brand) => { document.getElementById("top").innerHTML = brand.logo; }).catch(failed);`)),
+  }, {
+    "/site.css": { type: "text/css", body: style },
+    "/app.js": { type: "text/javascript", body: `document.getElementById("top").innerHTML = ${JSON.stringify(logo)};` },
+    "/brand.json": { type: "application/json", body: JSON.stringify({ logo }) },
+  });
+  const read = async (name, cut) => {
+    site.cut(cut);
+    site.asked.length = 0;
+    site.errored = 0;
+    const dir = path.join(parent, `${name}-${cut ? "cut" : "served"}`);
+    const { kit } = await makeKit(`http://${name}.test/`, { dir, stores: false });
+    const brand = (/No logo found [^.]*\./.exec(fs.readFileSync(path.join(dir, "BRAND.md"), "utf8")) || [""])[0];
+    return { kit: { logos: kit.logos.map((logo) => logo.where), red: kit.colors.some((color) => color.hex === "#ff0000"), blue: kit.colors.some((color) => color.hex === "#0000ff"), brand, notes: withoutBusyNotes(kit.notes) }, asked: site.asked.slice(), errored: site.errored };
+  };
+  for (const [name, file] of [["sheet", "/site.css"], ["script", "/app.js"], ["data", "/brand.json"]]) {
+    const served = await read(name, false);
+    assert.deepEqual(served, { kit: { logos: ["header"], red: true, blue: true, brand: "", notes: [] }, asked: [file], errored: 0 }, `${name}: served`);
+    // The first ask's connection was closed before it reached cdn.test, so
+    // the server got the file once, from the loader's second ask.
+    const cut = await read(name, true);
+    assert.deepEqual(cut, { ...served, errored: 1 }, `${name}: lost, asked for again and got`);
+  }
+});
+
+// The same pages, with the sheet's logo in its footer too, and a loader
+// that asks again and gets its file only once the kit has read the page:
+// the site answers the loader's word of the error, and ends the cut, only
+// once the kit says it cuts out the page's logos, which it does after it
+// found them and their colors and read the page's words. What came after
+// the kit read the page brought nothing to what it read (see chrome.js
+// markRead): the sheet's run stops as for a sheet that was not got again,
+// and the earlier kit stays; the script's and the data's kits keep their
+// note and say that no logo was found in the page as it was read. Where the
+// later request took the loss back, the sheet's kit came without the sheet's
+// blue and with no note, and the others said that no logo was found on the
+// page itself. The sheet's page has a logo in its header and its footer, so
+// the kit reads it once; the others twice, as their header has none. The
+// sheet3 page is the sheet's with one step more: once the second ask came,
+// it adds the sheet once more, and cdn.test takes that third ask and ends
+// its connection with no answer, which the browser tells as
+// net::ERR_EMPTY_RESPONSE. The read made before the second ask came is
+// still told the first loss, and the run stops (see chrome.js keepFailed),
+// where the later loss took the first one's place and the kit came without
+// the sheet's blue and with a note that named the later loss.
+test("a style sheet, a script or data of the page lost as its connection is closed under the browser, which the page's loader asks for again and gets only once the kit has read the page, stops the run for the style sheet, also when the page then loses it once more in another way, and leaves the script's or the data's note", { skip: noBrowser || (process.platform === "win32" && "a shell script stands in for the browser") || (!openssl && "no openssl to make the test site's certificate"), timeout: 240_000 }, async (t) => {
+  const parent = fs.mkdtempSync(path.join(path.resolve(os.tmpdir()), "easybrandkit-out-"));
+  t.after(() => fs.rmSync(parent, { recursive: true, force: true }));
+  const logo = `<a href="/">${svg("rgb(255,0,0)", 120, 30)}</a>`;
+  // The page's layout is its own; the sheet sets its font and its button's
+  // blue.
+  const layout = "<style>body{margin:0;background:#fff} header{height:60px;display:flex;align-items:center;padding-left:20px} main{height:1400px} footer{height:200px;display:flex;align-items:center;padding-left:20px}</style>";
+  const style = "body{font-family:Georgia} .cta{background:rgb(0,0,255);color:#fff;padding:12px 24px;display:inline-block}";
+  const again = (once) => `<script>
+    function load(n) {
+      const failed = () => { if (n < 3) fetch("/errored").then(() => load(n + 1)); };
+      ${once}
+    }
+    load(1);
+    </script>`;
+  const page = (head, header, body = "") => `<!doctype html><html><head><title>Acme</title>${head}</head><body><header id="top">${header}</header><main><h1>Email that sells</h1><a class="cta" href="/start">Start</a></main>${body}</body></html>`;
+  const site = await cdnSite(t, parent, {
+    "sheet.test/": page(layout + again(`const l = document.createElement("link"); l.rel = "stylesheet"; l.href = "https://cdn.test/site.css"; l.onerror = failed; document.head.appendChild(l);`), logo, `<footer>${logo}</footer>`),
+    "sheet3.test/": page(layout + again(`const l = document.createElement("link"); l.rel = "stylesheet"; l.href = "https://cdn.test/site3.css"; l.onerror = failed; l.onload = () => { if (n === 2) { const more = document.createElement("link"); more.rel = "stylesheet"; more.href = "https://cdn.test/site3.css"; document.head.appendChild(more); } }; document.head.appendChild(l);`), logo, `<footer>${logo}</footer>`),
+    "script.test/": page(`${layout}<style>${style}</style>`, "", again(`const s = document.createElement("script"); s.src = "https://cdn.test/app.js"; s.onerror = failed; document.body.appendChild(s);`)),
+    "data.test/": page(`${layout}<style>${style}</style>`, "", again(`fetch("https://cdn.test/brand.json").then((res) => res.json()).then((brand) => { document.getElementById("top").innerHTML = brand.logo; }).catch(failed);`)),
+  }, {
+    "/site.css": { type: "text/css", body: style },
+    "/site3.css": { type: "text/css", body: style, endFrom: 2 },
+    "/app.js": { type: "text/javascript", body: `document.getElementById("top").innerHTML = ${JSON.stringify(logo)};` },
+    "/brand.json": { type: "application/json", body: JSON.stringify({ logo }) },
+  });
+  const read = async (name, cut) => {
+    site.cut(cut);
+    site.hold(cut);
+    site.asked.length = 0;
+    site.errored = 0;
+    const dir = path.join(parent, name);
+    const log = (line) => {
+      if (/^Cutting out/.test(line)) site.release();
+    };
+    const made = await makeKit(`http://${name}.test/`, { dir, stores: false, log }).then(
+      ({ kit }) => {
+        const brand = (/No logo found [^.]*\./.exec(fs.readFileSync(path.join(dir, "BRAND.md"), "utf8")) || [""])[0];
+        return { logos: kit.logos.map((logo) => logo.where), red: kit.colors.some((color) => color.hex === "#ff0000"), blue: kit.colors.some((color) => color.hex === "#0000ff"), brand, notes: withoutBusyNotes(kit.notes) };
+      },
+      (err) => ({ stopped: err.message }),
+    );
+    site.release();
+    return { made, asked: site.asked.slice(), errored: site.errored };
+  };
+  assert.deepEqual(await read("sheet", false), { made: { logos: ["header", "footer"], red: true, blue: true, brand: "", notes: [] }, asked: ["/site.css"], errored: 0 }, "sheet: served");
+  const before = filesOf(path.join(parent, "sheet"));
+  // The first ask's connection was closed before it reached cdn.test, so
+  // the server got the file once, from the loader's second ask.
+  assert.deepEqual(await read("sheet", true), { made: { stopped: "http://sheet.test/ lost its style sheet https://cdn.test/site.css while it was read (net::ERR_CONNECTION_CLOSED), so no kit was made: the fonts and colors it sets would be missing from the kit. Try again, or check the page in a normal browser." }, asked: ["/site.css"], errored: 1 }, "sheet: got only once the page was read");
+  assert.deepEqual(filesOf(path.join(parent, "sheet")), before, "sheet: the earlier kit stays");
+  // cdn.test got the second ask, which it served, and the third, which it
+  // took and ended; the browser may ask for the third once more by itself.
+  const third = await read("sheet3", true);
+  assert.deepEqual({ ...third, asked: third.asked.slice(0, 2) }, { made: { stopped: "http://sheet3.test/ lost its style sheet https://cdn.test/site3.css while it was read (net::ERR_CONNECTION_CLOSED), so no kit was made: the fonts and colors it sets would be missing from the kit. Try again, or check the page in a normal browser." }, asked: ["/site3.css", "/site3.css"], errored: 1 }, "sheet3: got only once the page was read, then lost once more in another way");
+  assert.ok(third.asked.every((one) => one === "/site3.css"), third.asked.join(" "));
+  for (const [name, file, note] of [
+    ["script", "/app.js", "The script https://cdn.test/app.js of http://script.test/ did not load, as its connection was closed under the browser (net::ERR_CONNECTION_CLOSED), so the kit may lack what that script puts on the page, as a logo, colors or words. Run it again."],
+    ["data", "/brand.json", "The data https://cdn.test/brand.json that a script of http://data.test/ asked for did not load, as its connection was closed under the browser (net::ERR_CONNECTION_CLOSED), so the kit may lack what the script makes of it, as a logo, colors or words. Run it again."],
+  ]) {
+    assert.deepEqual(await read(name, false), { made: { logos: ["header"], red: true, blue: true, brand: "", notes: [] }, asked: [file], errored: 0 }, `${name}: served`);
+    assert.deepEqual(await read(name, true), { made: { logos: [], red: false, blue: true, brand: "No logo found in the page as it was read.", notes: ["No logo was found in the page as it was read.", note] }, asked: [file], errored: 1 }, `${name}: got only once the page was read`);
+  }
+});
+
+// A style sheet of the page lost so, which the page asks for again during
+// the kit's second walk over it, once the kit's first look for its logos
+// found one in its header and none in a footer: the second look, which the
+// kit's kit comes from, has the sheet, and its loss is taken back then (see
+// chrome.js markRead). The kit is the one a run that was not cut gives,
+// with no note. The same for the first walk over a page with its logo in
+// its header and its footer, which the kit walks and reads once: the kit
+// marks the page as read after that walk, where marked before it the run
+// stopped. And the same for a page whose loader asks for the sheet again
+// 700 ms after a walk has brought the page back to its top, while the kit
+// pauses 1 s there before it looks: the top page, with its logo in its
+// header and its footer, after its one walk, and the top2 page, with its
+// logo in its header alone, after its second. The kit marks the page after
+// that pause, where marked before it the run stopped.
+test("a style sheet of the page lost as its connection is closed under the browser, which the page asks for again and gets during the kit's first or second walk over it or the pause after that walk, gives the kit a run that was not cut gives", { skip: noBrowser || (process.platform === "win32" && "a shell script stands in for the browser") || (!openssl && "no openssl to make the test site's certificate"), timeout: 240_000 }, async (t) => {
+  const parent = fs.mkdtempSync(path.join(path.resolve(os.tmpdir()), "easybrandkit-out-"));
+  t.after(() => fs.rmSync(parent, { recursive: true, force: true }));
+  const logo = `<a href="/">${svg("rgb(255,0,0)", 120, 30)}</a>`;
+  // The page's layout is its own, so that the walk has a page to go down;
+  // the sheet sets its font and its button's blue.
+  const layout = "<style>body{margin:0;background:#fff} header{height:60px;display:flex;align-items:center;padding-left:20px} main{height:1400px} footer{height:200px;display:flex;align-items:center;padding-left:20px}</style>";
+  const style = "body{font-family:Georgia} .cta{background:rgb(0,0,255);color:#fff;padding:12px 24px;display:inline-block}";
+  // The page counts the times the walk takes it to its bottom: when its
+  // sheet did not load, it tells its site at once and adds the sheet again
+  // as the walk reaches the bottom the at-th time, or, when back is given,
+  // back ms after the walk then brings it back to its top. The walk turns
+  // the wheel back to the top 600 ms before it ends (see page.js walk), so
+  // the sheet comes once the walk has ended, before the kit's look.
+  const loader = (at, back = -1) => `<script>
+    let bottoms = 0, down = false, lost = false;
+    const add = () => { const l = document.createElement("link"); l.rel = "stylesheet"; l.href = "https://cdn.test/site.css"; l.onerror = () => { lost = true; fetch("/errored"); }; document.head.appendChild(l); };
+    addEventListener("scroll", () => {
+      const now = scrollY + innerHeight >= document.documentElement.scrollHeight - 2;
+      if (now && !down) bottoms += 1;
+      down = now;
+      if (!lost || bottoms !== ${at}) return;
+      if (${back} < 0 && now) { lost = false; add(); }
+      if (${back} >= 0 && scrollY === 0) { lost = false; setTimeout(add, ${back}); }
+    });
+    add();
+    </script>`;
+  const page = (at, footer, back) => `<!doctype html><html><head><title>Acme</title>${layout}${loader(at, back)}</head><body><header id="top">${logo}</header><main><h1>Email that sells</h1><a class="cta" href="/start">Start</a></main>${footer}</body></html>`;
+  const site = await cdnSite(t, parent, { "walk.test/": page(2, ""), "walk1.test/": page(1, `<footer>${logo}</footer>`), "top.test/": page(1, `<footer>${logo}</footer>`, 700), "top2.test/": page(2, "", 700) }, { "/site.css": { type: "text/css", body: style } });
+  const read = async (name, cut) => {
+    site.cut(cut);
+    site.asked.length = 0;
+    site.errored = 0;
+    const dir = path.join(parent, `${name}-${cut ? "cut" : "served"}`);
+    const made = await makeKit(`http://${name}.test/`, { dir, stores: false }).then(
+      ({ kit }) => ({ logos: kit.logos.map((logo) => logo.where), red: kit.colors.some((color) => color.hex === "#ff0000"), blue: kit.colors.some((color) => color.hex === "#0000ff"), notes: withoutBusyNotes(kit.notes) }),
+      (err) => ({ stopped: err.message }),
+    );
+    return { kit: made, asked: site.asked.slice(), errored: site.errored };
+  };
+  for (const [name, logos, when] of [["walk", ["header"], "the second walk"], ["walk1", ["header", "footer"], "the first walk"], ["top", ["header", "footer"], "the pause after the first walk"], ["top2", ["header"], "the pause after the second walk"]]) {
+    const served = await read(name, false);
+    assert.deepEqual(served, { kit: { logos, red: true, blue: true, notes: [] }, asked: ["/site.css"], errored: 0 }, `${name}: served`);
+    assert.deepEqual(await read(name, true), { ...served, errored: 1 }, `${name}: lost, and got again during ${when}`);
+  }
+});
+
+// A style sheet of the page lost so, which the page's loader asks for again
+// and gets while the kit looks at the page for its logos and colors (see
+// logos.js findLogos): the site answers the loader's word of the error once
+// the kit has asked the browser for the page's snapshot, and the relay holds
+// that snapshot's answer 16 s, as a busy machine can. The snapshot was taken
+// before the file came, and the run stops on the sheet's loss, as the kit
+// marks the page as read before it looks (see chrome.js markRead): marked
+// after its look, the kit took the loss back and came without the sheet's
+// blue and with no note. The once page has its logo in its header and its
+// footer, so the kit walks and reads it once; the twice page has it in its
+// header alone, so the kit walks and reads it twice, and the file comes
+// during the second look.
+test("a style sheet of the page lost as its connection is closed under the browser, which the page's loader asks for again and gets while the kit looks at the page for its logos and colors, after its first walk or its second, stops the run", { skip: noBrowser || (process.platform === "win32" && "a shell script stands in for the browser") || (!openssl && "no openssl to make the test site's certificate"), timeout: 240_000 }, async (t) => {
+  const parent = fs.mkdtempSync(path.join(path.resolve(os.tmpdir()), "easybrandkit-out-"));
+  t.after(() => fs.rmSync(parent, { recursive: true, force: true }));
+  const logo = `<a href="/">${svg("rgb(255,0,0)", 120, 30)}</a>`;
+  // The page's layout is its own; the sheet sets its font and its button's
+  // blue.
+  const layout = "<style>body{margin:0;background:#fff} header{height:60px;display:flex;align-items:center;padding-left:20px} main{height:1400px} footer{height:200px;display:flex;align-items:center;padding-left:20px}</style>";
+  const style = "body{font-family:Georgia} .cta{background:rgb(0,0,255);color:#fff;padding:12px 24px;display:inline-block}";
+  const loader = `<script>
+    function load(n) {
+      const l = document.createElement("link"); l.rel = "stylesheet"; l.href = "https://cdn.test/site.css";
+      l.onerror = () => { if (n < 3) fetch("/errored").then(() => load(n + 1)); };
+      document.head.appendChild(l);
+    }
+    load(1);
+    </script>`;
+  const page = (footer) => `<!doctype html><html><head><title>Acme</title>${layout}${loader}</head><body><header id="top">${logo}</header><main><h1>Email that sells</h1><a class="cta" href="/start">Start</a></main>${footer}</body></html>`;
+  const site = await cdnSite(t, parent, { "once.test/": page(`<footer>${logo}</footer>`), "twice.test/": page("") }, { "/site.css": { type: "text/css", body: style } });
+  // Cut, the at-th snapshot of the run is answered late, and the site
+  // answers the loader once the relay's log holds that call, which the
+  // relay writes as it passes the call on.
+  const read = async (name, cut, at) => {
+    site.cut(cut);
+    site.hold(cut);
+    site.asked.length = 0;
+    site.errored = 0;
+    const calls = path.join(parent, `calls-${name}-${cut ? "cut" : "served"}.log`);
+    fs.writeFileSync(calls, "");
+    process.env.STAND_IN_LOG = calls;
+    process.env.STAND_IN_RELAY = JSON.stringify(cut ? { "DOMSnapshot.captureSnapshot": [...Array(at - 1).fill("pass"), "late", "pass"] } : {});
+    let released = false;
+    const watch = setInterval(() => {
+      if (!cut || released || fs.readFileSync(calls, "utf8").split("\n").filter((line) => line.startsWith("DOMSnapshot.captureSnapshot")).length < at) return;
+      released = true;
+      site.release();
+    }, 20);
+    const dir = path.join(parent, name);
+    const made = await makeKit(`http://${name}.test/`, { dir, stores: false })
+      .then(
+        ({ kit }) => ({ logos: kit.logos.map((logo) => logo.where), blue: kit.colors.some((color) => color.hex === "#0000ff"), notes: withoutBusyNotes(kit.notes) }),
+        (err) => ({ stopped: err.message }),
+      )
+      .finally(() => clearInterval(watch));
+    site.release();
+    return { made, asked: site.asked.slice(), errored: site.errored, released };
+  };
+  for (const [name, at, logos] of [["once", 1, ["header", "footer"]], ["twice", 2, ["header"]]]) {
+    assert.deepEqual(await read(name, false, at), { made: { logos, blue: true, notes: [] }, asked: ["/site.css"], errored: 0, released: false }, `${name}: served`);
+    const before = filesOf(path.join(parent, name));
+    // The first ask's connection was closed before it reached cdn.test, so
+    // the server got the file once, from the loader's second ask.
+    assert.deepEqual(await read(name, true, at), { made: { stopped: `http://${name}.test/ lost its style sheet https://cdn.test/site.css while it was read (net::ERR_CONNECTION_CLOSED), so no kit was made: the fonts and colors it sets would be missing from the kit. Try again, or check the page in a normal browser.` }, asked: ["/site.css"], errored: 1, released: true }, `${name}: got while the kit looked at the page`);
+    assert.deepEqual(filesOf(path.join(parent, name)), before, `${name}: the earlier kit stays`);
+  }
+});
+
+// Data a script of the page posts to an address that answers every question
+// the page has, as one of GraphQL does: the header's logo for one question,
+// a cart's count for another, which the page asks once the first is
+// settled. The first question's connection is closed under the browser,
+// the page tells its site, and the second question is answered: that takes
+// back no loss of the first (see chrome.js askOf), so the kit keeps the
+// data's note and says that no logo was found in the page as it was read,
+// where it said that no logo was found on the page itself. A page that asks
+// the first question again, the same body to the same address, and gets it,
+// has its logo: that loss is taken back, and the kit is the one a run that
+// was not cut gives.
+test("data a page posts to an address that answers several questions, lost as its connection is closed under the browser, keeps its note when another question there is answered, and is taken back when the same question is asked again and answered", { skip: noBrowser || (process.platform === "win32" && "a shell script stands in for the browser") || (!openssl && "no openssl to make the test site's certificate"), timeout: 240_000 }, async (t) => {
+  const parent = fs.mkdtempSync(path.join(path.resolve(os.tmpdir()), "easybrandkit-out-"));
+  t.after(() => fs.rmSync(parent, { recursive: true, force: true }));
+  const logo = `<a href="/">${svg("rgb(255,0,0)", 120, 30)}</a>`;
+  const style = "body{margin:0;background:#fff} header{height:60px;display:flex;align-items:center;padding-left:20px} main{height:1400px}";
+  const ask = (query) => `fetch("https://cdn.test/graphql", { method: "POST", headers: { "content-type": "text/plain" }, body: ${JSON.stringify(query)} }).then((res) => res.json())`;
+  const brand = "{ brand { logo } }";
+  const cart = "{ cart { count } }";
+  const show = `(answer) => { document.getElementById("top").innerHTML = answer.logo; }`;
+  const page = (script) => `<!doctype html><html><head><title>Acme</title><style>${style}</style></head><body><header id="top"></header><main><h1>Email that sells</h1></main><script>${script}</script></body></html>`;
+  const site = await cdnSite(t, parent, {
+    // The cart is asked for once the logo's question is settled, after the
+    // page told its site of an error.
+    "other.test/": page(`${ask(brand)}.then(${show}, () => fetch("/errored")).then(() => ${ask(cart)}).catch(() => {});`),
+    // The logo's question is asked again once the page told its site.
+    "same.test/": page(`${ask(brand)}.then(${show}, () => fetch("/errored").then(() => ${ask(brand)}).then(${show})).catch(() => {});`),
+  }, { "/graphql": (body) => ({ type: "application/json", body: JSON.stringify(body === brand ? { logo } : { count: 0 }) }) });
+  const read = async (name, cut) => {
+    site.cut(cut);
+    site.posted.length = 0;
+    site.errored = 0;
+    const dir = path.join(parent, `${name}-${cut ? "cut" : "served"}`);
+    const { kit } = await makeKit(`http://${name}.test/`, { dir, stores: false });
+    const told = (/No logo found [^.]*\./.exec(fs.readFileSync(path.join(dir, "BRAND.md"), "utf8")) || [""])[0];
+    return { kit: { logos: kit.logos.map((logo) => logo.where), red: kit.colors.some((color) => color.hex === "#ff0000"), brand: told, notes: withoutBusyNotes(kit.notes) }, posted: site.posted.slice(), errored: site.errored };
+  };
+  const served = { logos: ["header"], red: true, brand: "", notes: [] };
+  assert.deepEqual(await read("other", false), { kit: served, posted: [brand, cart], errored: 0 }, "other: served");
+  // The first question's connection was closed before it reached cdn.test.
+  assert.deepEqual(await read("other", true), { kit: { logos: [], red: false, brand: "No logo found in the page as it was read.", notes: ["No logo was found in the page as it was read.", "The data https://cdn.test/graphql that a script of http://other.test/ asked for did not load, as its connection was closed under the browser (net::ERR_CONNECTION_CLOSED), so the kit may lack what the script makes of it, as a logo, colors or words. Run it again."] }, posted: [cart], errored: 1 }, "other: the cart's question answered");
+  assert.deepEqual(await read("same", false), { kit: served, posted: [brand], errored: 0 }, "same: served");
+  assert.deepEqual(await read("same", true), { kit: served, posted: [brand], errored: 1 }, "same: the logo's question asked again and answered");
+});
+
+// With --facts, a page read for its facts whose own style sheet or script
+// the browser lost as its connection was closed under it (see facts.js
+// readFactPages) is read all the same, and FACTS.md, facts.json and the
+// summary name the page and the file and say to run it again. The pricing
+// page's sheet hides an old plan, which its text holds when the sheet is
+// lost; the about page's script puts its team in, which its text lacks when
+// the script is lost; the home page's script, which the kit's note names as
+// well, puts in when the site ships, which its text then lacks. Served, all
+// three are read whole and nothing is said.
+test("with --facts, a page read whose style sheet or script is lost as its connection is closed under the browser is read all the same, the home page too, and FACTS.md and facts.json name the page and the file and say to run it again", { skip: noBrowser || (process.platform === "win32" && "a shell script stands in for the browser") || (!openssl && "no openssl to make the test site's certificate"), timeout: 240_000 }, async (t) => {
+  const { factsNotes } = require("../skills/easybrandkit/scripts/lib/facts");
+  const parent = fs.mkdtempSync(path.join(path.resolve(os.tmpdir()), "easybrandkit-out-"));
+  t.after(() => fs.rmSync(parent, { recursive: true, force: true }));
+  const site = await cdnSite(t, parent, {
+    "brand.test/": brandPage("rgb(255,0,0)", "rgb(255,255,255)").replace("</header>", `<nav><a href="/pricing">Pricing</a> <a href="/about">About</a></nav></header>`).replace("</body>", `<script src="https://cdn.test/home.js"></script></body>`),
+    "brand.test/pricing": `<!doctype html><html><head><title>Pricing</title><link rel="stylesheet" href="https://cdn.test/pricing.css"></head><body><header><a href="/">Acme</a></header><main><h1>Pricing</h1><p>Pro is $12 per month for each seat.</p><p class="old">Legacy is $99 per month.</p></main></body></html>`,
+    "brand.test/about": `<!doctype html><html><head><title>About</title></head><body><header><a href="/">Acme</a></header><main><h1>About Acme</h1><div id="team"></div></main><script src="https://cdn.test/about.js"></script></body></html>`,
+  }, {
+    "/pricing.css": { type: "text/css", body: ".old{display:none}" },
+    "/about.js": { type: "text/javascript", body: `document.getElementById("team").innerHTML = "<p>We are 40 people in Lisbon.</p>";` },
+    "/home.js": { type: "text/javascript", body: `document.querySelector("main").insertAdjacentHTML("beforeend", "<p>We ship in 3 days.</p>");` },
+  });
+  const read = async (cut) => {
+    site.cut(cut);
+    const dir = path.join(parent, cut ? "cut" : "served");
+    const { kit, facts } = await makeKit("http://brand.test/", { dir, stores: false, facts: true });
+    const text = (role) => fs.readFileSync(path.join(dir, "pages", `${role}.md`), "utf8");
+    return { facts, notes: withoutBusyNotes(kit.notes), roles: facts.pages.map((page) => page.role), ship: /We ship in 3 days/.test(text("home")), legacy: /Legacy is \$99/.test(text("pricing")), team: /40 people in Lisbon/.test(text("about")), md: fs.readFileSync(path.join(dir, "FACTS.md"), "utf8"), json: JSON.parse(fs.readFileSync(path.join(dir, "facts.json"), "utf8")) };
+  };
+  const served = await read(false);
+  assert.deepEqual([served.roles, served.ship, served.legacy, served.team, served.notes], [["home", "pricing", "about"], true, false, true, []], JSON.stringify(served.facts.skipped));
+  assert.equal("lost" in served.json, false);
+  assert.doesNotMatch(served.md, /was read without/);
+  const cut = await read(true);
+  assert.deepEqual([cut.roles, cut.ship, cut.legacy, cut.team], [["home", "pricing", "about"], false, true, false], JSON.stringify(cut.facts.skipped));
+  // The home page is also the page read for the brand, so the kit's note
+  // names its script too (see chrome.js lostScriptNotes).
+  assert.deepEqual(cut.notes, ["The script https://cdn.test/home.js of http://brand.test/ did not load, as its connection was closed under the browser (net::ERR_CONNECTION_CLOSED), so the kit may lack what that script puts on the page, as a logo, colors or words. Run it again."]);
+  const lost = [
+    { role: "home", url: "http://brand.test/", files: [{ kind: "script", file: "https://cdn.test/home.js", error: "net::ERR_CONNECTION_CLOSED" }], more: 0 },
+    { role: "pricing", url: "http://brand.test/pricing", files: [{ kind: "style sheet", file: "https://cdn.test/pricing.css", error: "net::ERR_CONNECTION_CLOSED" }], more: 0 },
+    { role: "about", url: "http://brand.test/about", files: [{ kind: "script", file: "https://cdn.test/about.js", error: "net::ERR_CONNECTION_CLOSED" }], more: 0 },
+  ];
+  assert.deepEqual(cut.json.lost, lost);
+  const said = (kind, file) => `was read without its ${kind} ${file} (net::ERR_CONNECTION_CLOSED), as its connection was closed under the browser, so its facts may lack what that file brings or hold text it hides. Run it again.`;
+  // FACTS.md sets the page's address as a link and the rest as plain text.
+  const plain = (text) => text.replace(/_/g, "\\_");
+  assert.ok(cut.md.includes(`The home page, <http://brand.test/>, ${plain(said("script", "https://cdn.test/home.js"))}`), cut.md);
+  assert.ok(cut.md.includes(`The pricing page, <http://brand.test/pricing>, ${plain(said("style sheet", "https://cdn.test/pricing.css"))}`), cut.md);
+  assert.ok(cut.md.includes(`The about page, <http://brand.test/about>, ${plain(said("script", "https://cdn.test/about.js"))}`), cut.md);
+  assert.deepEqual(factsNotes(cut.json), [`The home page, http://brand.test/, ${said("script", "https://cdn.test/home.js")}`, `The pricing page, http://brand.test/pricing, ${said("style sheet", "https://cdn.test/pricing.css")}`, `The about page, http://brand.test/about, ${said("script", "https://cdn.test/about.js")}`]);
+});
+
+// With --facts, a menu page whose style sheet the browser lost as its
+// connection was closed under it, as the cut begins when the kit opens that
+// page, and whose loader asks for it again and gets it before the kit reads
+// the page's text: at once, on brand.test, or, on details.test, only as the
+// kit opens the page's closed details, which it does before it reads the
+// text (see facts.js readModel). The kit marks a page as read just before
+// it takes its text, and a sheet got on a page the tab opened after the one
+// last marked takes its loss back at once (see chrome.js takeBack): the
+// text is read with the sheet, which hides an old plan, and nothing is said
+// of it. FACTS.md and facts.json said the page was read without it when
+// every take-back was held once a page was marked, and, for the details
+// page, when the kit marked the page before it opened its details.
+test("with --facts, a menu page whose style sheet is lost as its connection is closed under the browser, and that its loader asks for again and gets before the kit reads its text, is read with it, and nothing is said of it", { skip: noBrowser || (process.platform === "win32" && "a shell script stands in for the browser") || (!openssl && "no openssl to make the test site's certificate"), timeout: 240_000 }, async (t) => {
+  const parent = fs.mkdtempSync(path.join(path.resolve(os.tmpdir()), "easybrandkit-out-"));
+  t.after(() => fs.rmSync(parent, { recursive: true, force: true }));
+  const loader = `<script>
+    function load(n) {
+      const l = document.createElement("link"); l.rel = "stylesheet"; l.href = "https://cdn.test/pricing.css";
+      l.onerror = () => { if (n < 3) fetch("/errored").then(() => load(n + 1)); };
+      document.head.appendChild(l);
+    }
+    load(1);
+    </script>`;
+  // This page's loader asks for its sheet again only as its details open,
+  // and tells its site each time they open or close.
+  const onOpen = `<script>
+    let lost = false;
+    const add = () => { const l = document.createElement("link"); l.rel = "stylesheet"; l.href = "https://cdn.test/pricing.css"; l.onerror = () => { lost = true; fetch("/errored"); }; document.head.appendChild(l); };
+    add();
+    document.addEventListener("DOMContentLoaded", () => {
+      const more = document.getElementById("more");
+      more.addEventListener("toggle", () => { fetch("/toggled"); if (more.open && lost) { lost = false; add(); } });
+    });
+    </script>`;
+  const home = brandPage("rgb(255,0,0)", "rgb(255,255,255)").replace("</header>", `<nav><a href="/pricing">Pricing</a></nav></header>`);
+  let toggled = 0;
+  const pages = {
+    "brand.test/": home,
+    "brand.test/pricing": `<!doctype html><html><head><title>Pricing</title>${loader}</head><body><header><a href="/">Acme</a></header><main><h1>Pricing</h1><p>Pro is $12 per month for each seat.</p><p class="old">Legacy is $99 per month.</p></main></body></html>`,
+    "details.test/": home,
+    "details.test/pricing": `<!doctype html><html><head><title>Pricing</title>${onOpen}</head><body><header><a href="/">Acme</a></header><main><h1>Pricing</h1><p>Pro is $12 per month for each seat.</p><p class="old">Legacy is $99 per month.</p><details id="more"><summary>Billing</summary><p>Billed each month.</p></details></main></body></html>`,
+  };
+  Object.defineProperty(pages, "details.test/toggled", { enumerable: true, get: () => ((toggled += 1), "ok") });
+  const site = await cdnSite(t, parent, pages, { "/pricing.css": { type: "text/css", body: ".old{display:none}" } });
+  const read = async (host, cut) => {
+    site.cut(false);
+    site.asked.length = 0;
+    site.errored = 0;
+    toggled = 0;
+    const dir = path.join(parent, `${host}-${cut ? "cut" : "served"}`);
+    const log = (line) => {
+      if (cut && /^Reading the pricing page/.test(line)) site.cut(true);
+    };
+    const { kit, facts } = await makeKit(`http://${host}/`, { dir, stores: false, facts: true, log });
+    const json = JSON.parse(fs.readFileSync(path.join(dir, "facts.json"), "utf8"));
+    const pricing = fs.readFileSync(path.join(dir, "pages", "pricing.md"), "utf8");
+    return { roles: facts.pages.map((page) => page.role), legacy: /Legacy is \$99/.test(pricing), billed: /Billed each month/.test(pricing), lost: json.lost, without: /was read without/.test(fs.readFileSync(path.join(dir, "FACTS.md"), "utf8")), notes: withoutBusyNotes(kit.notes), asked: site.asked.slice(), errored: site.errored, toggled };
+  };
+  const served = await read("brand.test", false);
+  assert.deepEqual(served, { roles: ["home", "pricing"], legacy: false, billed: false, lost: undefined, without: false, notes: [], asked: ["/pricing.css"], errored: 0, toggled: 0 }, "served");
+  // The first ask's connection was closed before it reached cdn.test, so
+  // the server got the sheet once, from the loader's second ask.
+  assert.deepEqual(await read("brand.test", true), { ...served, errored: 1 }, "lost as the menu page opened, and got again before its text was read");
+  // The kit opens the details once, and reads what they hold.
+  const open = await read("details.test", false);
+  assert.deepEqual(open, { ...served, billed: true, toggled: 1 }, "details: served");
+  assert.deepEqual(await read("details.test", true), { ...open, errored: 1 }, "details: lost as the menu page opened, and got again as the kit opened its details, before its text was read");
+});
+
+// A site whose first answer is a redirect that sets a cookie, to a page
+// whose connections are ended during their handshake while the run asks
+// for it the first time. Asked for once more, the page would come with the
+// cookie, which a run that was not cut does not send, and this site then
+// answers with another page, and another brand. So the page is not asked
+// for once more, and the run ends in the words a first failure has.
+test("a page whose first try was led on by a redirect that set a cookie is not asked for once more, as that try would send the cookie and read another page than a run that was not cut", { skip: noBrowser || (process.platform === "win32" && "a shell script stands in for the browser") || (!openssl && "no openssl to make the test site's certificate"), timeout: 240_000 }, async (t) => {
+  const https = require("node:https");
+  const parent = fs.mkdtempSync(path.join(path.resolve(os.tmpdir()), "easybrandkit-out-"));
+  t.after(() => fs.rmSync(parent, { recursive: true, force: true }));
+  const made = spawnSync("openssl", ["req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1", "-nodes", "-keyout", "key.pem", "-out", "cert.pem", "-days", "2", "-subj", "/CN=127.0.0.1", "-addext", "subjectAltName=IP:127.0.0.1"], { cwd: parent, encoding: "utf8" });
+  assert.equal(made.status, 0, made.stderr);
+  const asked = path.join(parent, "asked.log");
+  const tries = () => (fs.existsSync(asked) ? fs.readFileSync(asked, "utf8").split("\n").filter((one) => one === address).length : 0);
+  // While the run has asked for the page once, every connection but the
+  // first is ended: the first answers / with the redirect and is closed.
+  let cut = false;
+  let connections = 0;
+  const gets = [];
+  const server = https.createServer({ key: fs.readFileSync(path.join(parent, "key.pem")), cert: fs.readFileSync(path.join(parent, "cert.pem")) }, (req, res) => {
+    const cookie = req.headers.cookie || "";
+    if (req.url === "/" || req.url === "/welcome") gets.push(`${req.url} ${cookie || "no cookie"}`);
+    if (req.url === "/" && !/(^|;\s*)seen=1/.test(cookie)) return res.writeHead(302, { location: "/welcome", "set-cookie": "seen=1; Path=/", connection: "close", "content-length": "0" }).end();
+    if (req.url === "/") return res.writeHead(200, { "content-type": "text/html" }).end(brandPage("rgb(0,0,255)").replace("<title>Acme</title>", "<title>Acme Back</title>"));
+    if (req.url === "/welcome") return res.writeHead(200, { "content-type": "text/html" }).end(brandPage("rgb(255,0,0)").replace("<title>Acme</title>", "<title>Acme Welcome</title>"));
+    res.writeHead(404).end();
+  });
+  server.on("connection", (socket) => {
+    connections++;
+    if (cut && tries() < 2 && connections > 1) socket.destroy();
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  t.after(() => server.close());
+  const address = `https://127.0.0.1:${server.address().port}/`;
+  useRelay(t, parent, {}, ["--ignore-certificate-errors"]);
+  process.env.STAND_IN_ASKED = asked;
+  const { kit } = await makeKit(address, { dir: path.join(parent, "clean"), stores: false });
+  assert.equal(kit.url, `${address}welcome`);
+  assert.deepEqual(gets, ["/ no cookie", "/welcome seen=1"]);
+  cut = true;
+  connections = 0;
+  gets.length = 0;
+  fs.rmSync(asked, { force: true });
+  await assert.rejects(makeKit(address, { dir: path.join(parent, "cut"), stores: false }), (err) => err.message === `${address} led to ${address}welcome, which could not be opened (net::ERR_CONNECTION_CLOSED), so no kit was made.`);
+  assert.equal(tries(), 1, "the page was asked for once");
+  assert.deepEqual(gets, ["/ no cookie"]);
+});
+
+// Chrome's error page for a first try that failed stands for the address
+// that failed in the tab's history. The page asked for once more once that
+// page is in the tab takes its place there, and has the history a page that
+// came at once has: what history.length, the Navigation API and the page's
+// navigation timing say of it, the tab's own history, and its
+// history.back(), which leaves it for the tab's first page and has the site
+// asked nothing more. Sent before, the second Page.navigate left the error
+// page's entry behind the page, one more in each count, and the page's
+// history.back() had Chrome ask the site for it again. The same for a page
+// whose address answers a redirect to /next, the first try cut there: its
+// error page stands for /next, and the tab goes back to about:blank before
+// the second try, so the page takes the entry after it.
+test("a page asked for once more has the history in its tab that a page that came at once has, and its history.back() has the site asked nothing more", { skip: noBrowser || (process.platform === "win32" && "a shell script stands in for the browser") || (!openssl && "no openssl to make the test site's certificate"), timeout: 240_000 }, async (t) => {
+  const https = require("node:https");
+  const parent = fs.mkdtempSync(path.join(path.resolve(os.tmpdir()), "easybrandkit-out-"));
+  t.after(() => fs.rmSync(parent, { recursive: true, force: true }));
+  const made = spawnSync("openssl", ["req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1", "-nodes", "-keyout", "key.pem", "-out", "cert.pem", "-days", "2", "-subj", "/CN=127.0.0.1", "-addext", "subjectAltName=IP:127.0.0.1"], { cwd: parent, encoding: "utf8" });
+  assert.equal(made.status, 0, made.stderr);
+  const asked = path.join(parent, "asked.log");
+  const tries = () => (fs.existsSync(asked) ? fs.readFileSync(asked, "utf8").split("\n").filter((one) => one === address).length : 0);
+  let cut = false;
+  let back = false;
+  let hop = false;
+  let redirected = false;
+  // The requests for the page itself: / or, after the redirect, /next.
+  let gets = 0;
+  const server = https.createServer({ key: fs.readFileSync(path.join(parent, "key.pem")), cert: fs.readFileSync(path.join(parent, "cert.pem")) }, (req, res) => {
+    if (hop && req.url === "/") {
+      redirected = true;
+      return res.writeHead(302, { location: "/next", connection: "close", "content-length": "0" }).end();
+    }
+    if (req.url !== (hop ? "/next" : "/")) return res.writeHead(404).end();
+    gets++;
+    res.writeHead(200, { "content-type": "text/html" }).end(`<!doctype html><title>Acme</title><h1>Acme</h1>${back ? "<script>setTimeout(() => history.back(), 300)</script>" : ""}`);
+  });
+  // Cut, each connection of the first try is ended at once, after the
+  // redirect's where there is one.
+  server.on("connection", (socket) => {
+    if (cut && tries() < 2 && (!hop || redirected)) socket.destroy();
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  t.after(() => server.close());
+  const address = `https://127.0.0.1:${server.address().port}/`;
+  useRelay(t, parent, {}, ["--ignore-certificate-errors"]);
+  process.env.STAND_IN_ASKED = asked;
+  const { navigate } = require("../skills/easybrandkit/scripts/lib/chrome");
+  // The page's history as it sees it and as the tab keeps it, once it has
+  // come, and the tab's history 1.5 s later.
+  const read = async (cutting, backing, hopping = false) => {
+    cut = cutting;
+    back = backing;
+    hop = hopping;
+    redirected = false;
+    gets = 0;
+    fs.rmSync(asked, { force: true });
+    const chrome = await launch({ width: 1000, height: 700 }, { guard: guardFor(address) });
+    try {
+      const cdp = await openPage(chrome, { width: 1000, height: 700 });
+      await navigate(cdp, address);
+      const { result } = await cdp.send("Runtime.evaluate", { expression: "JSON.stringify({ length: history.length, entries: navigation.entries().length, index: navigation.currentEntry.index, type: performance.getEntriesByType('navigation')[0].type, referrer: document.referrer })", returnByValue: true });
+      const tab = await cdp.send("Page.getNavigationHistory");
+      await new Promise((resolve) => setTimeout(resolve, 1_500));
+      const later = await cdp.send("Page.getNavigationHistory");
+      const entries = (one) => one.entries.map((entry, i) => `${i === one.currentIndex ? "* " : ""}${entry.url}`);
+      return { tries: tries(), page: JSON.parse(result.value), tab: entries(tab), later: entries(later), gets };
+    } finally {
+      await chrome.close();
+    }
+  };
+  const atOnce = await read(false, false);
+  assert.equal(atOnce.tries, 1);
+  // On Chrome 155: { length: 2, entries: 1, index: 0, type: "navigate", referrer: "" }.
+  assert.equal(atOnce.page.type, "navigate");
+  assert.equal(atOnce.tab[atOnce.tab.length - 1], `* ${address}`, "the tab shows the page");
+  const again = await read(true, false);
+  assert.equal(again.tries, 2, "the page was asked for once more");
+  for (const key of ["page", "tab", "later", "gets"]) assert.deepEqual(again[key], atOnce[key], key);
+  const backOnce = await read(false, true);
+  // On Chrome 155 the tab went back to about:blank.
+  assert.ok(!backOnce.later.includes(`* ${address}`), `history.back() left the page: ${backOnce.later.join(", ")}`);
+  const backAgain = await read(true, true);
+  assert.equal(backAgain.tries, 2, "the page was asked for once more");
+  for (const key of ["page", "tab", "later", "gets"]) assert.deepEqual(backAgain[key], backOnce[key], `${key}, with history.back()`);
+  const hopOnce = await read(false, false, true);
+  assert.equal(hopOnce.tries, 1);
+  assert.equal(hopOnce.tab[hopOnce.tab.length - 1], `* ${address}next`, "the tab shows the page the redirect led to");
+  const hopAgain = await read(true, false, true);
+  assert.equal(hopAgain.tries, 2, "the page was asked for once more after a redirect");
+  for (const key of ["page", "tab", "later", "gets"]) assert.deepEqual(hopAgain[key], hopOnce[key], `${key}, after a redirect`);
+  const hopBackOnce = await read(false, true, true);
+  assert.ok(!hopBackOnce.later.includes(`* ${address}next`), `history.back() left the page: ${hopBackOnce.later.join(", ")}`);
+  const hopBackAgain = await read(true, true, true);
+  assert.equal(hopBackAgain.tries, 2, "the page was asked for once more after a redirect");
+  for (const key of ["page", "tab", "later", "gets"]) assert.deepEqual(hopBackAgain[key], hopBackOnce[key], `${key}, after a redirect, with history.back()`);
+});
+
 test("a page's speculation rules, a prefetch and a prerender of another program's address and a move there, take the browser nowhere the run does not open, and that program is asked nothing", { skip: noBrowser }, async (t) => {
   const other = await counting(t);
   const away = `http://127.0.0.1:${other.port}/x`;
@@ -3751,7 +6209,8 @@ test("MAKERSMCP_REFUSE_ADDRESSES holds where the kit's own lookup finds the addr
   // The kit's own lookup finds the name on the web, which the kit's proxy
   // reaches here (dialHere); the browser's would find it on this machine,
   // on the port of a program that counts what reaches it.
-  useRelay(t, parent, {}, [`--host-resolver-rules=MAP *.test 127.0.0.1:${trap.port}`]);
+  const netLog = path.join(parent, "net.json");
+  useRelay(t, parent, {}, [`--host-resolver-rules=MAP *.test 127.0.0.1:${trap.port}, ${KIT_RESOLVER_RULES}`, `--log-net-log=${netLog}`]);
   await dialHere(t);
   t.mock.method(dns.promises, "lookup", async () => [{ address: "93.184.216.34", family: 4 }]);
   const given = `http://brand.test:${new URL(site.origin).port}/`;
@@ -3768,6 +6227,7 @@ test("MAKERSMCP_REFUSE_ADDRESSES holds where the kit's own lookup finds the addr
   const { kit } = await makeKit(given, { dir: path.join(parent, "web"), stores: false });
   assert.equal(kit.url, given);
   assert.equal(trap.connections, 0, "the browser's own lookup was never used");
+  assert.deepEqual(namesLookedUp(netLog), [], "the browser looked no name up itself");
 });
 
 test("MAKERSMCP_REFUSE_ADDRESSES refuses a store listing given, and one a page links, whose store is at an address it names, in its words, and that store is asked nothing", { skip: noBrowser }, async (t) => {
@@ -4259,9 +6719,10 @@ test("every page comes through the kit's proxy, which connects only where the ki
     site.server.close();
     fs.rmSync(parent, { recursive: true, force: true });
   });
-  // Only the test's own names: a rule for every host would map the proxy's
-  // own address too.
-  useRelay(t, parent, {}, [`--host-resolver-rules=MAP *.test 127.0.0.1:${trap.port}`]);
+  // The test's own names first, then the kit's rules: a rule that maps
+  // every host to the program would map the proxy's own address too.
+  const netLog = path.join(parent, "net.json");
+  useRelay(t, parent, {}, [`--host-resolver-rules=MAP *.test 127.0.0.1:${trap.port}, ${KIT_RESOLVER_RULES}`, `--log-net-log=${netLog}`]);
   const dials = await dialHere(t, (host, at) => (at === 80 ? Number(port) : null));
   t.mock.method(dns.promises, "lookup", async (host) => [{ address: host.startsWith("intranet.") ? "10.0.0.5" : "93.184.216.34", family: 4 }]);
   const given = `http://brand.test:${port}/`;
@@ -4272,12 +6733,14 @@ test("every page comes through the kit's proxy, which connects only where the ki
   assert.equal(kit.url, lead);
   const www = dials.find((one) => one.to === "www.brand.test:80");
   assert.deepEqual(www && www.handed, ["93.184.216.34"]);
+  assert.deepEqual(namesLookedUp(netLog), [], "the browser looked no name up itself");
   // and one on a name found on a private network, or at such an address, is
   // not, nor reached by the proxy.
   for (const [to, why] of [["http://intranet.test/inside", "is at 10.0.0.5, an address not on the public internet"], ["http://127.0.0.1/inside", "is not on the public internet"]]) {
     lead = to;
     await assert.rejects(makeKit(given, { dir: path.join(parent, "kit"), stores: false }), (err) => err.message === `${given} led to ${to}, which ${why}, so no kit was made.`, to);
     assert.ok(!dials.to().includes(new URL(to).host), dials.to().join(" "));
+    assert.deepEqual(namesLookedUp(netLog), [], `${to}: the browser looked no name up itself`);
   }
   assert.equal(trap.connections, 0, "the browser's own lookup was never used");
 });
@@ -4329,12 +6792,12 @@ async function until(has, ms = 20_000) {
   for (const end = Date.now() + ms; !has() && Date.now() < end; ) await new Promise((resolve) => setTimeout(resolve, 100));
 }
 
-test("every request the browser makes, whatever makes it, goes through the kit's proxy: a page's picture, style, font, data, beacon, WebSocket and service worker's fetch on another port or address reach nothing, and the kit's notes name them", { skip: noBrowser }, async (t) => {
+test("every request the browser sends, whatever makes it, goes through the kit's proxy: a page's picture, style, font, data, beacon, WebSocket and service worker's fetch on another port or address reach nothing, and the kit's notes name them", { skip: noBrowser }, async (t) => {
   const other = await countingBoth(t);
   const at = `127.0.0.1:${other.port}`;
   const site = await serve((req, res) => {
     if (req.url === "/sw.js") return res.writeHead(200, { "content-type": "text/javascript" }).end(`fetch("http://${at}/from-worker").catch(() => {});`);
-    res.writeHead(200, { "content-type": "text/html" }).end(brandPage("rgb(255,0,0)").replace("</body>", `<img src="http://${at}/pic.png"><link rel="stylesheet" href="http://${at}/s.css"><script>
+    res.writeHead(200, { "content-type": "text/html" }).end(brandPage("rgb(255,0,0)").replace("</body>", `<img src="http://${at}/pic.png"><link rel="stylesheet" href="http://${at}/s.css"><link rel="stylesheet" href="https://${at}/tls.css"><script>
       new FontFace("x", "url(http://${at}/f.woff2)").load().catch(() => {});
       fetch("http://far.test/data").catch(() => {});
       navigator.sendBeacon("http://${at}/beacon", "x");
@@ -4367,6 +6830,13 @@ test("every request the browser makes, whatever makes it, goes through the kit's
   assert.equal(notes.length, 4, notes.join("\n"));
   for (const note of notes.slice(0, 3)) assert.match(note, new RegExp(`^While easybrandkit read ${given.replace(/[.]/g, "\\.")}, the browser asked for \\S+, which (is on port ${other.port}, not 80 or 443|is at 10\\.0\\.0\\.5, an address not on the public internet): it was not reached\\.$`), note);
   assert.equal(notes[3], `${chrome.proxy.refused.length - 3} more addresses the browser asked for were not reached either.`);
+  // The https style sheet the proxy refused, by its tunnel to that host and
+  // port, did not load, and is named there alone, not once more as a sheet
+  // that did not load (see chrome.js keptOut).
+  const { lostSheets, lostSheetNotes } = require("../skills/easybrandkit/scripts/lib/chrome");
+  await until(() => lostSheets(cdp.answer).length > 0);
+  assert.deepEqual(lostSheets(cdp.answer), [{ sheet: `https://${at}/tls.css`, error: "net::ERR_TUNNEL_CONNECTION_FAILED" }]);
+  assert.deepEqual(lostSheetNotes(lostSheets(cdp.answer), given, chrome.proxy.refused), []);
 });
 
 test("a run's notes name what the kit's proxy refused while it read the page, and a run that reaches what it may is read as before", { skip: noBrowser }, async (t) => {
@@ -4609,7 +7079,8 @@ test("a name whose DNS answer changes between two lookups is looked up once: eve
     site.server.close();
     fs.rmSync(parent, { recursive: true, force: true });
   });
-  useRelay(t, parent, {}, [`--host-resolver-rules=MAP rebind.test 127.0.0.1:${trap.port}`]);
+  const netLog = path.join(parent, "net.json");
+  useRelay(t, parent, {}, [`--host-resolver-rules=MAP rebind.test 127.0.0.1:${trap.port}, ${KIT_RESOLVER_RULES}`, `--log-net-log=${netLog}`]);
   const dials = await dialHere(t, (host) => (host === "rebind.test" ? Number(new URL(web.origin).port) : null));
   let answers = 0;
   const found = t.mock.method(dns.promises, "lookup", async (host) => [{ address: host === "rebind.test" && answers++ ? "127.0.0.1" : "93.184.216.34", family: 4 }]);
@@ -4620,6 +7091,7 @@ test("a name whose DNS answer changes between two lookups is looked up once: eve
   for (const one of rebound) assert.deepEqual(one.handed, ["93.184.216.34"]);
   assert.equal(found.mock.calls.filter((call) => call.arguments[0] === "rebind.test").length, 1);
   assert.equal(trap.connections, 0, "the browser's own lookup was never used");
+  assert.deepEqual(namesLookedUp(netLog), [], "the browser looked no name up itself");
 });
 
 test("a local site under development given as http://localhost:<port> is read through the kit's proxy with its own pictures, scripts and WebSocket, and so is the same site at 127.0.0.1", { skip: noBrowser }, async (t) => {
@@ -4679,6 +7151,7 @@ test("a local site whose page takes its styles and its logo from another port of
   const port = new URL(other.origin).port;
   // The browser asks for the two in either order.
   assert.equal(kit.notes[0], "No logo was found on the page itself.");
+  assert.match(fs.readFileSync(path.join(parent, "kit", "BRAND.md"), "utf8"), /\nNo logo found on the page\. The icons and images below may still show it\.\n/);
   assert.deepEqual(withoutBusyNotes(kit.notes).slice(1).sort(), ["app.css", "logo.svg"].map((file) => `While easybrandkit read ${given}, the browser asked for http://${at}/${file}, which is on port ${port}, not 80 or 443: it was not reached.`));
   assert.deepEqual(assets, [], "the other port was asked nothing");
 });
@@ -4879,6 +7352,113 @@ test("a browser that does not send every request through the kit's proxy, as one
   assert.deepEqual(filesOf(dir), before);
 });
 
+// The kit's check that the browser sends its requests through the kit's
+// proxy (see chrome.js throughProxy), with a stand-in for the browser that
+// answers each of the check's asks as a case says (see ANSWERER). An
+// address the browser answers with one of the four errors of a connection
+// it closed under it, and that the proxy did not see, is asked once more,
+// and only what the proxy sees passes. An address the proxy saw passes
+// however the browser answered it. A request that came to the proxy's port
+// as an address of its own, which Chrome 155 answered with
+// net::ERR_HTTP_RESPONSE_CODE_FAILURE there, any other error, a second
+// failure and a datagram past the proxy end the run at once, in the words
+// the run had for them before, with no address asked again.
+test("the kit's check that the browser sends its requests through the kit's proxy asks an address once more when the browser closed that connection itself before the proxy saw it, and nothing else passes or is asked again", { skip: process.platform === "win32" && "a shell script stands in for the browser", timeout: 120_000 }, async (t) => {
+  const parent = fs.mkdtempSync(path.join(path.resolve(os.tmpdir()), "easybrandkit-out-"));
+  const chromePath = process.env.CHROME_PATH;
+  t.after(() => {
+    if (chromePath === undefined) delete process.env.CHROME_PATH;
+    else process.env.CHROME_PATH = chromePath;
+    fs.rmSync(parent, { recursive: true, force: true });
+  });
+  useAnswerer(t, parent);
+  const chrome = path.join(parent, "chrome");
+  fs.writeFileSync(chrome, `#!/bin/sh\nexec ${ANSWER}\n`, { mode: 0o755 });
+  process.env.CHROME_PATH = chrome;
+  const asked = path.join(parent, "asked.log");
+  process.env.STAND_IN_ASKED = asked;
+  // A browser started for a run, the check's asks answered in turn as
+  // navigate says and its WebRTC as webrtc says: how the start ended, and
+  // the numbers of the check's addresses in the order they were asked. It
+  // refuses to quit, so that the kit ends it at once.
+  const check = async (navigate, webrtc = 0) => {
+    fs.rmSync(asked, { force: true });
+    process.env.STAND_IN_ANSWERS = JSON.stringify({ "Browser.close": "error", "Page.navigate": navigate, "Runtime.evaluate": webrtc });
+    let ended = "used";
+    try {
+      await (await launch({ width: 800, height: 600 })).close();
+    } catch (err) {
+      ended = err.message;
+    }
+    const asks = fs.existsSync(asked) ? fs.readFileSync(asked, "utf8").trim().split("\n").map((url) => Number(url.slice(-1))) : [];
+    return { ended, asks };
+  };
+  const risk = "so no kit was made: a page could have it reach an address easybrandkit does not open without easybrandkit judging that address. Lift that policy, or point CHROME_PATH at the browser's own program or at another browser.";
+  const policy = "as a Chrome policy (ProxyMode, ProxySettings or ProxyBypassList) or a program that starts it with switches of its own makes it do";
+  const notThrough = `The browser does not send its requests through easybrandkit's proxy, ${policy}, ${risk}`;
+  const ownPast = `The browser sends its requests for this machine's own addresses past easybrandkit's proxy, ${policy}, ${risk}`;
+  const noProxy = /^The browser could not connect to the proxy its requests go through \(net::ERR_PROXY_CONNECTION_FAILED\), so no kit was made\. easybrandkit gives it a proxy of its own at 127\.0\.0\.1:\d+: /;
+  // Each of the four at the first ask of each address: that address is
+  // asked once more, the proxy sees it, and the browser is used.
+  for (const errorText of CLOSED_UNDER) {
+    for (let n = 1; n <= 4; n++) {
+      const told = await check([...Array(n - 1).fill(0), errorText, 0]);
+      assert.deepEqual(told, { ended: "used", asks: [1, 2, 3, 4].flatMap((one) => (one === n ? [one, one] : [one])) }, `${errorText} at the first ask of address ${n}`);
+    }
+  }
+  // A second failure with one of the four ends the run, as the proxy saw
+  // nothing, in words that say the browser closed that connection itself
+  // twice, not that a policy or a program sends its requests elsewhere,
+  // which no browser that went past the proxy was seen to answer so. One
+  // answered otherwise at the second ask is told by what it was answered
+  // with, as a first failure is.
+  const closedTwice = (errorText) => `easybrandkit could not check that the browser sends its requests through easybrandkit's proxy: the browser closed the connection of the check's request twice before the proxy saw it (${errorText}), as Chrome does when it builds its certificate verifier anew or when an address of this machine changes, so no kit was made. Try again.`;
+  for (const [i, errorText] of CLOSED_UNDER.entries()) {
+    const second = CLOSED_UNDER[(i + 1) % CLOSED_UNDER.length];
+    assert.deepEqual(await check([errorText, second]), { ended: closedTwice(second), asks: [1, 1] }, `${errorText} then ${second} at address 1`);
+    assert.deepEqual(await check([0, 0, errorText, second]), { ended: closedTwice(second), asks: [1, 2, 3, 3] }, `${errorText} then ${second} at address 3`);
+  }
+  assert.deepEqual(await check(["net::ERR_CONNECTION_CLOSED", "net::ERR_NAME_NOT_RESOLVED"]), { ended: notThrough, asks: [1, 1] });
+  assert.deepEqual(await check([0, "net::ERR_NETWORK_CHANGED", "past:net::ERR_HTTP_RESPONSE_CODE_FAILURE"]), { ended: ownPast, asks: [1, 2, 2] });
+  const unreached = await check(["net::ERR_CONNECTION_CLOSED", "net::ERR_PROXY_CONNECTION_FAILED"]);
+  assert.match(unreached.ended, noProxy);
+  assert.deepEqual(unreached.asks, [1, 1]);
+  // The second ask of the first address waits for the proxy as the first
+  // ask did: a browser whose connection to the proxy then gets no answer,
+  // as behind a firewall that drops it, is told so once the proxy has had
+  // no connection for 15 s.
+  const started = Date.now();
+  let timer;
+  const deaf = await Promise.race([
+    check(["net::ERR_CERT_VERIFIER_CHANGED", "never"]),
+    new Promise((resolve) => (timer = setTimeout(() => resolve({ ended: "no end in 45 s: the second ask of the first address waited for the browser alone", asks: null }), 45_000))),
+  ]).finally(() => clearTimeout(timer));
+  assert.match(deaf.ended, /^The browser could not connect to the proxy its requests go through \(its connection to 127\.0\.0\.1:\d+ got no answer in 15 s\), so no kit was made\. /);
+  assert.deepEqual(deaf.asks, [1, 1]);
+  assert.ok(Date.now() - started >= 14_000, `told after ${Date.now() - started} ms`);
+  // An address the proxy saw passes whatever the browser answered.
+  assert.deepEqual(await check(["through:net::ERR_CONNECTION_CLOSED", 0]), { ended: "used", asks: [1, 2, 3, 4] });
+  assert.deepEqual(await check([0, 0, 0, "through:net::ERR_NETWORK_CHANGED"]), { ended: "used", asks: [1, 2, 3, 4] });
+  // A request that came past the proxy, to its port as an address of its
+  // own, is not asked again.
+  assert.deepEqual(await check([0, "past:net::ERR_HTTP_RESPONSE_CODE_FAILURE"]), { ended: ownPast, asks: [1, 2] });
+  // Nor is an address answered with any other error.
+  for (const [navigate, ended, asks] of [
+    [["net::ERR_NAME_NOT_RESOLVED"], notThrough, [1]],
+    [["net::ERR_EMPTY_RESPONSE"], notThrough, [1]],
+    [["net::ERR_CONNECTION_RESET"], notThrough, [1]],
+    [[0, "net::ERR_ABORTED"], ownPast, [1, 2]],
+    [[0, 0, 0, "net::ERR_CONNECTION_REFUSED"], ownPast, [1, 2, 3, 4]],
+  ]) {
+    assert.deepEqual(await check(navigate), { ended, asks }, navigate.join(" "));
+  }
+  const refused = await check(["net::ERR_PROXY_CONNECTION_FAILED"]);
+  assert.match(refused.ended, noProxy);
+  assert.deepEqual(refused.asks, [1]);
+  // A datagram past the proxy ends the run once the four have passed.
+  assert.deepEqual(await check(0, "udp"), { ended: "The browser's WebRTC sends UDP past easybrandkit's proxy, as a Chrome policy (WebRtcIPHandling) or a program that starts it with switches of its own makes it do, so no kit was made: a page could have it send UDP to an address easybrandkit does not open without easybrandkit judging that address. Lift that policy, or point CHROME_PATH at the browser's own program or at another browser.", asks: [1, 2, 3, 4] });
+});
+
 test("a run where the kit cannot listen for UDP on 127.0.0.1, which it checks the browser's WebRTC with, stops before the site is opened, and says why and what to do", { skip: noBrowser }, async (t) => {
   const dgram = require("node:dgram");
   let asked = 0;
@@ -5036,7 +7616,8 @@ test("a page that tries to save files for the whole run leaves nothing in the us
 // browser's Local State before the browser starts, as a program that starts
 // it with settings of its own can do.
 // STAND_IN_LOG names a file each call's method is added to, with " session"
-// after one sent to a tab.
+// after one sent to a tab, and STAND_IN_ASKED one the address of each
+// Page.navigate is added to, before the browser gets the call.
 const RELAY = `"use strict";
 const fs = require("fs");
 const { spawn } = require("child_process");
@@ -5077,6 +7658,7 @@ fs.createReadStream(null, { fd: 3, encoding: "utf8" })
     for (const part of parts) {
       const msg = JSON.parse(part);
       if (log) fs.appendFileSync(log, msg.method + (msg.sessionId ? " session" : "") + "\\n");
+      if (msg.method === "Page.navigate" && process.env.STAND_IN_ASKED) fs.appendFileSync(process.env.STAND_IN_ASKED, String(msg.params && msg.params.url) + "\\n");
       counts[msg.method] = (counts[msg.method] || 0) + 1;
       const rule = [].concat(rules[msg.method] || "pass");
       const now = rule[Math.min(counts[msg.method], rule.length) - 1];
@@ -5105,7 +7687,7 @@ function useRelay(t, dir, rules = {}, args = []) {
   const chrome = path.join(dir, "chrome");
   fs.writeFileSync(relay, RELAY);
   fs.writeFileSync(chrome, `#!/bin/sh\nexec ${sh(process.execPath)} ${sh(relay)} "$@"\n`, { mode: 0o755 });
-  const names = ["CHROME_PATH", "STAND_IN_BROWSER", "STAND_IN_RELAY", "STAND_IN_ARGS", "STAND_IN_DROP", "STAND_IN_LOG", "STAND_IN_LOCAL_STATE"];
+  const names = ["CHROME_PATH", "STAND_IN_BROWSER", "STAND_IN_RELAY", "STAND_IN_ARGS", "STAND_IN_DROP", "STAND_IN_LOG", "STAND_IN_LOCAL_STATE", "STAND_IN_ASKED"];
   const env = Object.fromEntries(names.map((name) => [name, process.env[name]]));
   t.after(() => {
     for (const [name, value] of Object.entries(env)) {
@@ -5117,6 +7699,7 @@ function useRelay(t, dir, rules = {}, args = []) {
   delete process.env.STAND_IN_DROP;
   delete process.env.STAND_IN_LOG;
   delete process.env.STAND_IN_LOCAL_STATE;
+  delete process.env.STAND_IN_ASKED;
 }
 
 test("the refusal of downloads is said once, to the whole browser, before any tab is opened", { skip: noBrowser || (process.platform === "win32" && "a shell script stands in for the browser") }, async (t) => {
@@ -5726,19 +8309,25 @@ test("a browser the kit starts listens on no port, has HTTP/3 off and no sound o
     // DNS for, so this is told by its switch. The Reporting API, Web
     // Payments and the search for cast devices are off too (see the tests
     // of a page's reports and of its cast devices below), and so are
-    // WebRTC's mDNS names for this machine's addresses.
-    const off = /(?:^|[\0 ])--disable-features=([^\0 ]*)/.exec(started);
-    assert.deepEqual(off && off[1].split(",").sort(), ["HttpsFirstBalancedModeAutoEnable", "HttpsUpgrades", "MediaRouter", "Reporting", "UseDnsHttpsSvcb", "WebPayments", "WebRtcHideLocalIpsWithMdns"], String(started));
+    // WebRTC's mDNS names for this machine's addresses. The six names after
+    // them are about what the browser does by itself (see the test of the
+    // arguments the kit starts its browser with below, which holds the value
+    // in its order). Chrome reads the last value it is given, so there is
+    // one.
+    const off = started.split(/[\0 ]/).filter((arg) => arg.startsWith("--disable-features"));
+    assert.deepEqual(off.map((arg) => arg.split("=")[1].split(",").sort()), [["AimEnabled", "AutofillServerCommunication", "CertVerificationNetworkTime", "HttpsFirstBalancedModeAutoEnable", "HttpsUpgrades", "MediaRouter", "NetworkTimeServiceQuerying", "OptimizationHints", "Reporting", "SafeBrowsingHashPrefixRealTimeLookups", "UseDnsHttpsSvcb", "WebPayments", "WebRtcHideLocalIpsWithMdns"]], String(started));
     // Every name fails in the browser's own lookup but the proxy's address
     // (see the test of a page's WebRTC below). Chrome writes the switch's
     // spaces as they are.
     assert.ok(started.includes("--host-resolver-rules=MAP * ^NOTFOUND, EXCLUDE 127.0.0.1"), String(started));
     // Every request goes through the kit's proxy, this machine's own too,
-    // WebRTC's UDP is limited to a proxy's, and the push channel is pointed
-    // at the proxy's own name.
+    // but one for the host of Chrome's own reports, which goes past the
+    // proxy and finds no name in the browser's own lookup (see the tests of
+    // that host below). WebRTC's UDP is limited to a proxy's, and the push
+    // channel is pointed at the proxy's own name.
     const value = (arg) => (new RegExp(`(?:^|[\\0 ])${arg}=([^\\0 ]*)`).exec(started) || [])[1];
     assert.match(String(value("--proxy-server")), /^http:\/\/127\.0\.0\.1:\d+$/);
-    assert.equal(value("--proxy-bypass-list"), "<-loopback>");
+    assert.deepEqual(started.split(/[\0 ]/).filter((arg) => arg.startsWith("--proxy-bypass-list")), ["--proxy-bypass-list=<-loopback>;update.googleapis.com"], String(started));
     assert.equal(value("--webrtc-ip-handling-policy"), "disable_non_proxied_udp");
     for (const arg of ["--gcm-checkin-url", "--gcm-mcs-endpoint", "--gcm-registration-url"]) assert.match(String(value(arg)), /^https:\/\/easybrandkit-proxy\.invalid\//, arg);
     // It answers all the same.
@@ -5748,6 +8337,449 @@ test("a browser the kit starts listens on no port, has HTTP/3 off and no sound o
   } finally {
     await browser.close();
   }
+});
+
+// What the kit starts its browser with, as a stand-in in the browser's place
+// writes it down before it quits: its arguments, one a line, and copies of
+// the Preferences and the Local State the kit wrote into its throwaway
+// profile.
+async function startedWith(t) {
+  const parent = fs.mkdtempSync(path.join(path.resolve(os.tmpdir()), "easybrandkit-args-"));
+  t.after(() => fs.rmSync(parent, { recursive: true, force: true }));
+  const seen = path.join(parent, "seen");
+  const chrome = path.join(parent, "chrome");
+  fs.writeFileSync(
+    chrome,
+    `#!/bin/sh\nprintf '%s\\n' "$@" > ${sh(seen)}\nfor arg in "$@"; do case "$arg" in --user-data-dir=*) profile=\${arg#--user-data-dir=} ;; esac; done\ncp "$profile/Default/Preferences" ${sh(`${seen}-preferences`)}\ncp "$profile/Local State" ${sh(`${seen}-local-state`)}\n`,
+    { mode: 0o755 },
+  );
+  setEnv(t, { CHROME_PATH: chrome });
+  await assert.rejects(launch({ width: 800, height: 600 }), /did not start/);
+  const read = (file) => fs.readFileSync(file, "utf8");
+  return { args: read(seen).split("\n"), preferences: JSON.parse(read(`${seen}-preferences`)), localState: JSON.parse(read(`${seen}-local-state`)) };
+}
+
+// The arguments that keep what Chrome asks for by itself inside the browser
+// (see launch in chrome.js), each written out whole, so that leaving one
+// out fails here. Chrome reads one value of --disable-features,
+// --proxy-bypass-list and --host-resolver-rules, the last it is given, so
+// each is given once: every feature the kit leaves off, in its order; the
+// bypass list that sends the host of Chrome's own reports alone past the
+// kit's proxy; and the resolver rules in which every name fails but
+// 127.0.0.1, which is where a request for that host ends.
+test("the browser is started with one --disable-features holding every feature the kit leaves off in its order, one --proxy-bypass-list that sends the host of Chrome's own reports alone past the kit's proxy, one --host-resolver-rules in which every name fails but 127.0.0.1, no background networking, no component updates, Google's accounts at a port Chrome refuses to send to, and no reload by its error pages", { skip: process.platform === "win32" && "a shell script stands in for the browser" }, async (t) => {
+  const { args } = await startedWith(t);
+  const given = (start) => args.filter((arg) => arg.startsWith(start));
+  assert.deepEqual(given("--disable-features"), ["--disable-features=HttpsUpgrades,HttpsFirstBalancedModeAutoEnable,UseDnsHttpsSvcb,Reporting,WebPayments,MediaRouter,WebRtcHideLocalIpsWithMdns,CertVerificationNetworkTime,NetworkTimeServiceQuerying,AutofillServerCommunication,AimEnabled,SafeBrowsingHashPrefixRealTimeLookups,OptimizationHints"]);
+  assert.deepEqual(given("--proxy-bypass-list"), ["--proxy-bypass-list=<-loopback>;update.googleapis.com"]);
+  assert.deepEqual(given("--host-resolver-rules"), ["--host-resolver-rules=MAP * ^NOTFOUND, EXCLUDE 127.0.0.1"]);
+  assert.equal(given("--proxy-server").length, 1, given("--proxy-server").join(" "));
+  assert.match(given("--proxy-server")[0], /^--proxy-server=http:\/\/127\.0\.0\.1:\d+$/);
+  for (const arg of ["--disable-background-networking", "--disable-component-update", "--gaia-url=http://127.0.0.1:9/", "--disable-auto-reload"]) assert.deepEqual(given(arg.split("=")[0]), [arg], arg);
+});
+
+// What the kit writes into the browser's throwaway profile before it starts
+// it: Preferences with alternate_error_pages off, with which Chrome's error
+// pages asked Google by themselves whether the connection worked (see the
+// tests of a refused certificate and of a name that is not found below),
+// and a Local State with the browser's own DNS over HTTPS off.
+test("the browser's profile has the questions Chrome's error pages ask Google by themselves turned off, and its own DNS over HTTPS", { skip: process.platform === "win32" && "a shell script stands in for the browser" }, async (t) => {
+  const { preferences, localState } = await startedWith(t);
+  assert.deepEqual(preferences.alternate_error_pages, { enabled: false });
+  assert.deepEqual(localState, { dns_over_https: { mode: "off" } });
+});
+
+// The browser of the tests from here on, with Chrome's log of its network
+// written into log by a wrapper in the browser's place.
+function netLogged(t, log) {
+  const wrapper = path.join(path.dirname(log), "chrome");
+  fs.writeFileSync(wrapper, `#!/bin/sh\nexec ${sh(findChrome())} ${sh(`--log-net-log=${log}`)} "$@"\n`, { mode: 0o755 });
+  setEnv(t, { CHROME_PATH: wrapper });
+}
+
+// Chrome's log of its network: each request the browser began, with how it
+// ended, its events by their names, and the Chrome that wrote it. A request
+// still under way as the browser closes ends with no error and is
+// cancelled, and a browser that was killed leaves the log's list of events
+// open, which is closed here.
+function readNetLog(file) {
+  let text = fs.readFileSync(file, "utf8");
+  try {
+    JSON.parse(text);
+  } catch {
+    text = `${text.trimEnd().replace(/,$/, "")}]}`;
+  }
+  const { constants, events } = JSON.parse(text);
+  const type = Object.fromEntries(Object.entries(constants.logEventTypes).map(([name, number]) => [number, name]));
+  const error = Object.fromEntries(Object.entries(constants.netError).map(([name, number]) => [number, name]));
+  const of = (name) => events.filter((event) => type[event.type] === name);
+  const begun = (name) => of(name).filter((event) => event.phase === 1);
+  const ends = of("REQUEST_ALIVE").filter((event) => event.phase === 2);
+  const cancelled = new Set(of("CANCELLED").map((event) => event.source.id));
+  const requests = begun("REQUEST_ALIVE").map((begin) => {
+    const end = ends.find((event) => event.source.id === begin.source.id);
+    let how = "answered";
+    if (!end) how = "not ended when the browser closed";
+    else if (end.params && end.params.net_error) how = error[end.params.net_error] || `error ${end.params.net_error}`;
+    else if (cancelled.has(begin.source.id)) how = "cancelled";
+    return { url: String(begin.params && begin.params.url), how };
+  });
+  const chrome = `Chrome ${(constants.clientInfo && constants.clientInfo.version) || "of a version the log does not name"}`;
+  return { constants, of, begun, requests, chrome };
+}
+
+// Whether a request is for the kit's proxy itself: its own name, or this
+// machine on the proxy's port, as the kit's checks that the browser's
+// requests come to the proxy and the browser's push channel are (see
+// proxy.js).
+function kitsOwn(url, port) {
+  try {
+    const at = new URL(url);
+    return at.hostname === "easybrandkit-proxy.invalid" || (["127.0.0.1", "localhost", "[::1]"].includes(at.hostname) && at.port === String(port));
+  } catch {
+    return false;
+  }
+}
+
+// What a net log holds that the browser of a run may not do: a name looked
+// up, by Chrome's own DNS client or by the system's resolver; a connection
+// to another address than the kit's proxy; UDP sent; a UDP socket off this
+// machine but the one with which Chrome looks whether the machine has a
+// route over IPv6, a connect to 2001:4860:4860::8888 through which it sends
+// nothing; a QUIC session; and a request that is not the run's own (run)
+// and got further than the browser itself, where one of the browser's own
+// ends as a request to a port Chrome refuses to send to or to a name with
+// no address.
+function whatLeft(log, port, run) {
+  const found = [];
+  for (const { url, how } of log.requests) {
+    if (!run(url) && !kitsOwn(url, port) && how !== "ERR_UNSAFE_PORT" && how !== "ERR_NAME_NOT_RESOLVED") found.push(`asked for ${url.split("?")[0]} (${how})`);
+  }
+  for (const event of log.begun("DNS_TRANSACTION")) if (event.params && event.params.hostname) found.push(`looked up ${event.params.hostname}`);
+  for (const event of log.begun("HOST_RESOLVER_MANAGER_JOB")) found.push(`looked up ${event.params && event.params.host}`);
+  for (const event of log.begun("TCP_CONNECT_ATTEMPT")) if (!event.params || event.params.address !== `127.0.0.1:${port}`) found.push(`connected to ${event.params && event.params.address}`);
+  const udpTo = new Map();
+  for (const event of log.of("UDP_CONNECT")) {
+    const to = String((event.params && event.params.address) || "");
+    if (!to) continue;
+    udpTo.set(event.source.id, to);
+    if (!/^(127\.|\[::1\]:)/.test(to) && !to.startsWith("[2001:4860:4860::8888]:")) found.push(`made a UDP socket for ${to}`);
+  }
+  for (const name of ["UDP_BYTES_SENT", "UDP_SEND_ERROR"]) for (const event of log.of(name)) found.push(`sent UDP to ${udpTo.get(event.source.id) || (event.params && event.params.address) || "an address the log does not name"}`);
+  if (log.begun("QUIC_SESSION").length) found.push(`started ${log.begun("QUIC_SESSION").length} QUIC sessions`);
+  return [...new Set(found)];
+}
+
+// Every kind of event and error a test of a net log looks for is one the
+// log names, so a test that finds none of them proves something.
+function namesAll(log) {
+  for (const name of ["REQUEST_ALIVE", "CANCELLED", "DNS_TRANSACTION", "HOST_RESOLVER_MANAGER_JOB", "TCP_CONNECT_ATTEMPT", "UDP_CONNECT", "UDP_BYTES_SENT", "UDP_SEND_ERROR", "QUIC_SESSION"]) assert.ok(Object.hasOwn(log.constants.logEventTypes, name), `the log names ${name}`);
+  for (const name of ["ERR_UNSAFE_PORT", "ERR_NAME_NOT_RESOLVED"]) assert.ok(Object.hasOwn(log.constants.netError, name), `the log names ${name}`);
+}
+
+// Every name the kit's own lookup is asked for is not found, so a request
+// that reaches the kit's proxy for any name is refused there and reaches
+// nothing.
+function noNames(t) {
+  t.mock.method(dns.promises, "lookup", async (host) => {
+    throw Object.assign(new Error(`getaddrinfo ENOTFOUND ${host}`), { code: "ENOTFOUND" });
+  });
+}
+
+// The run's rule for given, which keeps every address the kit's proxy is
+// asked for in asked.
+function askedOf(given) {
+  const guard = guardFor(given);
+  const asked = [];
+  const route = guard.route;
+  guard.route = (raw) => {
+    asked.push(raw);
+    return route(raw);
+  };
+  return { guard, asked };
+}
+
+// A Chrome that has just started asks Google's servers for much by itself:
+// the time, its variations seed, the accounts signed in, its updates, a key
+// for Safe Browsing, a question about its AI Mode, what the fields of a form
+// on the page are, and ten seconds after its start its models. Each of
+// those requests is off or ends inside the browser, and its push channel
+// checks in at the proxy's own name, which the proxy answers itself (see
+// launch in chrome.js). The browser of a run is held here for 13 seconds
+// on a page of the test's own with a form to fill in, then closed as a run
+// closes it, and Chrome's log of its network is read (see whatLeft). The
+// kit's proxy is asked for the page's host alone. The log holds the page's
+// request, the kit's first check that the browser's requests come to its
+// proxy and a connection, so the test proves something. The kit's own
+// lookup finds no name here, so a request a later Chrome brings is refused
+// by the proxy, named in the message, and reaches nothing.
+test("the browser of a run, held 13 s on a page with a form, looks up no name, connects to the kit's proxy alone, sends no UDP and starts no QUIC session, the proxy is asked for the page's host alone, and each request the browser makes by itself ends inside it or at the proxy's own name", { skip: noBrowser || (process.platform === "win32" && "a shell script stands in for the browser"), timeout: 120_000 }, async (t) => {
+  const form = `<form action="/sign-up" method="post"><label>Name <input name="name" autocomplete="name"></label><label>Email <input type="email" name="email" autocomplete="email"></label><label>Address <input name="address" autocomplete="street-address"></label><button>Sign up</button></form>`;
+  const site = await serve((req, res) => res.writeHead(200, { "content-type": "text/html" }).end(brandPage("rgb(255,0,0)").replace("</body>", `${form}</body>`)));
+  t.after(() => site.server.close());
+  const parent = fs.mkdtempSync(path.join(path.resolve(os.tmpdir()), "easybrandkit-netlog-"));
+  t.after(() => fs.rmSync(parent, { recursive: true, force: true }));
+  const log = path.join(parent, "net.json");
+  netLogged(t, log);
+  noNames(t);
+  const given = `${site.origin}/`;
+  const { guard, asked } = askedOf(given);
+  const { navigate } = require("../skills/easybrandkit/scripts/lib/chrome");
+  const chrome = await launch({ width: 800, height: 600 }, { guard });
+  const { port, token } = chrome.proxy;
+  try {
+    const cdp = await openPage(chrome, { width: 800, height: 600 });
+    await navigate(cdp, given);
+    await new Promise((resolve) => setTimeout(resolve, 13_000));
+  } finally {
+    await chrome.close();
+  }
+  const net = readNetLog(log);
+  namesAll(net);
+  assert.ok(net.requests.some((one) => one.url === given && one.how === "answered"), "the log holds the page's own request");
+  assert.ok(net.requests.some((one) => one.url === `http://easybrandkit-proxy.invalid/${token}/1` && one.how === "answered"), "the log holds the kit's first check");
+  assert.ok(net.begun("TCP_CONNECT_ATTEMPT").length > 0, "the log holds a connection");
+  const found = whatLeft(net, port, (url) => url.startsWith(site.origin + "/"));
+  assert.deepEqual(found, [], `${net.chrome}: the browser ${found.join(", ")}`);
+  assert.ok(asked.includes(given), asked.join(" "));
+  assert.deepEqual(asked.filter((raw) => new URL(raw).host !== new URL(given).host), [], "the proxy was asked for the page's host alone");
+});
+
+// Nothing on update.googleapis.com can be read: the kit's browser sends what
+// it asks that host for past the kit's proxy, where the name is not found
+// (see launch in chrome.js). So an address given there is refused before
+// anything is started, as an address the run's rule refuses is, with the
+// reason, on any port and however its host is written. There is no browser
+// to start here, so a refusal that came once a browser started would be
+// told as that, and no name is looked up.
+test("an address given on update.googleapis.com, where Chrome's own reports go, is refused before the browser starts, on any port and however its host is written, in words that say why", async (t) => {
+  const parent = fs.mkdtempSync(path.join(path.resolve(os.tmpdir()), "easybrandkit-out-"));
+  t.after(() => fs.rmSync(parent, { recursive: true, force: true }));
+  setEnv(t, { CHROME_PATH: path.join(parent, "no-chrome") });
+  const looked = [];
+  t.mock.method(dns.promises, "lookup", async (host) => {
+    looked.push(host);
+    return [{ address: "142.250.1.1", family: 4 }];
+  });
+  const dir = path.join(parent, "kit");
+  writeFiles(dir, EARLIER);
+  const before = filesOf(dir);
+  const why = "is on update.googleapis.com, where easybrandkit's browser opens nothing because Chrome's own reports go there";
+  for (const [given, told] of [
+    ["https://update.googleapis.com/", "https://update.googleapis.com/"],
+    ["https://update.googleapis.com/service/update2/json", "https://update.googleapis.com/service/update2/json"],
+    ["http://update.googleapis.com:8081/", "http://update.googleapis.com:8081/"],
+    ["https://UPDATE.GoogleAPIs.com./", "https://update.googleapis.com./"],
+  ]) {
+    await assert.rejects(makeKit(given, { dir, stores: false }), (err) => err.message === `${told} ${why}, so no kit was made.` && !err.earlierKit, given);
+  }
+  assert.deepEqual(looked, [], "no name was looked up");
+  assert.deepEqual(filesOf(dir), before);
+});
+
+// A site that leads its page to update.googleapis.com, by a redirect or by
+// the page's own move, is refused there before the browser asks for it, as
+// any address the run's rule refuses is, and the run ends in the words of
+// an address given there. The earlier kit stays.
+test("a site that leads its page to update.googleapis.com, by a redirect or by the page's own move, on any port, ends the run in words that say why, and the earlier kit stays", { skip: noBrowser, timeout: 120_000 }, async (t) => {
+  let lead = { how: "", to: "" };
+  const site = await serve((req, res) => {
+    if (req.url !== "/") return res.writeHead(404).end();
+    if (lead.how === "redirect") return res.writeHead(302, { location: lead.to }).end();
+    res.writeHead(200, { "content-type": "text/html" }).end(brandPage("rgb(255,0,0)").replace("</body>", `<script>location.replace(${JSON.stringify(lead.to)})</script></body>`));
+  });
+  const parent = fs.mkdtempSync(path.join(path.resolve(os.tmpdir()), "easybrandkit-out-"));
+  t.after(() => {
+    site.server.close();
+    fs.rmSync(parent, { recursive: true, force: true });
+  });
+  noNames(t);
+  const dir = path.join(parent, "kit");
+  writeFiles(dir, EARLIER);
+  const before = filesOf(dir);
+  const given = `${site.origin}/`;
+  const why = "is on update.googleapis.com, where easybrandkit's browser opens nothing because Chrome's own reports go there";
+  for (const [how, to] of [
+    ["redirect", "https://update.googleapis.com/service/update2/json"],
+    ["redirect", "http://update.googleapis.com:8081/"],
+    ["a script", "https://update.googleapis.com/"],
+  ]) {
+    lead = { how, to };
+    await assert.rejects(makeKit(given, { dir, stores: false }), (err) => err.message === `${given} led to ${to}, which ${why}, so no kit was made.` && err.earlierKit === dir, `${how} to ${to}`);
+    assert.deepEqual(filesOf(dir), before, `${how} to ${to}`);
+  }
+});
+
+// What a page loads from update.googleapis.com, a picture and data over
+// https and style sheets over https and http, ends inside the browser, as
+// the name is not found there (see launch in chrome.js), and does not
+// arrive.
+// The run reads such a page as it reads one whose picture, data and sheets
+// are on a name the kit's lookup does not find, which the kit's notes leave
+// out (see the test of the notes of what the kit's proxy refused above):
+// the same logos and no note, a sheet's among them (see chrome.js keptOut).
+// Had the browser asked the kit's proxy for the data, the run's rule would
+// have refused it there, and the notes would name its address.
+test("what a page loads from update.googleapis.com does not arrive, and the run reads the page as one whose picture and data are on a name that is not found: the same logos, and no note", { skip: noBrowser, timeout: 120_000 }, async (t) => {
+  let from = "";
+  const site = await serve((req, res) => {
+    if (req.url !== "/") return res.writeHead(404).end();
+    res.writeHead(200, { "content-type": "text/html" }).end(brandPage("rgb(255,0,0)").replace("</title>", `</title><link rel="stylesheet" href="https://${from}/reports.css"><link rel="stylesheet" href="http://${from}/reports-plain.css">`).replace("</body>", `<img src="https://${from}/logo.png"><script>fetch("https://${from}/data").catch(() => {});</script></body>`));
+  });
+  const parent = fs.mkdtempSync(path.join(path.resolve(os.tmpdir()), "easybrandkit-out-"));
+  t.after(() => {
+    site.server.close();
+    fs.rmSync(parent, { recursive: true, force: true });
+  });
+  noNames(t);
+  const read = async (host) => {
+    from = host;
+    const { kit } = await makeKit(`${site.origin}/`, { dir: path.join(parent, host), stores: false });
+    return { logos: kit.logos.map((logo) => logo.file), notes: withoutBusyNotes(kit.notes) };
+  };
+  const reports = await read("update.googleapis.com");
+  assert.deepEqual(reports, { logos: ["logo-01.png"], notes: [] });
+  assert.deepEqual(await read("pixel.gone.test"), reports);
+});
+
+// Chrome's error page for a name that is not found asked 8.8.8.8 and the
+// system's resolver for google.com over UDP by itself, past the kit's proxy
+// and past the browser's own lookup, on Google Chrome 155, unless the
+// profile has alternate_error_pages off (see Preferences in chrome.js). The
+// browser of a run asks its proxy for every name but the host of Chrome's
+// own reports, and the run's rule has no document asked for there (see the
+// tests above), so a page of a run ends on that error page only past that
+// rule. The rule here lets that host's documents through: the page moves
+// its main frame there, the request ends inside the browser, and Chrome's
+// log of its network holds that request and nothing that left the browser
+// (see whatLeft).
+test("a main frame led to update.googleapis.com past the run's rule ends on Chrome's error page for a name that is not found, which asks no DNS for google.com: the browser looks up no name and sends no UDP", { skip: noBrowser || (process.platform === "win32" && "a shell script stands in for the browser"), timeout: 120_000 }, async (t) => {
+  const reports = "https://update.googleapis.com/";
+  const site = await serve((req, res) => res.writeHead(200, { "content-type": "text/html" }).end(brandPage("rgb(255,0,0)").replace("</body>", `<script>setTimeout(() => { location = ${JSON.stringify(reports)}; }, 300);</script></body>`)));
+  t.after(() => site.server.close());
+  const parent = fs.mkdtempSync(path.join(path.resolve(os.tmpdir()), "easybrandkit-netlog-"));
+  t.after(() => fs.rmSync(parent, { recursive: true, force: true }));
+  const log = path.join(parent, "net.json");
+  netLogged(t, log);
+  noNames(t);
+  const given = `${site.origin}/`;
+  const guard = guardFor(given);
+  const judge = guard.judge;
+  guard.judge = async (raw) => (String(raw).startsWith(reports) ? "" : judge(raw));
+  const { navigate } = require("../skills/easybrandkit/scripts/lib/chrome");
+  const chrome = await launch({ width: 800, height: 600 }, { guard });
+  const { port } = chrome.proxy;
+  try {
+    const cdp = await openPage(chrome, { width: 800, height: 600 });
+    await navigate(cdp, given);
+    await new Promise((resolve) => setTimeout(resolve, 3_000));
+  } finally {
+    await chrome.close();
+  }
+  const net = readNetLog(log);
+  namesAll(net);
+  assert.ok(net.requests.some((one) => one.url === reports && one.how === "ERR_NAME_NOT_RESOLVED"), `the main frame was led to ${reports}: ${net.requests.map((one) => `${one.url.split("?")[0]} ${one.how}`).join(", ")}`);
+  const found = whatLeft(net, port, (url) => url.startsWith(site.origin + "/"));
+  assert.deepEqual(found, [], `${net.chrome}: the browser ${found.join(", ")}`);
+});
+
+// On a page whose certificate it refused, Google Chrome 155 asked the kit's
+// proxy for http://connectivitycheck.gstatic.com/generate_204 by itself,
+// unless the profile has alternate_error_pages off (see Preferences in
+// chrome.js). The proxy here is asked for the page's host alone. The kit's
+// lookup finds no name, so a request a later Chrome brings is refused there
+// and reaches nothing.
+test("a page whose certificate the browser refuses has it ask the kit's proxy for that page's host alone, and for no check of its connection with Google", { skip: noBrowser || (!openssl && "no openssl to make the test site's certificate"), timeout: 120_000 }, async (t) => {
+  const https = require("node:https");
+  const parent = fs.mkdtempSync(path.join(path.resolve(os.tmpdir()), "easybrandkit-out-"));
+  t.after(() => fs.rmSync(parent, { recursive: true, force: true }));
+  const made = spawnSync("openssl", ["req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1", "-nodes", "-keyout", "key.pem", "-out", "cert.pem", "-days", "2", "-subj", "/CN=127.0.0.1", "-addext", "subjectAltName=IP:127.0.0.1"], { cwd: parent, encoding: "utf8" });
+  assert.equal(made.status, 0, made.stderr);
+  const server = https.createServer({ key: fs.readFileSync(path.join(parent, "key.pem")), cert: fs.readFileSync(path.join(parent, "cert.pem")) }, (req, res) => res.writeHead(200, { "content-type": "text/html" }).end(brandPage("rgb(255,0,0)")));
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  t.after(() => server.close());
+  noNames(t);
+  const given = `https://127.0.0.1:${server.address().port}/`;
+  const { guard, asked } = askedOf(given);
+  const { navigate } = require("../skills/easybrandkit/scripts/lib/chrome");
+  const chrome = await launch({ width: 800, height: 600 }, { guard });
+  t.after(() => chrome.close());
+  const cdp = await openPage(chrome, { width: 800, height: 600 });
+  await assert.rejects(navigate(cdp, given), /net::ERR_CERT_AUTHORITY_INVALID/);
+  await new Promise((resolve) => setTimeout(resolve, 1_500));
+  assert.ok(asked.some((raw) => new URL(raw).host === new URL(given).host), asked.join(" "));
+  assert.deepEqual(asked.filter((raw) => new URL(raw).host !== new URL(given).host), [], "the proxy was asked for the page's host alone");
+  assert.deepEqual(chrome.proxy.refused, []);
+});
+
+// A site whose server leaves the certificate of its issuer out of what it
+// shows makes the browser fetch that certificate by itself, over plain
+// http, from the address the site's own certificate names, as it checks
+// that certificate. The site chooses that address, so the request goes to
+// the kit's proxy as a page's request does and is held to the run's rule:
+// here it is at another port of this machine, refused, named with the page
+// as the kit's notes name what the proxy refused, and never reached.
+test("the certificate of an issuer that a site's server leaves out, which the browser fetches by itself from the address the site's certificate names, is asked of the kit's proxy and held to the run's rule: at another port of this machine it is refused, named with the page, and never reached", { skip: noBrowser || (!openssl && "no openssl to make the test site's certificates"), timeout: 120_000 }, async (t) => {
+  const https = require("node:https");
+  const other = await countingBoth(t);
+  const issuer = `http://127.0.0.1:${other.port}/issuer.crt`;
+  const parent = fs.mkdtempSync(path.join(path.resolve(os.tmpdir()), "easybrandkit-out-"));
+  t.after(() => fs.rmSync(parent, { recursive: true, force: true }));
+  // A root, an issuer it signs and the site's certificate the issuer signs,
+  // which names where the issuer's certificate is.
+  fs.writeFileSync(path.join(parent, "ext.cnf"), `[issuer]\nbasicConstraints = critical,CA:true\nkeyUsage = critical,keyCertSign,cRLSign\n[site]\nbasicConstraints = CA:false\nkeyUsage = critical,digitalSignature\nextendedKeyUsage = serverAuth\nsubjectAltName = IP:127.0.0.1\nauthorityInfoAccess = caIssuers;URI:${issuer}\n`);
+  const key = ["-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1", "-nodes"];
+  for (const args of [
+    ["req", "-x509", ...key, "-keyout", "root-key.pem", "-out", "root.pem", "-days", "2", "-subj", "/CN=Test root"],
+    ["req", ...key, "-keyout", "issuer-key.pem", "-out", "issuer.csr", "-subj", "/CN=Test issuer"],
+    ["x509", "-req", "-in", "issuer.csr", "-CA", "root.pem", "-CAkey", "root-key.pem", "-CAcreateserial", "-out", "issuer.pem", "-days", "2", "-extfile", "ext.cnf", "-extensions", "issuer"],
+    ["req", ...key, "-keyout", "site-key.pem", "-out", "site.csr", "-subj", "/CN=127.0.0.1"],
+    ["x509", "-req", "-in", "site.csr", "-CA", "issuer.pem", "-CAkey", "issuer-key.pem", "-CAcreateserial", "-out", "site.pem", "-days", "2", "-extfile", "ext.cnf", "-extensions", "site"],
+  ]) {
+    const made = spawnSync("openssl", args, { cwd: parent, encoding: "utf8" });
+    assert.equal(made.status, 0, made.stderr);
+  }
+  // The site's server shows its own certificate alone.
+  const server = https.createServer({ key: fs.readFileSync(path.join(parent, "site-key.pem")), cert: fs.readFileSync(path.join(parent, "site.pem")) }, (req, res) => res.writeHead(200, { "content-type": "text/html" }).end(brandPage("rgb(255,0,0)")));
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  t.after(() => server.close());
+  noNames(t);
+  const given = `https://127.0.0.1:${server.address().port}/`;
+  const { navigate } = require("../skills/easybrandkit/scripts/lib/chrome");
+  const chrome = await launch({ width: 800, height: 600 }, { guard: guardFor(given) });
+  t.after(() => chrome.close());
+  const cdp = await openPage(chrome, { width: 800, height: 600 });
+  await assert.rejects(navigate(cdp, given), /net::ERR_CERT_AUTHORITY_INVALID/);
+  await until(() => chrome.proxy.refused.some((one) => one.what === issuer));
+  assert.deepEqual(chrome.proxy.refused.find((one) => one.what === issuer), { what: issuer, why: `is on port ${other.port}, not 80 or 443`, page: given }, JSON.stringify(chrome.proxy.refused));
+  assert.equal(other.connections, 0, "nothing reached the issuer's address");
+});
+
+// Left on its error page, Google Chrome 155 asked for the address that
+// failed again by itself about one second after the failure and once more
+// five seconds later, unless it is started with --disable-auto-reload (see
+// launch in chrome.js). A page that fails to open is left on its error page
+// here for two and a half seconds, and the site gets no request past those
+// of the navigation.
+test("a page that fails to open is not asked for again by Chrome's error page while the tab stays there", { skip: noBrowser, timeout: 120_000 }, async (t) => {
+  const asked = [];
+  const site = await serve((req) => {
+    asked.push(req.url);
+    req.socket.destroy();
+  });
+  t.after(() => site.server.close());
+  const given = `${site.origin}/`;
+  const { navigate } = require("../skills/easybrandkit/scripts/lib/chrome");
+  const chrome = await launch({ width: 800, height: 600 }, { guard: guardFor(given) });
+  t.after(() => chrome.close());
+  const cdp = await openPage(chrome, { width: 800, height: 600 });
+  await assert.rejects(navigate(cdp, given), /net::ERR_EMPTY_RESPONSE/);
+  const tried = asked.length;
+  assert.ok(tried > 0, "the page was asked for");
+  await new Promise((resolve) => setTimeout(resolve, 2_500));
+  assert.equal(asked.length, tried, asked.join(" "));
 });
 
 test("a browser whose tab has just not answered is given a second to quit, also when the run has time left, and a second to show it runs once the run's time is up", async (t) => {
@@ -5990,7 +9022,9 @@ test("the card of a kit with no logo, no solid colors, no fonts and no first scr
   t.after(() => fs.rmSync(parent, { recursive: true, force: true }));
   const kit = { url: "https://www.acme.example/", name: "Acme", logos: [], colors: [], fonts: {}, screenshots: [] };
   const html = cardHtml(kit, parent);
-  for (const words of ["No logo found on the page", "No solid colors found", "Not found", "acme.example"]) assert.ok(html.includes(words), words);
+  // It says that no logo was found, and nothing of whether the page has one,
+  // as a page that lost a script can have one that script puts in.
+  for (const words of ['<div class="none">No logo found</div>', "No solid colors found", "Not found", "acme.example"]) assert.ok(html.includes(words), words);
   assert.doesNotMatch(html, /<img/);
   setTimeLimit(120_000);
   const browser = await launch({ width: 800, height: 600 });
@@ -6324,7 +9358,7 @@ test("a run where the kit's proxy cannot listen on 127.0.0.1 stops before the br
   const script = `ip link set lo up && ip addr del 127.0.0.1/8 dev lo && exec "$1" "$2" http://127.0.0.1:9/ --no-stores --out "$3"`;
   const cli = spawnSync("unshare", ["-rn", "sh", "-c", script, "sh", process.execPath, CLI, path.join(parent, "kit")], { encoding: "utf8", timeout: 60_000, env: { ...process.env, TMPDIR: path.join(parent, "temp"), CHROME_PATH: "/bin/true" } });
   assert.equal(cli.status, 1, cli.stderr);
-  assert.equal(cli.stderr, "easybrandkit: true was not started: easybrandkit could not start the proxy that every request of the browser goes through, on 127.0.0.1: address not available (EADDRNOTAVAIL).\n");
+  assert.equal(cli.stderr, "easybrandkit: true was not started: easybrandkit could not start the proxy the browser's requests go through, on 127.0.0.1: address not available (EADDRNOTAVAIL).\n");
   assert.deepEqual(fs.readdirSync(path.join(parent, "temp")), []);
   assert.equal(fs.existsSync(path.join(parent, "kit")), false);
 });

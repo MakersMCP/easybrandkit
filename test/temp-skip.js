@@ -25,4 +25,13 @@ function roomlessIn(dir) {
 }
 const roomlessTemp = roomlessIn(temp);
 
-module.exports = { partedTemp, roomlessTemp, roomlessIn };
+// Why the tests that start the browser are skipped here, or false: no
+// browser found (see chrome.js findChrome), or a temp folder it is not
+// started from (above). kit.test.js and facts.test.js skip by it; on CI
+// the test of it in workflows.test.js fails where it is not false.
+function noBrowserHere() {
+  const { findChrome } = require("../skills/easybrandkit/scripts/lib/chrome");
+  return (!findChrome() && "no Chrome, Chromium, Edge or Brave installed") || partedTemp || roomlessTemp;
+}
+
+module.exports = { partedTemp, roomlessTemp, roomlessIn, noBrowserHere };
