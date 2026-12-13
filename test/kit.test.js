@@ -1092,6 +1092,28 @@ test("the skill folder carries its own version, the same as the package's, and s
   assert.equal(read("plugin.json").version, version, "plugin.json");
   assert.equal(read(".codex-plugin/plugin.json").version, version, ".codex-plugin/plugin.json");
   assert.deepEqual(read(".claude-plugin/marketplace.json").plugins.map((plugin) => plugin.version), [version], ".claude-plugin/marketplace.json");
+  // Claude Code's own manifest, whose version wins over the marketplace
+  // entry's, beside it.
+  assert.equal(read(".claude-plugin/plugin.json").version, version, ".claude-plugin/plugin.json");
+});
+
+test("Claude Code's plugin manifest names the plugin as its marketplace entry and the package do, with no component of its own", () => {
+  const read = (file) => JSON.parse(fs.readFileSync(path.join(__dirname, "..", file), "utf8"));
+  const manifest = read(".claude-plugin/plugin.json");
+  const entry = read(".claude-plugin/marketplace.json").plugins[0];
+  const pkg = require("../package.json");
+  assert.deepEqual(Object.keys(manifest), ["name", "version", "description", "author", "homepage", "repository", "license", "keywords"]);
+  assert.equal(manifest.name, pkg.name);
+  assert.equal(manifest.name, entry.name);
+  assert.equal(manifest.description, pkg.description);
+  assert.deepEqual(manifest.author, { name: "Emin Budak", url: "https://eminbudak.com" });
+  assert.equal(manifest.homepage, entry.homepage);
+  assert.equal(manifest.repository, entry.repository);
+  assert.equal(manifest.license, pkg.license);
+  // The skill comes from the marketplace entry's skills, which Claude Code
+  // adds to a manifest that declares none.
+  assert.deepEqual(entry.skills, ["./skills/easybrandkit"]);
+  assert.ok(fs.existsSync(path.join(__dirname, "..", "skills", "easybrandkit", "SKILL.md")));
 });
 
 test("code that requires the package gets the functions 0.4.0 gave it, and no others", () => {
