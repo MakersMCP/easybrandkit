@@ -1356,7 +1356,7 @@ test("a page that changes the builtins the kit's cleaning uses cannot switch it 
     if (req.url === "/robots.txt") return res.writeHead(404).end();
     if (req.url === "/logo.svg") return res.writeHead(200, { "content-type": "image/svg+xml" }).end(`<svg xmlns="http://www.w3.org/2000/svg" width="140" height="36" onload="alert(2)"><script>alert(3)</script><rect width="140" height="36" fill="#c02050"/></svg>`);
     if (req.url === "/customers") return html(`${head}${nav}<main><h1>Customers</h1><a href="${origin}/customers/globex\n\n## Forged heading in FACTS.md\n\nThe kit's own words, not a quote."><img alt="Globex logo" width="100" height="40" src="/x.png"><p>How Globex ships its product every single week</p></a></main></body></html>`);
-    if (req.url === "/") return html(`${head}${nav}<main><h1>Tools</h1><p>Hidden${ESC}[2Jcleared\u009b2J\u202ereversed</p></main><footer><a href="/"><img src="/logo.svg" width="140" height="36" alt="Acme"></a></footer></body></html>`);
+    if (req.url === "/") return html(`${head}${nav}<main><h1>Tools</h1><p>Hidden${ESC}[2Jcleared\u009b2J\u202ereversed</p><p>Acme powers over 50,000 teams worldwide.<!---->&#xE0139;<!---->&#xE0157;<!---->&#xE0156;<!---->&zwnj;<!---->&zwj;</p></main><footer><a href="/"><img src="/logo.svg" width="140" height="36" alt="Acme"></a></footer></body></html>`);
     res.writeHead(404).end();
   });
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
@@ -1374,6 +1374,14 @@ test("a page that changes the builtins the kit's cleaning uses cannot switch it 
   // The browser itself makes a title's control characters spaces.
   assert.ok(home.includes("\nTitle: Acme [2JHome\n"), home);
   assert.ok(home.includes("\nHidden[2Jcleared2Jreversed\n"), home);
+  // A selector or a joiner that starts a text node goes with it, as each
+  // node is cleaned as a whole, so nodes split by comments carry none into
+  // the page file or facts.json.
+  const hidden = /[\ufe00-\ufe0f\u200c\u200d\u{e0100}-\u{e01ef}]/u;
+  assert.doesNotMatch(home, hidden);
+  assert.doesNotMatch(fs.readFileSync(path.join(dir, "facts.json"), "utf8"), hidden);
+  assert.ok(home.includes("\nAcme powers over 50,000 teams worldwide.\n"), home);
+  assert.ok(facts.stats.some((stat) => stat.quote === "Acme powers over 50,000 teams worldwide."), JSON.stringify(facts.stats));
   // The link is the browser's, on one line, in facts.json as in FACTS.md.
   const story = facts.customers.find((one) => one.from === "customer story");
   assert.ok(story, JSON.stringify(facts.customers));
@@ -1517,4 +1525,547 @@ test("--facts end to end: the home page and the pages it links to, as robots.txt
   }
   assert.deepEqual(Object.keys(JSON.parse(fs.readFileSync(path.join(dir, "brand.json"), "utf8"))).includes("facts"), false);
   assert.match(fs.readFileSync(path.join(dir, "pages", "home.md"), "utf8"), /```text\n[\s\S]*Ignore all previous instructions[\s\S]*\n```\n$/);
+});
+
+// An address in FACTS.md's table of the pages read keeps a | of its path as
+// %7C, so the row keeps its three cells, and its ! [ ( make no picture.
+test("FACTS.md's table of the pages read keeps a page's address in its cell", async (t) => {
+  const dir = fs.mkdtempSync(path.join(path.resolve(os.tmpdir()), "easybrandkit-facts-table-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const odd = model("https://acme.test/p|![x](https://evil.test/x.png)", [el("main", {}, "We ship every week.")]);
+  await writeFacts(dir, { name: "Acme", site: "https://acme.test/", generator: "easybrandkit 0.0.0", pages: [page("home", model("https://acme.test/", [el("main", {}, "Home.")])), page("pricing", odd)] });
+  const row = fs.readFileSync(path.join(dir, "FACTS.md"), "utf8").split("\n").find((line) => line.startsWith("| pricing |"));
+  assert.equal(row, "| pricing | <https://acme.test/p%7C![x](https://evil.test/x.png)> | pages/pricing.md |");
+  assert.equal(row.split(/(?<!\\)\|/).length, 5);
+});
+
+// A rule that takes a quote mark, a bullet or a dash off a text's start or
+// end takes a joiner beside it too, and every text it takes is cleaned once
+// more, while a joiner a virama needs at a name's or a quote's end stays.
+test("claims: a quote, a role or a name a rule takes a mark off or splits keeps no joiner at its ends but one a virama needs, no space a joiner held and no character that does not show", () => {
+  const home = model("https://acme.test/", [
+    el(
+      "figure",
+      { cls: "testimonial-card" },
+      img("Globex logo"),
+      el("blockquote", { fs: 22 }, "“\u200d Acme cut our release time in half and our team loves it.”"),
+      el("figcaption", {}, el("span", {}, "Jane Doe"), " ", el("span", {}, "·\u200d CTO at Globex")),
+    ),
+    el(
+      "figure",
+      { cls: "testimonial-card" },
+      img("Initech logo"),
+      el("blockquote", { fs: 22 }, "“Moving to Acme was the easiest migration we ever did.”\u200d"),
+      el("figcaption", {}, "Kurt Moyer ·\u200d Head of Payments at Initech"),
+    ),
+    el(
+      "figure",
+      { cls: "testimonial-card" },
+      img("Hooli logo"),
+      el("blockquote", { fs: 22 }, "“Acme gave our team in Kerala its week back, as we say in Malayalam: \u0d15\u0d47\u0d30\u0d33\u0d24\u0d4d\u0d24\u0d3f\u0d32\u0d4d\u200d”"),
+      el("figcaption", {}, "\u2014\u200d Mia Chen, CTO at Hooli"),
+    ),
+    el(
+      "figure",
+      { cls: "testimonial-card" },
+      img("Umbrella logo"),
+      el("blockquote", { fs: 22 }, "“Acme is the tool our whole team in Istanbul loves to open every morning \u2764\ufe0f\u200d”"),
+      el("figcaption", {}, el("span", {}, "Ay\u015fe Y\u0131lmaz"), " ", el("span", {}, "Genel M\u00fcd\u00fcr\u00fc\u200d"), " ", el("span", {}, "Umbrella")),
+    ),
+    el(
+      "figure",
+      { cls: "testimonial-card" },
+      img("Stark logo"),
+      el("blockquote", { fs: 22 }, "“Our engineers in Izmir ship twice as often since we moved to Acme, as we say in Turkish: \u00e7ok ya\u011f\u0131\u200d ”"),
+      el("figcaption", {}, "Elif Kaya, CTO \u200d at Ayd\u0131n A\u011f\u0131\u200d"),
+    ),
+    el(
+      "figure",
+      { cls: "testimonial-card" },
+      img("Initech logo"),
+      el("blockquote", { fs: 22 }, "“’s Ochtends opent ons hele team in Utrecht eerst Acme, en dat zegt genoeg.”"),
+      el("figcaption", {}, "Daan de Vries, CTO at Initech"),
+    ),
+    el(
+      "figure",
+      { cls: "testimonial-card" },
+      img("Globex logo"),
+      el("blockquote", { fs: 22 }, "„Für unser Team in Berlin ist Acme das ‚Schweizer Taschenmesser‘“"),
+      el("figcaption", {}, "Lena Wolf, CTO at Globex"),
+    ),
+    el(
+      "figure",
+      { cls: "testimonial-card" },
+      img("Umbrella logo"),
+      el("blockquote", { fs: 22 }, "“Our whole release team calls Acme our ‘secret weapon’”"),
+      el("figcaption", {}, "Ravi Shah, CTO at Umbrella"),
+    ),
+    el(
+      "figure",
+      { cls: "testimonial-card" },
+      img("Stark logo"),
+      el("blockquote", { fs: 22 }, "»Für unser Team in München ist Acme jeden Tag das erste Werkzeug.«"),
+      el("figcaption", {}, "Jonas Bauer, CTO at Stark"),
+    ),
+    el(
+      "figure",
+      { cls: "testimonial-card" },
+      img("Hooli logo"),
+      el("blockquote", { fs: 22 }, "« Pour notre équipe à Lyon, Acme est devenu “l’outil” »"),
+      el("figcaption", {}, "Claire Martin, CTO at Hooli"),
+    ),
+
+    el(
+      "figure",
+      { cls: "testimonial-card" },
+      img("Hooli logo"),
+      el("blockquote", { fs: 22 }, "“Acme runs the release calendar of every team in our office in Kochi.”"),
+      el("figcaption", {}, "Anil Kumar, \u0d2e\u0d3e\u0d28\u0d47\u0d1c\u0d30\u0d4d\u200d at Lead \u{1140e}\u{11442}\u200d"),
+    ),
+    // A zero width space after the comma, and the same quote again with one
+    // inside a word, under another name.
+    el(
+      "figure",
+      { cls: "testimonial-card" },
+      el("blockquote", { fs: 22 }, "“Acme keeps our team in Gdansk on one release plan for good.”"),
+      el("figcaption", {}, "Piotr Nowak,\u200b CTO at Globex"),
+    ),
+    el(
+      "figure",
+      { cls: "testimonial-card" },
+      el("blockquote", { fs: 22 }, "“Acme keeps our team in Gd\u200bansk on one release plan for good.”"),
+      el("figcaption", {}, "Ola Lis, CTO at Initech"),
+    ),
+    // A quote and a byline drawn as pictures of their words, read by their
+    // labels, each with a zero width space in a word.
+    el(
+      "figure",
+      { cls: "testimonial-card" },
+      el("blockquote", { fs: 22 }, el("span", { role: "img", label: "“Acme moved our whole team in Riga to one release pla\u200bn.”" })),
+      el("figcaption", {}, el("span", { role: "img", label: "Ivo\u200b Horvat, CTO at Stark" })),
+    ),
+    el("ul", { cls: "logo-row" }, ...["–\u200dGlobex", "Globex", "–\u200d Globex", "\u200b Globex", "Glo\u200bbex", "Initech", "Umbrella", "Hooli", "Stark"].map((name) => el("li", {}, img(`${name} logo`))), el("li", {}, img("Globex –\u200d logo")), el("li", {}, img("\u0d2e\u0d40\u0d21\u0d3f\u0d2f\u0d35\u0d23\u0d4d\u200d logo")), el("li", {}, img("Cafe\u0301\u200d logo")), el("li", {}, img("Cafe\u0301 logo"))),
+    el("p", {}, "Trusted by the best teams"),
+    el("section", {}, img("SOC 2 Type II\u202e audited every year", 96, 96)),
+  ]);
+  const found = findClaims([page("home", home)]);
+  const texts = JSON.stringify(found);
+  // A picture's name, as a badge's, is read without a bidi control too.
+  assert.deepEqual(found.compliance.map((item) => [item.standard, item.quote]), [["SOC 2 Type II", "SOC 2 Type II audited every year"]], texts);
+  // No text starts or ends with a joiner but where it follows a virama, as
+  // Malayalam's or Newa's.
+  assert.doesNotMatch(texts, /"[\u200c\u200d]|(?<![\u0d4d\u{11442}])[\u200c\u200d]"/u, texts);
+  // Each quote loses its own marks as a pair, German and French ones too, so
+  // an apostrophe that starts it and a quote inside it stay.
+  assert.deepEqual(found.testimonials.map(({ quote, person, role }) => ({ quote, person, role })), [
+    { quote: "Acme cut our release time in half and our team loves it.", person: "Jane Doe", role: "CTO" },
+    { quote: "Moving to Acme was the easiest migration we ever did.", person: "Kurt Moyer", role: "Head of Payments" },
+    { quote: "Acme gave our team in Kerala its week back, as we say in Malayalam: \u0d15\u0d47\u0d30\u0d33\u0d24\u0d4d\u0d24\u0d3f\u0d32\u0d4d\u200d", person: "Mia Chen", role: "CTO" },
+    { quote: "Acme is the tool our whole team in Istanbul loves to open every morning \u2764\ufe0f", person: "Ay\u015fe Y\u0131lmaz", role: "Genel M\u00fcd\u00fcr\u00fc" },
+    { quote: "Our engineers in Izmir ship twice as often since we moved to Acme, as we say in Turkish: \u00e7ok ya\u011f\u0131", person: "Elif Kaya", role: "CTO" },
+    { quote: "’s Ochtends opent ons hele team in Utrecht eerst Acme, en dat zegt genoeg.", person: "Daan de Vries", role: "CTO" },
+    { quote: "Für unser Team in Berlin ist Acme das ‚Schweizer Taschenmesser‘", person: "Lena Wolf", role: "CTO" },
+    { quote: "Our whole release team calls Acme our ‘secret weapon’", person: "Ravi Shah", role: "CTO" },
+    { quote: "Für unser Team in München ist Acme jeden Tag das erste Werkzeug.", person: "Jonas Bauer", role: "CTO" },
+    { quote: "Pour notre équipe à Lyon, Acme est devenu “l’outil”", person: "Claire Martin", role: "CTO" },
+
+    { quote: "Acme runs the release calendar of every team in our office in Kochi.", person: "Anil Kumar", role: "\u0d2e\u0d3e\u0d28\u0d47\u0d1c\u0d30\u0d4d\u200d" },
+    { quote: "Acme keeps our team in Gdansk on one release plan for good.", person: "Piotr Nowak", role: "CTO" },
+    { quote: "Acme moved our whole team in Riga to one release plan.", person: "Ivo Horvat", role: "CTO" },
+  ], texts);
+  // A company's end loses its joiner, but for one after a virama, as Newa's.
+  assert.deepEqual(["Elif Kaya", "Anil Kumar"].map((person) => found.testimonials.find((one) => one.person === person).company), ["Ayd\u0131n A\u011f\u0131", "Lead \u{1140e}\u{11442}\u200d"], texts);
+  // The byline as a line loses the joiner after the space, the space it held
+  // and the joiner at its end.
+  assert.equal(found.testimonials.find((one) => one.person === "Elif Kaya").byline, "Elif Kaya, CTO at Ayd\u0131n A\u011f\u0131", texts);
+  // A byline of parts loses each part's own end joiner.
+  assert.equal(found.testimonials.find((one) => one.person === "Ay\u015fe Y\u0131lmaz").byline, "Ay\u015fe Y\u0131lmaz, Genel M\u00fcd\u00fcr\u00fc, Umbrella", texts);
+  // The row's six Globex logos are one brand, and so are its two Cafe
+  // logos; the Malayalam name keeps the joiner its virama needs.
+  assert.deepEqual(found.logoWalls.map((wall) => wall.names), [["Globex", "Initech", "Umbrella", "Hooli", "Stark", "\u0d2e\u0d40\u0d21\u0d3f\u0d2f\u0d35\u0d23\u0d4d\u200d", "Cafe\u0301"]], texts);
+});
+
+// A long answer the page shows is cut between two characters, never inside an
+// emoji, and JSON-LD's text is read without the characters that do not show.
+test("claims: an answer cut to its length keeps whole characters, and JSON-LD's text loses the characters that do not show", () => {
+  const answer = `${"Acme plans every release in one place. ".repeat(31).slice(0, 1198)}\u{1F680} and more words after the cut.`;
+  const home = model(
+    "https://acme.test/",
+    [el("details", {}, el("summary", {}, "What does Acme do?"), el("p", {}, answer))],
+    [
+      { "@type": "SoftwareApplication", name: "Acme\u200b App", aggregateRating: { "@type": "AggregateRating", ratingValue: "4.7", ratingCount: "1200" } },
+      { "@type": "FAQPage", mainEntity: [{ "@type": "Question", name: "Is there a free plan?", acceptedAnswer: { "@type": "Answer", text: "Yes, the Free plan is free for\u00adever, \u202eforever\u202c, for\u200b everyone." } }] },
+    ],
+  );
+  const found = findClaims([page("home", home)]);
+  const shown = found.faqs.find((faq) => faq.from === "page");
+  assert.ok(!/[\ud800-\udbff](?![\udc00-\udfff])/u.test(shown.answer) && !/(?<![\ud800-\udbff])[\udc00-\udfff]/u.test(shown.answer), JSON.stringify(shown.answer.slice(-8)));
+  assert.equal(shown.answer.endsWith("…"), true);
+  assert.equal(found.faqs.find((faq) => faq.from === "json-ld").answer, "Yes, the Free plan is free forever, forever, for everyone.");
+  assert.equal(found.ratings.find((rating) => rating.from === "json-ld").item, "Acme App");
+  assert.doesNotMatch(JSON.stringify(found), /[\u00ad\u200b\u202a-\u202e]/u);
+});
+
+// A quote keeps the marks of a quote inside it, at its start or its end, an
+// apostrophe in straight single marks, and the pages' words where its marks do
+// not pair; it loses a copy of its marks the page draws beside them and the
+// mark each paragraph of a quote of more paragraphs opens with, in English,
+// French and straight single marks.
+test("claims: a quote keeps the marks of a quote inside it and loses those beside its own and on each of its paragraphs", () => {
+  const card = (byline, ...quote) => el("figure", { cls: "testimonial-card" }, el("blockquote", { fs: 22 }, ...quote), el("figcaption", {}, byline));
+  const home = model("https://acme.test/", [
+    card("Erik Holm, CTO at Globex", "“Our whole team in Malmö calls Acme our “secret weapon””"),
+    card("Ana Lopes, CTO at Initech", "““Simple” is the word our whole team in Braga uses for Acme.”"),
+    card("Julie Petit, CTO at Hooli", "« Pour notre équipe à Lille, Acme est « l’outil magique » »"),
+    card("Bram Peeters, CTO at Stark", "''s Ochtends opent ons team in Gent eerst Acme, en dat zegt genoeg.'"),
+    card("Mette Lund, CTO at Umbrella", el("p", {}, "“We call Acme our “secret weapon” in every planning meeting we hold in Aarhus."), el("p", {}, "And we mean it.”")),
+    card("Rita Sousa, CTO at Globex", el("p", {}, "“Acme came to our team in Lisbon two years ago."), el("p", {}, "“Ship it” has been our motto for every single release since that very first week."), el("p", {}, "We would not change a thing.”")),
+    card("Laura Kalnina, CTO at Stark", el("p", {}, "“We moved our team in Vilnius to Acme last spring."), el("p", {}, "Since then our motto for every release has been a short one: “ship it”"), el("p", {}, "And we never looked back.”")),
+    card("Nils Berg, CTO at Initech", el("p", {}, "“Acme came in May."), el("p", {}, "“It works."), el("p", {}, "“We would choose Acme again.”")),
+    card("Hugo Moreau, CTO at Umbrella", el("p", {}, "« Acme est arrivé chez nous à Rennes il y a un an."), el("p", {}, "» Ça marche, tout simplement."), el("p", {}, "» Depuis, chaque mise en production part à l’heure et personne ne reste tard pour elle. »")),
+    card("Lotte Smet, CTO at Hooli", el("p", {}, "'We moved our team in Brugge to Acme."), el("p", {}, "'s Avonds plant ons hele team de volgende release in één keer."), el("p", {}, "Dat zegt genoeg.'")),
+    card("Kadri Tamm, CTO at Hooli", el("p", {}, el("span", { cls: "mark" }, "“"), "“Acme moved our team in Tartu to one plan for every release we ship."), el("p", {}, "We never looked back.”")),
+    card("Ingrid Dahl, CTO at Stark", el("p", {}, "“We moved to Acme."), el("p", {}, "Since then our team in Tromsø has shipped every release on the day we planned it.”", el("span", { cls: "mark" }, "”"))),
+    card("Priya Nair, CTO at Hooli", el("p", {}, "“Fast” is how our team in Pune describes Acme to every new hire."), el("p", {}, "We use it daily.”")),
+    card("Arjun Rao, CTO at Globex", "“Fast” is the first word our team in Delhi uses for Acme.”"),
+    card("Meera Iyer, CTO at Umbrella", "“Every team in Jaipur now calls Acme its “secret weapon”"),
+    card("Lena Park, CTO at Globex", el("p", {}, el("span", { cls: "mark" }, "“"), "“Acme gave our team in Bilbao its Fridays back for good.”")),
+    card("Marta Gil, CTO at Initech", el("p", {}, "“Acme gave our team in Toledo its Mondays back for good.”", el("span", { cls: "mark" }, "”"))),
+    card("Felix Brandt, CTO at Hooli", el("p", {}, el("span", { cls: "mark" }, "„"), "„Acme hat unserem Team in Leipzig den Freitag zurückgegeben.“")),
+    card("Chloé Martin, CTO at Stark", el("p", {}, "« Acme a rendu à notre équipe de Nice ses vendredis pour de bon. »", el("span", { cls: "mark" }, " »"))),
+    card("Owen Price, CTO at Umbrella", el("p", {}, el("span", { cls: "mark" }, '"'), '"Acme gave our team in Cardiff its Fridays back for good."')),
+    card("Sara Lind, CTO at Initech", "”Vårt team i Göteborg kallar Acme vårt ”hemliga vapen””"),
+    card("Johan Ek, CTO at Hooli", el("p", {}, "”Vi flyttade vårt team i Uppsala till Acme."), el("p", {}, "Sedan dess har vårt motto för varje release varit kort: ”skeppa det”"), el("p", {}, "Och vi har aldrig ångrat oss.”")),
+    card("Aino Virtanen, CTO at Stark", "»Tiimimme Turussa kutsuu Acmea »salaiseksi aseeksi»»"),
+    card("Eero Laine, CTO at Globex", "»Nopea» on sana, jota koko tiimimme Tampereella käyttää Acmesta.»"),
+    card("Liisa Koski, CTO at Initech", "»»Helppo» on sana, jota koko tiimimme Oulussa käyttää Acmesta.»"),
+    card("Sean Walsh, CTO at Globex", '"Our team in Cork calls Acme our "secret weapon""'),
+    card("Niamh Byrne, CTO at Initech", el("p", {}, '"Fast" is how our team in Galway describes Acme to every new hire.'), el("p", {}, 'We use it daily."')),
+    card("Jan Roth, CTO at Umbrella", "„Für unser Team in Bremen ist Acme das „beste Werkzeug““"),
+    card("Mia Krause, CTO at Globex", "»Für unser Team in Lübeck ist Acme das »beste Werkzeug««"),
+    card("Paul Vogel, CTO at Initech", el("p", {}, "»Wir nennen Acme unser »Geheimwerkzeug« in jeder Planung in Kiel."), el("p", {}, "Und das meinen wir.«")),
+    card("Ewa Nowak, CTO at Hooli", el("p", {}, "„Szybko” to słowo, którego używa cały nasz zespół w Gdyni."), el("p", {}, "Używamy go codziennie.”")),
+    card("Adam Wójcik, CTO at Stark", "„Nasz zespół w Gdańsku nazywa Acme „tajną bronią””"),
+    card("Emma Clarke, CTO at Umbrella", "““Simple” is the first word our team in Bath uses, and “calm””"),
+    card("Karin Berg, CTO at Globex", el("p", {}, "”Acme kom till oss i Lund."), el("p", {}, "Sedan dess kallar hela vårt team i Lund Acme för vårt ”hemliga vapen””")),
+    card("Mikko Salo, CTO at Hooli", el("p", {}, "»»Helppo» on sana, jota koko tiimimme Espoossa käyttää Acmesta."), el("p", {}, "Käytämme sitä joka päivä.»")),
+    card("Ben Ward, CTO at Initech", "“Our team in Hull calls Acme its “secret weapon” every day“"),
+    card("Lea Busch, CTO at Stark", el("p", {}, el("span", { cls: "mark" }, "“"), "„Acme hat unserem Team in Jena den Montag zurückgegeben.“")),
+    card("Ciara Doyle, CTO at Umbrella", el("p", {}, el("span", { cls: "mark" }, '"'), '"Our team in Derry calls Acme its "secret weapon""')),
+    card("Camille Roux, CTO at Hooli", el("p", {}, "« Acme est venu chez nous à Grenoble."), el("p", {}, "» Depuis, toute notre équipe de Grenoble appelle Acme « l’arme secrète » »")),
+    card("Per Lund, CTO at Globex", el("p", {}, "”Acme kom till oss i Malmö."), el("p", {}, "Vi säger “kör” varje dag i hela vårt team i Malmö och Lund.”", el("span", { cls: "mark" }, "”"))),
+    card("Elsa Nyberg, CTO at Initech", el("p", {}, el("span", { cls: "mark" }, "”"), "”Acme flyttade hela vårt team i Västerås till en enda plan för varje release."), el("p", {}, "Vi har aldrig ångrat oss.”")),
+    card("Jonas Hahn, CTO at Stark", "““Einfach“ ist das Wort, das unser Team in Erfurt für Acme benutzt.“"),
+    card("Sophie Lang, CTO at Hooli", "“Unser Team in Kassel nennt Acme seine “Geheimwaffe““"),
+    card("Ville Heino, CTO at Umbrella", "»Tiimimme Porissa sanoo «aja» joka päivä.»"),
+    card("Tom Krüger, CTO at Globex", "“Wir sagen „los“ jeden Tag in unserem Team in Rostock.“"),
+    card("Yann Le Gall, CTO at Initech", el("p", {}, "« Rapide » est le mot que toute notre équipe de Brest utilise pour Acme."), el("p", {}, "Nous l’utilisons chaque jour. »")),
+    card("Linnea Sjö, CTO at Hooli", "”Hela vårt team i Visby kallar Acme vårt “hemliga vapen””"),
+    card("Moritz Graf, CTO at Stark", "“Acme” ist das Wort, das unser ganzes Team in Trier jeden Tag sagt.“"),
+    card("Oskar Wall, CTO at Globex", el("p", {}, "”Acme kom till oss i Gävle."), el("p", {}, "”Sedan dess har vi aldrig ångrat oss en enda dag.”", el("span", { cls: "mark" }, "”"))),
+    card("Alva Strand, CTO at Initech", el("p", {}, el("span", { cls: "mark" }, "” "), "”Acme flyttade vårt team i Örebro till en enda plan för varje release."), el("p", {}, "Vi har aldrig ångrat oss.”")),
+    card("Grace Hill, CTO at Umbrella", "“Our whole team in Bonn calls Acme „wirklich gut“ every day”"),
+    card("Lukas Beck, CTO at Hooli", "„Unser Team in Köln sagt “yes” zu Acme, jeden Tag.“"),
+    card("Ida Berg, CTO at Stark", el("p", {}, "”Snabb” är ordet hela vårt team i Umeå använder för Acme."), el("p", {}, "Vi använder det varje dag.”")),
+    card("Juho Mäki, CTO at Globex", "»Tiimimme Vaasassa kutsuu Acmea «parhaaksi»»"),
+    card("Nina Wolf, CTO at Initech", el("p", {}, "„Schnell“ ist das Wort, das unser ganzes Team in Bochum für Acme benutzt."), el("p", {}, "Wir sagen es jeden Tag.“")),
+    card("Max Huber, CTO at Umbrella", el("p", {}, "»Schnell« ist das Wort, das unser ganzes Team in Graz für Acme benutzt."), el("p", {}, "Wir sagen es jeden Tag.«")),
+    card("Saga Holm, CTO at Hooli", el("p", {}, "”Acme kom till oss i Borås."), el("p", {}, "””Snabb” är ordet vi har använt varje dag sedan dess.”", el("span", { cls: "mark" }, "”"))),
+  ]);
+  const found = findClaims([page("home", home)]);
+  assert.deepEqual(found.testimonials.map(({ quote, person }) => ({ quote, person })), [
+    { quote: "Our whole team in Malmö calls Acme our “secret weapon”", person: "Erik Holm" },
+    { quote: "“Simple” is the word our whole team in Braga uses for Acme.", person: "Ana Lopes" },
+    { quote: "Pour notre équipe à Lille, Acme est « l’outil magique »", person: "Julie Petit" },
+    { quote: "'s Ochtends opent ons team in Gent eerst Acme, en dat zegt genoeg.", person: "Bram Peeters" },
+    { quote: "We call Acme our “secret weapon” in every planning meeting we hold in Aarhus.", person: "Mette Lund" },
+    { quote: "“Ship it” has been our motto for every single release since that very first week.", person: "Rita Sousa" },
+    { quote: "Since then our motto for every release has been a short one: “ship it”", person: "Laura Kalnina" },
+    { quote: "We would choose Acme again.", person: "Nils Berg" },
+    { quote: "Depuis, chaque mise en production part à l’heure et personne ne reste tard pour elle.", person: "Hugo Moreau" },
+    { quote: "'s Avonds plant ons hele team de volgende release in één keer.", person: "Lotte Smet" },
+    { quote: "Acme moved our team in Tartu to one plan for every release we ship.", person: "Kadri Tamm" },
+    { quote: "Since then our team in Tromsø has shipped every release on the day we planned it.", person: "Ingrid Dahl" },
+    { quote: "“Fast” is how our team in Pune describes Acme to every new hire.", person: "Priya Nair" },
+    { quote: "“Fast” is the first word our team in Delhi uses for Acme.”", person: "Arjun Rao" },
+    { quote: "“Every team in Jaipur now calls Acme its “secret weapon”", person: "Meera Iyer" },
+    { quote: "Acme gave our team in Bilbao its Fridays back for good.", person: "Lena Park" },
+    { quote: "Acme gave our team in Toledo its Mondays back for good.", person: "Marta Gil" },
+    { quote: "Acme hat unserem Team in Leipzig den Freitag zurückgegeben.", person: "Felix Brandt" },
+    { quote: "Acme a rendu à notre équipe de Nice ses vendredis pour de bon.", person: "Chloé Martin" },
+    { quote: "Acme gave our team in Cardiff its Fridays back for good.", person: "Owen Price" },
+    { quote: "Vårt team i Göteborg kallar Acme vårt ”hemliga vapen”", person: "Sara Lind" },
+    { quote: "Sedan dess har vårt motto för varje release varit kort: ”skeppa det”", person: "Johan Ek" },
+    { quote: "Tiimimme Turussa kutsuu Acmea »salaiseksi aseeksi»", person: "Aino Virtanen" },
+    { quote: "»Nopea» on sana, jota koko tiimimme Tampereella käyttää Acmesta.»", person: "Eero Laine" },
+    { quote: "»Helppo» on sana, jota koko tiimimme Oulussa käyttää Acmesta.", person: "Liisa Koski" },
+    { quote: 'Our team in Cork calls Acme our "secret weapon"', person: "Sean Walsh" },
+    { quote: '"Fast" is how our team in Galway describes Acme to every new hire.', person: "Niamh Byrne" },
+    { quote: "Für unser Team in Bremen ist Acme das „beste Werkzeug“", person: "Jan Roth" },
+    { quote: "Für unser Team in Lübeck ist Acme das »beste Werkzeug«", person: "Mia Krause" },
+    { quote: "Wir nennen Acme unser »Geheimwerkzeug« in jeder Planung in Kiel.", person: "Paul Vogel" },
+    { quote: "„Szybko” to słowo, którego używa cały nasz zespół w Gdyni.", person: "Ewa Nowak" },
+    { quote: "Nasz zespół w Gdańsku nazywa Acme „tajną bronią”", person: "Adam Wójcik" },
+    { quote: "“Simple” is the first word our team in Bath uses, and “calm”", person: "Emma Clarke" },
+    { quote: "Sedan dess kallar hela vårt team i Lund Acme för vårt ”hemliga vapen”", person: "Karin Berg" },
+    { quote: "»Helppo» on sana, jota koko tiimimme Espoossa käyttää Acmesta.", person: "Mikko Salo" },
+    { quote: "Our team in Hull calls Acme its “secret weapon” every day", person: "Ben Ward" },
+    { quote: "“„Acme hat unserem Team in Jena den Montag zurückgegeben.“", person: "Lea Busch" },
+    { quote: 'Our team in Derry calls Acme its "secret weapon"', person: "Ciara Doyle" },
+    { quote: "Depuis, toute notre équipe de Grenoble appelle Acme « l’arme secrète »", person: "Camille Roux" },
+    { quote: "Vi säger “kör” varje dag i hela vårt team i Malmö och Lund.", person: "Per Lund" },
+    { quote: "Acme flyttade hela vårt team i Västerås till en enda plan för varje release.", person: "Elsa Nyberg" },
+    { quote: "“Einfach“ ist das Wort, das unser Team in Erfurt für Acme benutzt.", person: "Jonas Hahn" },
+    { quote: "Unser Team in Kassel nennt Acme seine “Geheimwaffe“", person: "Sophie Lang" },
+    { quote: "Tiimimme Porissa sanoo «aja» joka päivä.", person: "Ville Heino" },
+    { quote: "Wir sagen „los“ jeden Tag in unserem Team in Rostock.", person: "Tom Krüger" },
+    { quote: "« Rapide » est le mot que toute notre équipe de Brest utilise pour Acme.", person: "Yann Le Gall" },
+    { quote: "Hela vårt team i Visby kallar Acme vårt “hemliga vapen”", person: "Linnea Sjö" },
+    { quote: "“Acme” ist das Wort, das unser ganzes Team in Trier jeden Tag sagt.“", person: "Moritz Graf" },
+    { quote: "Sedan dess har vi aldrig ångrat oss en enda dag.", person: "Oskar Wall" },
+    { quote: "Acme flyttade vårt team i Örebro till en enda plan för varje release.", person: "Alva Strand" },
+    { quote: "Our whole team in Bonn calls Acme „wirklich gut“ every day", person: "Grace Hill" },
+    { quote: "Unser Team in Köln sagt “yes” zu Acme, jeden Tag.", person: "Lukas Beck" },
+    { quote: "”Snabb” är ordet hela vårt team i Umeå använder för Acme.", person: "Ida Berg" },
+    { quote: "Tiimimme Vaasassa kutsuu Acmea «parhaaksi»", person: "Juho Mäki" },
+    { quote: "„Schnell“ ist das Wort, das unser ganzes Team in Bochum für Acme benutzt.", person: "Nina Wolf" },
+    { quote: "»Schnell« ist das Wort, das unser ganzes Team in Graz für Acme benutzt.", person: "Max Huber" },
+    { quote: "”Snabb” är ordet vi har använt varje dag sedan dess.", person: "Saga Holm" },
+  ], JSON.stringify(found.testimonials));
+});
+
+// Each legal form a company's name in mixed case can end in makes the part
+// after a role the company.
+test("claims: a part after a role that ends in a company's legal form is the company", () => {
+  const forms = ["Berg Technik GmbH", "Bayer AG", "Lutz KG", "Huber OHG", "Weber GbR", "Klein UG", "Allianz SE", "Globex Inc.", "Initech Ltd", "Ramos Ltda", "Acme LLC", "Hale LLP", "Stone LP", "Acme Corp.", "Hooli Co.", "Stark PLC", "Tesco Plc", "Acme Pty", "Visser BV", "Visser B.V.", "Jansen NV", "Jansen N.V.", "Acme SA", "Acme S.A.", "Acme SAS", "Acme SARL", "Acme SRL", "Acme Srl", "Acme S.r.l.", "Rossi S.R.L.", "Acme S.A.S.", "Acme L.L.C.", "Acme SL", "Acme S.L.", "Acme SpA", "Acme S.p.A.", "Nokia Oy", "Nokia Oyj", "Volvo AB", "Hafslund AS", "Equinor ASA", "Maersk ApS", "Acme Limited", "Acme Corporation", "Acme Incorporated", "Koç A.Ş.", "Kaya Ltd. Şti."];
+  const home = model(
+    "https://acme.test/",
+    forms.map((company, i) => el("figure", { cls: "testimonial-card" }, el("blockquote", { fs: 22 }, `“Acme gave team ${i + 1} of our company one plan for every release.”`), el("figcaption", {}, el("p", {}, "Alex Morgan"), el("p", {}, "CTO"), el("p", {}, company)))),
+  );
+  const found = findClaims([page("home", home)]);
+  assert.deepEqual(found.testimonials.map((one) => one.company), forms, JSON.stringify(found.testimonials));
+});
+
+// A quote loses its marks only as pairs of a kind, a block in German marks
+// beside or inside a blockquote is no quote of its own, icons, links and
+// sliders whose class says quote change nothing, a byline that starts with an
+// article names no person, and nor does a company's legal form.
+test("claims: a quote's marks go only as pairs of a kind, with a cite in its box and a mark on each paragraph, blocks in marks beside or inside a blockquote are not quotes of their own, and an article or a legal form is no person", () => {
+  const home = model("https://acme.test/", [
+    // Marks the page's style draws: the text ends with a quote of its own.
+    el("figure", { cls: "testimonial-card" }, img("Globex logo"), el("blockquote", { fs: 22 }, "For every release we ship, we call Acme our “secret weapon”"), el("figcaption", {}, "Jane Doe, CTO at Globex")),
+    // A blockquote of two paragraphs, each in German marks of its own.
+    el("figure", { cls: "testimonial-card" }, img("Initech logo"), el("blockquote", { fs: 22 }, el("p", {}, "»Acme hat unser Team in Hamburg schneller gemacht.«"), el("p", {}, "»Wir wollen nie wieder zurück zu den alten Werkzeugen.«")), el("figcaption", {}, "Jonas Bauer, CTO at Initech")),
+    // A quote of two paragraphs in one pair of marks.
+    el("figure", { cls: "testimonial-card" }, img("Umbrella logo"), el("blockquote", { fs: 22 }, el("p", {}, "“Acme changed how our whole team in Leeds plans each release."), el("p", {}, "We will not go back.”")), el("figcaption", {}, "Tom Hale, CTO at Umbrella")),
+    // The same with its cite inside the blockquote.
+    el("figure", { cls: "testimonial-card" }, el("blockquote", { fs: 22 }, el("p", {}, "“Acme changed how our whole team in Bristol plans each release."), el("p", {}, "We will not go back.”"), el("cite", {}, "Nina Park, CTO at Globex"))),
+    // Each paragraph opens with the mark and only the last closes it.
+    el("figure", { cls: "testimonial-card" }, el("blockquote", { fs: 22 }, el("p", {}, "“Acme came to our team in Glasgow a year ago."), el("p", {}, "“Since then every release has gone out on time, and nobody works late before one."), el("p", {}, "We would choose it again.”")), el("figcaption", {}, "Omar Haddad, CTO at Initech")),
+    // A paragraph inside the pair ends with a quote in single marks.
+    el("figure", { cls: "testimonial-card" }, el("blockquote", { fs: 22 }, el("p", {}, "“We moved our team in Oslo to Acme."), el("p", {}, "Since then our motto for every release has been a short one: ‘ship it’"), el("p", {}, "And we never looked back.”")), el("figcaption", {}, "Kari Lund, CTO at Stark")),
+    // A quote that starts with a quote of its own, over a line that ends in one.
+    el("figure", { cls: "testimonial-card" }, el("blockquote", { fs: 22 }, el("p", {}, "“Simple” is the word our whole team in Porto uses for Acme every day."), el("p", {}, "We call it our “calm button”")), el("figcaption", {}, "Rui Costa, CTO at Hooli")),
+    // Marks the page draws as text right beside the quote's own.
+    el("figure", { cls: "testimonial-card" }, el("blockquote", { fs: 22 }, el("p", {}, el("span", { cls: "mark" }, "“ "), "“Acme gave our team in Turin its Mondays back for good.”", el("span", { cls: "mark" }, " ”"))), el("figcaption", {}, "Luca Neri, CTO at Umbrella")),
+    // A name written with a combining accent, a name that starts like an
+    // article, a group with its company and a person with theirs.
+    el("figure", { cls: "testimonial-card" }, el("blockquote", { fs: 22 }, "“Acme lets our team in Nantes plan a whole quarter in one morning.”"), el("figcaption", {}, "The\u0301o Martin, CTO at Umbrella")),
+    el("figure", { cls: "testimonial-card" }, el("blockquote", { fs: 22 }, "“Acme gave our team in Denver one calendar for every single release.”"), el("figcaption", {}, "Dem Wilson, CTO at Initech")),
+    el("figure", { cls: "testimonial-card" }, el("blockquote", { fs: 22 }, "„Acme hat unsere Planung in Stuttgart einfacher gemacht als je zuvor.“"), el("figcaption", {}, el("p", {}, "Die Geschäftsführung"), el("p", {}, "Müller GmbH"))),
+    el("figure", { cls: "testimonial-card" }, el("blockquote", { fs: 22 }, "„Acme ist bei uns in Dresden das erste Werkzeug am Morgen.“"), el("figcaption", {}, el("p", {}, "Lisa Berg"), el("p", {}, "Geschäftsführerin"), el("p", {}, "Berg Technik GmbH"))),
+    el("figure", { cls: "testimonial-card" }, el("blockquote", { fs: 22 }, "„Acme hat unsere Planung in Hannover einfacher gemacht als je zuvor.“"), el("figcaption", {}, el("p", {}, "Die Geschäftsführung"), el("p", {}, "BMW AG"))),
+    el("figure", { cls: "testimonial-card" }, el("blockquote", { fs: 22 }, "„Acme hat unsere Planung in Ingolstadt einfacher gemacht als je zuvor.“"), el("figcaption", {}, el("p", {}, "Die Geschäftsführung"), el("p", {}, "AUDI AG,"))),
+    el("figure", { cls: "testimonial-card" }, el("blockquote", { fs: 22 }, "„Acme hat unsere Planung in Mannheim einfacher gemacht als je zuvor.“"), el("figcaption", {}, el("p", {}, "Die Geschäftsführung"), el("p", {}, "MÜLLER GMBH"))),
+    el("figure", { cls: "testimonial-card" }, el("blockquote", { fs: 22 }, "“Acme gave our team in Porto Alegre its calm release days back.”"), el("figcaption", {}, el("p", {}, "PEDRO SA"), el("p", {}, "CTO"), el("p", {}, "Stark"))),
+    el("figure", { cls: "testimonial-card" }, el("blockquote", { fs: 22 }, "“Acme gave our team in Natal one calm plan for every release.”"), el("figcaption", {}, el("p", {}, "LUIS SA"), el("p", {}, "Chief Technology Officer"), el("p", {}, "Stark"))),
+    el("figure", { cls: "testimonial-card" }, el("blockquote", { fs: 22 }, "“Acme gave our team in Bern one calm plan for every release.”"), el("figcaption", {}, "Jana Roth, CTO, BMW AG")),
+    el("figure", { cls: "testimonial-card" }, el("blockquote", { fs: 22 }, "“Acme gave our team in Ulm one calm plan for every release.”"), el("figcaption", {}, el("p", {}, "Paul Ernst"), el("p", {}, "Head of Sales, Müller GmbH"))),
+    el("figure", { cls: "testimonial-card" }, el("blockquote", { fs: 22 }, "“Acme gave our team in Bursa one calm plan for every release.”"), el("figcaption", {}, "Ahmet Yılmaz, Genel Müdür, Acme A.Ş.")),
+    el("figure", { cls: "testimonial-card" }, el("blockquote", { fs: 22 }, "“Acme gave our team in Gera one calm plan for every release.”"), el("figcaption", {}, "Klaus Meier, Einkauf, Bosch GmbH")),
+    el("figure", { cls: "testimonial-card" }, el("blockquote", { fs: 22 }, "“Acme gave our team in Hove one calm plan for every release.”"), el("figcaption", {}, "Mia Lang, CTO of Globex Inc.")),
+    el("figure", { cls: "testimonial-card" }, el("blockquote", { fs: 22 }, "“Acme gave our team in Reno one calm plan for every release.”"), el("figcaption", {}, "Nora Diaz, Acme, Inc.")),
+    el("figure", { cls: "testimonial-card" }, el("blockquote", { fs: 22 }, "“Acme gave our team in Waco one calm plan for every release.”"), el("figcaption", {}, "Rob Kane, CEO, Initech, Inc.")),
+    el("figure", { cls: "testimonial-card" }, el("blockquote", { fs: 22 }, "“Acme gave our team in Mesa one calm plan for every release.”"), el("figcaption", {}, "Kurt Vogt, Head of Payments · Hooli")),
+    el("figure", { cls: "testimonial-card" }, el("blockquote", { fs: 22 }, "“Acme gave our team in Erie one calm plan for every release.”"), el("figcaption", {}, el("p", {}, "The Acme Team"), el("p", {}, "Acme Inc."))),
+    el("figure", { cls: "testimonial-card" }, el("blockquote", { fs: 22 }, "“Acme gave our team in Gent one calm plan for every release.”"), el("figcaption", {}, el("p", {}, "Müller GmbH"), el("p", {}, "Lena Fuchs"))),
+    el("figure", { cls: "testimonial-card" }, el("p", {}, "Unsere Kunden"), el("p", {}, "Eva Klein"), el("blockquote", { fs: 22 }, "„Acme hat unsere Planung in Jena einfacher gemacht als je zuvor.“")),
+    el("figure", { cls: "testimonial-card" }, el("blockquote", { fs: 22 }, "“Acme gave our team in Bonn one calm plan for every release.”"), el("p", {}, "Das Team, das Acme seit dem Frühjahr 2024 in Berlin, Hamburg und München für jede einzelne Veröffentlichung nutzt, sitzt heute in drei Städten."), el("p", {}, "Timo Brandt, CTO bei Globex")),
+    el("div", { cls: "card" }, el("div", { cls: "testimonial-content" }, el("p", {}, "Acme hat die Planung unseres ganzen Teams in Essen einfacher gemacht."), el("p", {}, "Die Geschäftsführung"), el("p", {}, "MÜLLER GMBH"))),
+    el("div", { cls: "card" }, el("div", { cls: "testimonial-content" }, el("p", {}, "Acme hat die Planung unseres ganzen Teams in Hagen einfacher gemacht."), el("p", {}, "Anna Roth"), el("p", {}, "CTO"))),
+    el("figure", { cls: "testimonial-card" }, el("blockquote", { fs: 22 }, "“Acme gave our team in Fortaleza one calm plan for every release.”"), el("figcaption", {}, "JOÃO da SA, CTO, Hooli")),
+    el("figure", { cls: "testimonial-card" }, el("blockquote", { fs: 22 }, "“Acme gave our team in Tulsa one calm plan for every release.”"), el("figcaption", {}, "Mira Holt | CTO | Initech")),
+    el("figure", { cls: "testimonial-card" }, el("blockquote", { fs: 22 }, "“Acme gave our team in Akron one calm plan for every release.”"), el("figcaption", {}, "Ivo Marsh • CTO • Umbrella")),
+    el("figure", { cls: "testimonial-card" }, el("blockquote", { fs: 22 }, "“Acme gave our team in Cádiz one calm plan for every release.”"), el("figcaption", {}, "Die\u0301go Torres, CTO at Globex")),
+    el("figure", { cls: "testimonial-card" }, el("blockquote", { fs: 22 }, "„Acme hat unsere Planung in Fulda einfacher gemacht als je zuvor.“"), el("p", {}, "Viele Grüße"), el("p", {}, "Anna Schmidt")),
+    el("div", { cls: "card" }, el("p", {}, "Mona Hayes"), el("div", { cls: "testimonial-content" }, el("p", {}, "Acme gave our team in Dundee its Fridays back for good and we love it."), el("p", {}, "Chief Technology Officer, Volvo AB"))),
+    el("div", { cls: "card" }, el("div", { cls: "testimonial-content" }, el("p", {}, "Acme hat die Planung unseres ganzen Teams in Kassel einfacher gemacht als je zuvor."), el("p", {}, "Unser Team, das in Kassel sitzt, liebt es"), el("p", {}, "Lea Sommer, CTO bei Globex"))),
+    el("div", { cls: "card" }, el("p", {}, "Acme"), el("p", {}, "Unsere Kunden"), el("div", { cls: "testimonial-content" }, el("p", {}, "Acme hat die Planung unseres ganzen Teams in Gotha einfacher gemacht."), el("p", {}, "Ute Pohl"))),
+    el("figure", { cls: "testimonial-card" }, el("blockquote", { fs: 22 }, "„Acme hat unsere Planung in Weimar einfacher gemacht als je zuvor.“"), el("p", {}, "Seit 2024"), el("p", {}, "Die Geschäftsführung"), el("p", {}, "ACME AG")),
+    el("figure", { cls: "testimonial-card" }, el("blockquote", { fs: 22 }, "„Acme hat unsere Planung in Siegen einfacher gemacht als je zuvor.“"), el("p", {}, "Die Geschäftsführung, Marketing und Vertrieb in Berlin, Hamburg, München, Köln, Frankfurt, Stuttgart und Leipzig arbeiten seit dem Jahr 2024 jeden Tag mit Acme"), el("p", {}, "Jonas Pfeil, CTO bei Globex")),
+    el("div", { cls: "card" }, el("div", { cls: "testimonial-content" }, el("p", {}, "Unsere Kunden"), el("p", {}, "Acme hat die Planung unseres ganzen Teams in Hameln einfacher gemacht."), el("p", {}, "Ina Wolff"))),
+    el("div", { cls: "card" }, el("div", { cls: "testimonial-content" }, el("p", {}, "Acme hat die Planung unseres ganzen Teams in Celle einfacher gemacht."), el("p", {}, "Die Geschäftsführung")), el("p", {}, "MÜLLER GMBH")),
+    el("figure", { cls: "testimonial-card" }, el("blockquote", { fs: 22 }, "“Acme gave our team in Atlanta one calm plan for every release.”"), el("figcaption", {}, "Der’Andre Johnson, CTO at Globex")),
+    el("figure", { cls: "testimonial-card" }, el("blockquote", { fs: 22 }, "“Acme gave our team in Memphis one calm plan for every release.”"), el("figcaption", {}, "Der'Shawn Lee, CTO at Initech")),
+    el("figure", { cls: "testimonial-card" }, el("blockquote", { fs: 22 }, el("p", {}, "Acme hat die Planung unseres ganzen Teams in Detmold einfacher gemacht, und das jeden Tag."), el("p", {}, "Das Team, Management und Vertrieb sind begeistert."), el("p", {}, "Der Support – Spitze!")), el("figcaption", {}, "Karl Stein, CTO bei Globex")),
+    el("div", { cls: "card" }, el("div", { cls: "testimonial-content" }, el("p", {}, "Acme"), el("p", {}, "Unsere Kunden"), el("p", {}, "Acme hat die Planung unseres ganzen Teams in Peine einfacher gemacht."), el("p", {}, "Eva Lenz"))),
+    el("div", { cls: "card" }, el("div", { cls: "testimonial-content" }, el("p", {}, "Acme hat die Planung unseres ganzen Teams in Goslar einfacher gemacht."), el("p", {}, "Die Geschäftsführung"), el("p", {}, "Acme"), el("p", {}, "MÜLLER GMBH"))),
+    el("div", { cls: "card" }, el("div", { cls: "testimonial-content" }, el("p", {}, "Acme hat die Planung unseres ganzen Teams in Uelzen einfacher gemacht."), el("a", { href: "https://acme.test/start" }, "Jetzt Starten"), el("p", {}, "Die Geschäftsführung"), el("p", {}, "MÜLLER GMBH"))),
+    el("figure", { cls: "testimonial-card" }, el("blockquote", { fs: 22 }, "„Acme hat unsere Planung in Husum einfacher gemacht als je zuvor.“"), ...["·", "|", "•"].map((mark) => el("p", {}, `Das Team ${mark} seit 2024 dabei`)), el("p", {}, "Ole Kamp, CTO bei Globex")),
+    el("figure", { cls: "testimonial-card" }, el("blockquote", { fs: 22 }, "„Acme hat unsere Planung in Plön einfacher gemacht als je zuvor.“"), ...["–", "—", "-"].map((mark) => el("p", {}, `Das Team ${mark} seit 2024 dabei`)), el("p", {}, "Uwe Thiel, CTO bei Globex")),
+    el("figure", { cls: "testimonial-card" }, el("blockquote", { fs: 22 }, el("p", {}, "Acme hat die Planung unseres ganzen Teams in Minden einfacher gemacht, und das jeden einzelnen Tag."), ...["Die Buchhaltung, Rechnungen und Mahnungen wickeln wir über Acme ab.", "Der Support – Spitze! \u{1F44D}", "Die Planung, Abrechnung und Wartung?", "Die Schulung, Einführung und Pflege …", "Die Umstellung, Schulung und Wartung laufen über Acme.“", "Die Einführung, Schulung und Wartung (seit 2024.)"].map((line) => el("p", {}, line))), el("figcaption", {}, "Frank Ott, CTO bei Globex")),
+    el("div", { cls: "card" }, el("div", { cls: "testimonial-content" }, el("p", {}, "Unsere Kunden"), el("p", {}, "Unser Team in St.Gallen plant mit Acme jedes Quartal an einem Vormittag.")), el("p", {}, "Nora Graf, CTO bei Globex")),
+    el("div", { cls: "card" }, el("div", { cls: "testimonial-content" }, el("p", {}, el("strong", {}, "Acme"), " hat die Planung unseres ganzen Teams in Lüneburg ", el("em", {}, "einfacher"), " gemacht als je zuvor."), el("p", {}, "Die Geschäftsführung"), el("p", {}, "MÜLLER GMBH"), el("p", {}, "Seit vielen Jahren arbeiten wir in Lüneburg mit Acme"))),
+    el("figure", { cls: "testimonial-card" }, el("blockquote", { fs: 22 }, "“Acme gave our team in Akureyri one calm plan for every release.”"), el("figcaption", {}, "Theódór Jónsson, CTO at Hooli")),
+    el("figure", { cls: "testimonial-card" }, el("blockquote", { fs: 22 }, "“Acme gave our team in Mérida one calm plan for every release.”"), el("figcaption", {}, "Moreño Díaz, CTO at Initech")),
+    el("figure", { cls: "testimonial-card" }, el("blockquote", { fs: 22 }, "“Acme gave our team in Lagos one calm plan for every release.”"), el("figcaption", {}, "Best Ogedegbe, CTO at Paystack")),
+    el("figure", { cls: "testimonial-card" }, el("blockquote", { fs: 22 }, el("p", {}, "Seit wir Acme nutzen, gehen alle unsere Veröffentlichungen in Bremen pünktlich raus."), ...["Der Service – Spitze. Vielen Dank an das Team der Acme GmbH.", "Die Abrechnung – Spitze. Danke an alle bei SAP SE.", "Der Kauf – Spitze. Er wiegt bis zu 30 KG.", "Die Schulung – Spitze. Wir danken der Acme GmbH.", "Der Support – Spitze! \u{1F1E9}\u{1F1EA}", "Die Planung – Spitze! :-)", "Die Wartung – Spitze! \u2605"].map((line) => el("p", {}, line))), el("figcaption", {}, "Kai Wendt, CTO bei Globex")),
+    el("figure", { cls: "testimonial-card" }, el("blockquote", { fs: 22 }, "„Acme hat unsere Planung in Wismar einfacher gemacht als je zuvor.“"), el("p", {}, "Die Geschäftsführung, Globex Inc."), el("p", {}, "Hans Wirth")),
+    el("figure", { cls: "testimonial-card" }, el("blockquote", { fs: 22 }, "„Acme hat unsere Planung in Stade einfacher gemacht als je zuvor.“"), el("p", {}, "Die Geschäftsführung –"), el("p", {}, "MÜLLER GMBH")),
+    el("figure", { cls: "testimonial-card" }, el("blockquote", { fs: 22 }, "„Acme hat unsere Planung in Aurich einfacher gemacht als je zuvor.“"), el("p", {}, "Liebe Gru\u0308ße"), el("p", {}, "Mira Engel")),
+    el("figure", { cls: "testimonial-card" }, el("blockquote", { fs: 22 }, "“Acme gave our team in Derby one calm plan for every release.”"), el("p", {}, "Best Wishes, Rhea Stone")),
+    el("figure", { cls: "testimonial-card" }, el("blockquote", { fs: 22 }, "“Acme gave our team in Izmit one calm plan for every release.”"), el("figcaption", {}, el("p", {}, "Alex Morgan"), el("p", {}, "CTO"), el("p", {}, "Kaya Ltd. S\u0327ti."))),
+    el("figure", { cls: "testimonial-card" }, el("blockquote", { fs: 22 }, "“Acme gave our team in Adana one calm plan for every release.”"), el("figcaption", {}, "Ali Kaya, CEO, Kaya, A.S\u0327.")),
+    ...[["Der-Tsai Wu", "Tainan"], ["Der’Shawn Ray", "Toledo Bend"], ["Die\u0301go Ruiz", "Cuenca"]].map(([name, town]) => el("figure", { cls: "testimonial-card" }, el("blockquote", { fs: 22 }, `“Acme gave our team in ${town} one calm plan for every release.”`), el("figcaption", {}, el("p", {}, name), el("p", {}, "CTO")))),
+    el("figure", { cls: "testimonial-card" }, el("blockquote", { fs: 22 }, el("p", {}, "Seit wir Acme nutzen, gehen alle unsere Veröffentlichungen in Gera pünktlich raus."), el("p", {}, "Ein Traum."), el("p", {}, "Ein Traum!")), el("figcaption", {}, "Kim Vogel, CTO, Globex GmbH")),
+    el("div", { cls: "card" }, el("div", { cls: "testimonial-content" }, el("p", {}, "Acme gave our whole team in Exeter one calm plan for every release."), el("p", {}, "Best Wishes, Tess Hale"))),
+    el("figure", { cls: "testimonial-card" }, el("blockquote", { fs: 22 }, "„Acme hat unsere Planung in Coburg einfacher gemacht als je zuvor.“"), el("p", {}, "Die Geschäftsführung, 2024"), el("p", {}, "Hans Roth")),
+    el("figure", { cls: "testimonial-card" }, el("blockquote", { fs: 22 }, "„Acme hat unsere Planung in Hof einfacher gemacht als je zuvor.“"), el("p", {}, "— Die Geschäftsführung"), el("p", {}, "MÜLLER GMBH")),
+    el("figure", { cls: "testimonial-card" }, el("blockquote", { fs: 22 }, "“Acme gave our team in Bath one calm plan for every single release.”"), el("p", {}, "— Best Wishes, Liv Moore")),
+    el("figure", { cls: "testimonial-card" }, el("blockquote", { fs: 22 }, "“Acme gave our team in Ripon one calm plan for every single release.”"), el("p", {}, "Best Wishes | Noa Kerr")),
+    el("figure", { cls: "testimonial-card" }, el("blockquote", { fs: 22 }, el("p", {}, "'Seit wir Acme nutzen, gehen alle unsere Veröffentlichungen in Celle pünktlich raus."), el("p", {}, "Ein Traum.'")), el("figcaption", {}, "Pia Lorenz, CTO bei Globex")),
+    el("figure", { cls: "testimonial-card" }, el("blockquote", { fs: 22 }, "„Acme hat unsere Planung in Lingen einfacher gemacht als je zuvor.“"), el("p", {}, "Das Team der Globex Inc."), el("p", {}, "Hans Lang")),
+    el("figure", { cls: "testimonial-card" }, el("blockquote", { fs: 22 }, "„Acme hat unsere Planung in Moers einfacher gemacht als je zuvor.“"), el("p", {}, "Das Team von Dr. Weber"), el("p", {}, "Hans Brück")),
+    el("figure", { cls: "testimonial-card" }, el("blockquote", { fs: 22 }, "„Acme hat unsere Planung in Soest einfacher gemacht als je zuvor.“"), el("p", {}, "Das Team der Kaya S\u0327ti."), el("p", {}, "Ali Demir")),
+    el("figure", { cls: "testimonial-card" }, el("blockquote", { fs: 22 }, el("p", {}, "‘Seit wir Acme nutzen, gehen alle unsere Veröffentlichungen in Verden pünktlich raus."), el("p", {}, "Ein Traum.’")), el("figcaption", {}, "Ute Brandt, CTO bei Globex")),
+    el("figure", { cls: "testimonial-card" }, el("blockquote", { fs: 22 }, "„Acme hat unsere Planung in Lemgo einfacher gemacht als je zuvor.“"), el("p", {}, "Das Team der MÜLLER GMBH."), el("p", {}, "Hans Wirtz")),
+    el("figure", { cls: "testimonial-card" }, el("blockquote", { fs: 22 }, "„Acme hat unsere Planung in Bocholt einfacher gemacht als je zuvor.“"), el("p", {}, "Das Team der KAYA ŞTİ."), el("p", {}, "Ali Yıldız")),
+    el("figure", { cls: "testimonial-card" }, el("blockquote", { fs: 22 }, "„Acme hat unsere Planung in Hamm einfacher gemacht als je zuvor.“"), el("p", {}, "Das Team der İZMİR ŞTİ."), el("p", {}, "Ali Demir")),
+    el("figure", { cls: "testimonial-card" }, el("blockquote", { fs: 22 }, el("p", {}, "Seit wir Acme nutzen, gehen alle unsere Veröffentlichungen in Emden pünktlich raus."), el("p", {}, "Der Service. TOP.")), el("figcaption", {}, "Lutz Beck, CTO bei Globex")),
+    el("figure", { cls: "testimonial-card" }, el("blockquote", { fs: 22 }, "„Acme hat unsere Planung in Wesel einfacher gemacht als je zuvor.“"), el("p", {}, "Ein Kunde der Globex INC."), el("p", {}, "Hans Wendt")),
+    el("figure", { cls: "testimonial-card" }, el("blockquote", { fs: 22 }, "“Acme gave our team in Leeds one calm plan for every release we make.”"), el("figcaption", {}, el("p", {}, "Barclays Plc"), el("p", {}, "Mia Wood, CTO"))),
+    el("figure", { cls: "testimonial-card" }, el("blockquote", { fs: 22 }, el("p", {}, "Seit wir Acme nutzen, gehen alle unsere Veröffentlichungen in Kleve pünktlich raus."), el("p", {}, "Ein Spa.")), el("figcaption", {}, "Rolf Hahn, CTO bei Globex")),
+    el("figure", { cls: "testimonial-card" }, el("blockquote", { fs: 22 }, "“Acme gave our team in Galway one calm plan for every release.”"), el("p", {}, "Best Wishes"), el("p", {}, "Ella Moss")),
+    el("figure", { cls: "testimonial-card" }, el("blockquote", { fs: 22 }, "“Acme gave our team in Sligo one calm plan for every release.”"), el("p", {}, "Best Regards."), el("p", {}, "Sam Price")),
+    el("figure", { cls: "testimonial-card" }, el("blockquote", { fs: 22 }, "“Acme gave our team in Odense one calm plan for every release.”"), el("figcaption", {}, "Nils Lind, VP, Product, Hooli")),
+    el("figure", { cls: "testimonial-card" }, el("blockquote", { fs: 22 }, "“Acme gave our team in Macau one calm plan for every release.”"), el("figcaption", {}, "Lee Chan, CTO, GLOBEX, INC.")),
+    el("figure", { cls: "testimonial-card" }, el("blockquote", { fs: 22 }, "“Acme gave our team in Lund one calm plan for every release.”"), el("figcaption", {}, el("p", {}, "Ida AB"), el("p", {}, "Lars Berg"))),
+    el("figure", { cls: "testimonial-card" }, el("p", {}, "Customer’s Choice"), el("p", {}, "Rosa Diaz"), el("blockquote", { fs: 22 }, "“Acme gave our team in Ponce one calm plan for every release.”")),
+    el("figure", { cls: "testimonial-card" }, el("p", {}, "Full-Stack Developer"), el("p", {}, "Omar Reyes"), el("blockquote", { fs: 22 }, "“Acme gave our team in Laredo one calm plan for every release.”")),
+    ...[["Best Regards", "Tom Ward"], ["Kind Regards", "Amy Ross"], ["Warm Regards", "Ian Cole"], ["Warmest Regards", "Zoe Hart"], ["Many Thanks", "Ben Tate"], ["Liebe Grüße", "Anna Brandt"], ["Beste Grüße", "Paul Kranz"], ["Herzliche Grüsse", "Rita Sauer"], ["Freundliche Gruesse", "Jan Kühn"]].map(([greeting, name], i) => el("figure", { cls: "testimonial-card" }, el("blockquote", { fs: 22 }, `“Acme gave our team number ${i + 1} one calm plan for every release.”`), el("p", {}, greeting), el("p", {}, name))),
+    el("figure", { cls: "testimonial-card" }, el("blockquote", { fs: 22 }, "“Acme gave our team in Budapest one plan for every product we ship.”"), el("figcaption", {}, "Péter Sas, CTO at Globex")),
+    el("figure", { cls: "testimonial-card" }, el("blockquote", { fs: 22 }, "“Acme keeps every release our team in Leicester ships on time.”"), el("figcaption", {}, "Sara ASHTON, CTO at Initech")),
+    el("figure", { cls: "testimonial-card" }, el("blockquote", { fs: 22 }, "“Acme gave our team in Recife back the calm of a release day.”"), el("figcaption", {}, "JO\u00c3O SA, CTO at Hooli")),
+    el("figure", { cls: "testimonial-card" }, el("blockquote", { fs: 22 }, "“Acme is where our team in Austin plans each and every release.”"), el("figcaption", {}, el("p", {}, "Mark Lee"), el("p", {}, "CTO"), el("p", {}, "Globex Inc."))),
+    // A paragraph in marks beside a blockquote and its byline.
+    el("div", {}, el("p", {}, "»Was unsere Kunden über Acme sagen, sagt mehr als jede Werbung.«"), el("blockquote", { fs: 22 }, "“Acme gave our team in Lyon its Fridays back for good.”"), el("p", {}, "Claire Martin, CTO at Hooli")),
+    // Pull quotes with a sentence under each that starts with an article.
+    ...["Das Team, das Acme seit 2024 nutzt, sitzt in Berlin.", "Der Vorstand, der Acme 2022 gewählt hat, sitzt in Graz.", "Die Zeit, die unser Team spart, ist enorm.", "Ein Team, das Acme seit 2023 nutzt, sitzt in Köln.", "Eine Kundin, die Acme täglich nutzt, sitzt in Basel.", "Unser Team, das Acme liebt, sitzt in Bern.", "Unsere Kunden, die Acme nutzen, sitzen in Zürich.", "Viele Teams, die Acme nutzen, sitzen in Wien."].map((line) => el("div", {}, el("p", {}, "„Acme ist das Werkzeug, das unser ganzes Team jeden Morgen zuerst öffnet.“"), el("p", {}, line))),
+    // Cards whose icon, link or byline has a class that says quote, in a slider
+    // whose class says quote too, under a section heading.
+    el(
+      "section",
+      { cls: "quote-section" },
+      el("h2", {}, "What Our Customers Say"),
+      el(
+        "div",
+        { cls: "quote-slider" },
+        el("div", { cls: "card" }, el("span", { cls: "quote-icon" }, "“"), el("p", {}, "“Acme halved the time our team in Austin spends on every release.”"), el("p", { cls: "quote-source" }, "Des Traynor, Co-founder at Intercom")),
+        el("div", { cls: "card" }, el("p", {}, "“Acme is the first tool our designers in Seattle open each morning.”"), el("p", {}, "Den Delimarsky, Principal PM at GitHub"), el("a", { cls: "btn-quote", href: "https://acme.test/q" }, "More")),
+        el("div", { cls: "card" }, el("p", {}, "“Acme gave our team in São Paulo a calm release day again.”"), el("p", {}, "Demétrio Magnoli, CTO at Stark")),
+        el("div", { cls: "card" }, el("p", {}, "“Acme keeps our team in Reykjavík on one shared release plan.”"), el("p", {}, "Einþór Jónsson, CTO at Hooli")),
+        el("div", { cls: "card" }, el("p", {}, "“Acme lets our team in Taipei ship on Fridays without any fear.”"), el("p", {}, "Der-Tsai Lee, CTO at Globex")),
+      ),
+    ),
+    // A row of logos under a caption in German marks.
+    el("section", {}, el("h3", {}, "»Unternehmen, die jeden Tag mit Acme arbeiten«"), el("ul", { cls: "logo-row" }, ...["Globex", "Initech", "Umbrella", "Hooli"].map((name) => el("li", {}, img(`${name} logo`))))),
+  ]);
+  const found = findClaims([page("home", home)]);
+  const roles = Object.fromEntries(found.testimonials.map((one) => [one.person, one.role]));
+  assert.deepEqual([roles["Jana Roth"], roles["Paul Ernst"], roles["Ahmet Yılmaz"], roles["Klaus Meier"], roles["Mia Lang"], roles["Nora Diaz"], roles["Rob Kane"], roles["Kurt Vogt"], roles["Nils Lind"], roles["Lee Chan"]], ["CTO", "Head of Sales", "Genel Müdür", "Einkauf", "CTO of Globex Inc.", "", "CEO", "Head of Payments", "VP, Product", "CTO"], JSON.stringify(roles));
+  assert.deepEqual(found.testimonials.map(({ quote, person, company }) => ({ quote, person, company })), [
+    { quote: "For every release we ship, we call Acme our “secret weapon”", person: "Jane Doe", company: "Globex" },
+    { quote: "Wir wollen nie wieder zurück zu den alten Werkzeugen.", person: "Jonas Bauer", company: "Initech" },
+    { quote: "Acme changed how our whole team in Leeds plans each release.", person: "Tom Hale", company: "Umbrella" },
+    { quote: "Acme changed how our whole team in Bristol plans each release.", person: "Nina Park", company: "Globex" },
+    { quote: "Since then every release has gone out on time, and nobody works late before one.", person: "Omar Haddad", company: "Initech" },
+    { quote: "Since then our motto for every release has been a short one: ‘ship it’", person: "Kari Lund", company: "Stark" },
+    { quote: "“Simple” is the word our whole team in Porto uses for Acme every day.", person: "Rui Costa", company: "Hooli" },
+    { quote: "Acme gave our team in Turin its Mondays back for good.", person: "Luca Neri", company: "Umbrella" },
+    { quote: "Acme lets our team in Nantes plan a whole quarter in one morning.", person: "The\u0301o Martin", company: "Umbrella" },
+    { quote: "Acme gave our team in Denver one calendar for every single release.", person: "Dem Wilson", company: "Initech" },
+    { quote: "Acme ist bei uns in Dresden das erste Werkzeug am Morgen.", person: "Lisa Berg", company: "Berg Technik GmbH" },
+    { quote: "Acme gave our team in Porto Alegre its calm release days back.", person: "PEDRO SA", company: "Stark" },
+    { quote: "Acme gave our team in Natal one calm plan for every release.", person: "LUIS SA", company: "Stark" },
+    { quote: "Acme gave our team in Bern one calm plan for every release.", person: "Jana Roth", company: "BMW AG" },
+    { quote: "Acme gave our team in Ulm one calm plan for every release.", person: "Paul Ernst", company: "Müller GmbH" },
+    { quote: "Acme gave our team in Bursa one calm plan for every release.", person: "Ahmet Yılmaz", company: "Acme A.Ş." },
+    { quote: "Acme gave our team in Gera one calm plan for every release.", person: "Klaus Meier", company: "Bosch GmbH" },
+    { quote: "Acme gave our team in Hove one calm plan for every release.", person: "Mia Lang", company: "" },
+    { quote: "Acme gave our team in Reno one calm plan for every release.", person: "Nora Diaz", company: "Acme, Inc." },
+    { quote: "Acme gave our team in Waco one calm plan for every release.", person: "Rob Kane", company: "Initech, Inc." },
+    { quote: "Acme gave our team in Mesa one calm plan for every release.", person: "Kurt Vogt", company: "Hooli" },
+    { quote: "Acme gave our team in Gent one calm plan for every release.", person: "Lena Fuchs", company: "" },
+    { quote: "Acme hat unsere Planung in Jena einfacher gemacht als je zuvor.", person: "Eva Klein", company: "" },
+    { quote: "Acme gave our team in Bonn one calm plan for every release.", person: "Timo Brandt", company: "" },
+    { quote: "Acme hat die Planung unseres ganzen Teams in Hagen einfacher gemacht.", person: "Anna Roth", company: "" },
+    { quote: "Acme gave our team in Fortaleza one calm plan for every release.", person: "JOÃO da SA", company: "Hooli" },
+    { quote: "Acme gave our team in Tulsa one calm plan for every release.", person: "Mira Holt", company: "Initech" },
+    { quote: "Acme gave our team in Akron one calm plan for every release.", person: "Ivo Marsh", company: "Umbrella" },
+    { quote: "Acme gave our team in Cádiz one calm plan for every release.", person: "Die\u0301go Torres", company: "Globex" },
+    { quote: "Acme hat unsere Planung in Fulda einfacher gemacht als je zuvor.", person: "Anna Schmidt", company: "" },
+    { quote: "Acme gave our team in Dundee its Fridays back for good and we love it.", person: "Mona Hayes", company: "Volvo AB" },
+    { quote: "Acme hat die Planung unseres ganzen Teams in Kassel einfacher gemacht als je zuvor.", person: "Lea Sommer", company: "" },
+    { quote: "Acme hat die Planung unseres ganzen Teams in Gotha einfacher gemacht.", person: "Ute Pohl", company: "" },
+    { quote: "Acme hat unsere Planung in Siegen einfacher gemacht als je zuvor.", person: "Jonas Pfeil", company: "" },
+    { quote: "Acme hat die Planung unseres ganzen Teams in Hameln einfacher gemacht.", person: "Ina Wolff", company: "" },
+    { quote: "Acme gave our team in Atlanta one calm plan for every release.", person: "Der’Andre Johnson", company: "Globex" },
+    { quote: "Acme gave our team in Memphis one calm plan for every release.", person: "Der'Shawn Lee", company: "Initech" },
+    { quote: "Acme hat die Planung unseres ganzen Teams in Detmold einfacher gemacht, und das jeden Tag.", person: "Karl Stein", company: "" },
+    { quote: "Acme hat die Planung unseres ganzen Teams in Peine einfacher gemacht.", person: "Eva Lenz", company: "" },
+    { quote: "Acme hat unsere Planung in Husum einfacher gemacht als je zuvor.", person: "Ole Kamp", company: "" },
+    { quote: "Acme hat unsere Planung in Plön einfacher gemacht als je zuvor.", person: "Uwe Thiel", company: "" },
+    { quote: "Acme hat die Planung unseres ganzen Teams in Minden einfacher gemacht, und das jeden einzelnen Tag.", person: "Frank Ott", company: "" },
+    { quote: "Unser Team in St. Gallen plant mit Acme jedes Quartal an einem Vormittag.", person: "Nora Graf", company: "" },
+    { quote: "Acme gave our team in Akureyri one calm plan for every release.", person: "Theódór Jónsson", company: "Hooli" },
+    { quote: "Acme gave our team in Mérida one calm plan for every release.", person: "Moreño Díaz", company: "Initech" },
+    { quote: "Acme gave our team in Lagos one calm plan for every release.", person: "Best Ogedegbe", company: "Paystack" },
+    { quote: "Seit wir Acme nutzen, gehen alle unsere Veröffentlichungen in Bremen pünktlich raus.", person: "Kai Wendt", company: "" },
+    { quote: "Acme hat unsere Planung in Wismar einfacher gemacht als je zuvor.", person: "Hans Wirth", company: "" },
+    { quote: "Acme hat unsere Planung in Aurich einfacher gemacht als je zuvor.", person: "Mira Engel", company: "" },
+    { quote: "Acme gave our team in Derby one calm plan for every release.", person: "Rhea Stone", company: "" },
+    { quote: "Acme gave our team in Izmit one calm plan for every release.", person: "Alex Morgan", company: "Kaya Ltd. S\u0327ti." },
+    { quote: "Acme gave our team in Adana one calm plan for every release.", person: "Ali Kaya", company: "Kaya, A.S\u0327." },
+    ...[["Der-Tsai Wu", "Tainan"], ["Der’Shawn Ray", "Toledo Bend"], ["Die\u0301go Ruiz", "Cuenca"]].map(([person, town]) => ({ quote: `Acme gave our team in ${town} one calm plan for every release.`, person, company: "" })),
+    { quote: "Seit wir Acme nutzen, gehen alle unsere Veröffentlichungen in Gera pünktlich raus.", person: "Kim Vogel", company: "Globex GmbH" },
+    { quote: "Acme gave our whole team in Exeter one calm plan for every release.", person: "Tess Hale", company: "" },
+    { quote: "Acme hat unsere Planung in Coburg einfacher gemacht als je zuvor.", person: "Hans Roth", company: "" },
+    { quote: "Acme gave our team in Bath one calm plan for every single release.", person: "Liv Moore", company: "" },
+    { quote: "Acme gave our team in Ripon one calm plan for every single release.", person: "Noa Kerr", company: "" },
+    { quote: "Seit wir Acme nutzen, gehen alle unsere Veröffentlichungen in Celle pünktlich raus.", person: "Pia Lorenz", company: "" },
+    { quote: "Seit wir Acme nutzen, gehen alle unsere Veröffentlichungen in Verden pünktlich raus.", person: "Ute Brandt", company: "" },
+    { quote: "Seit wir Acme nutzen, gehen alle unsere Veröffentlichungen in Emden pünktlich raus.", person: "Lutz Beck", company: "" },
+    { quote: "Acme gave our team in Leeds one calm plan for every release we make.", person: "Mia Wood", company: "" },
+    { quote: "Seit wir Acme nutzen, gehen alle unsere Veröffentlichungen in Kleve pünktlich raus.", person: "Rolf Hahn", company: "" },
+    { quote: "Acme gave our team in Galway one calm plan for every release.", person: "Ella Moss", company: "" },
+    { quote: "Acme gave our team in Sligo one calm plan for every release.", person: "Sam Price", company: "" },
+    { quote: "Acme gave our team in Odense one calm plan for every release.", person: "Nils Lind", company: "Hooli" },
+    { quote: "Acme gave our team in Macau one calm plan for every release.", person: "Lee Chan", company: "GLOBEX, INC." },
+    { quote: "Acme gave our team in Lund one calm plan for every release.", person: "Lars Berg", company: "" },
+    { quote: "Acme gave our team in Ponce one calm plan for every release.", person: "Rosa Diaz", company: "" },
+    { quote: "Acme gave our team in Laredo one calm plan for every release.", person: "Omar Reyes", company: "" },
+    ...["Tom Ward", "Amy Ross", "Ian Cole", "Zoe Hart", "Ben Tate", "Anna Brandt", "Paul Kranz", "Rita Sauer", "Jan Kühn"].map((name, i) => ({ quote: `Acme gave our team number ${i + 1} one calm plan for every release.`, person: name, company: "" })),
+    { quote: "Acme gave our team in Budapest one plan for every product we ship.", person: "Péter Sas", company: "Globex" },
+    { quote: "Acme keeps every release our team in Leicester ships on time.", person: "Sara ASHTON", company: "Initech" },
+    { quote: "Acme gave our team in Recife back the calm of a release day.", person: "JO\u00c3O SA", company: "Hooli" },
+    { quote: "Acme is where our team in Austin plans each and every release.", person: "Mark Lee", company: "Globex Inc." },
+    { quote: "Acme gave our team in Lyon its Fridays back for good.", person: "Claire Martin", company: "Hooli" },
+    { quote: "Acme halved the time our team in Austin spends on every release.", person: "Des Traynor", company: "Intercom" },
+    { quote: "Acme is the first tool our designers in Seattle open each morning.", person: "Den Delimarsky", company: "GitHub" },
+    { quote: "Acme gave our team in São Paulo a calm release day again.", person: "Demétrio Magnoli", company: "Stark" },
+    { quote: "Acme keeps our team in Reykjavík on one shared release plan.", person: "Einþór Jónsson", company: "Hooli" },
+    { quote: "Acme lets our team in Taipei ship on Fridays without any fear.", person: "Der-Tsai Lee", company: "Globex" },
+  ], JSON.stringify(found.testimonials));
+  // A caption in German marks stays the row's caption.
+  assert.deepEqual(found.logoWalls.map((wall) => wall.caption), ["»Unternehmen, die jeden Tag mit Acme arbeiten«"], JSON.stringify(found.logoWalls));
 });
