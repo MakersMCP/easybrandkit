@@ -1182,8 +1182,16 @@ test("the skill folder carries its own version, the same as the package's, and s
   assert.equal(read(".codex-plugin/plugin.json").version, version, ".codex-plugin/plugin.json");
   assert.deepEqual(read(".claude-plugin/marketplace.json").plugins.map((plugin) => plugin.version), [version], ".claude-plugin/marketplace.json");
   // Claude Code's own manifest, whose version wins over the marketplace
-  // entry's, beside it.
+  // entry's, beside it, and the Gemini CLI's extension.
   assert.equal(read(".claude-plugin/plugin.json").version, version, ".claude-plugin/plugin.json");
+  assert.equal(read("gemini-extension.json").version, version, "gemini-extension.json");
+});
+
+test("the Gemini CLI's extension names the kit as the package does, with its version and description and no server of its own, as the skill comes from its skills folder", () => {
+  const extension = JSON.parse(fs.readFileSync(path.join(__dirname, "..", "gemini-extension.json"), "utf8"));
+  const pkg = require("../package.json");
+  assert.deepEqual(extension, { name: pkg.name, version: pkg.version, description: pkg.description });
+  assert.ok(fs.existsSync(path.join(__dirname, "..", "skills", "easybrandkit", "SKILL.md")));
 });
 
 test("Claude Code's plugin manifest names the plugin as its marketplace entry and the package do, with no component of its own", () => {

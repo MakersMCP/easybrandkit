@@ -32,8 +32,9 @@ test("publish.yml publishes only once every test job has passed, and only a tag 
   const text = read("publish.yml");
   assert.match(text, /\n {2}publish:\n {4}needs: test\n/);
   assert.match(text, /test "\$\{GITHUB_REF_NAME#v\}" = "\$version"/);
-  // Every manifest that carries the version, Claude Code's own among them.
-  assert.ok(text.includes("for file in .claude-plugin/marketplace.json .claude-plugin/plugin.json .codex-plugin/plugin.json plugin.json; do"), "the plugin manifests are checked against the tag");
+  // Every manifest that carries the version, Claude Code's own and the
+  // Gemini CLI's extension among them.
+  assert.ok(text.includes("for file in .claude-plugin/marketplace.json .claude-plugin/plugin.json .codex-plugin/plugin.json plugin.json gemini-extension.json; do"), "the plugin manifests are checked against the tag");
   assert.ok(text.indexOf("Check the tag matches the version") < text.indexOf("npm publish --provenance"), "the tag is checked before the publish");
 });
 

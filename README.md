@@ -78,6 +78,19 @@ That covers Claude Code, Codex, Cursor and the other agents the [`skills`](https
 /plugin install easybrandkit@easybrandkit
 ```
 
+or from a terminal:
+
+```bash
+claude plugin marketplace add MakersMCP/easybrandkit
+claude plugin install easybrandkit@easybrandkit
+```
+
+In Codex, add easybrandkit's marketplace, then install the plugin from it:
+
+```bash
+codex plugin marketplace add MakersMCP/easybrandkit
+```
+
 In GitHub Copilot CLI, install it from the repo:
 
 ```bash
