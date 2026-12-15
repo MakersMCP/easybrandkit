@@ -628,7 +628,12 @@ async function makeKit(rawUrl, { dir, stores = true, facts = false, timeLimit = 
     if (why) throw new Error(notThroughProxy(`${asked}${source ? `, named by ${source},` : ""} ${why}, so no kit was made.`, UNREACHED.test(why) && !local));
   }
   const notes = [];
-  const target = dir || (listing ? `easybrandkit-${listing.type}-${listing.id}` : `easybrandkit-${host.replace(/^www\./, "")}`);
+  // The folder by default is named from the host without its www., with a
+  // hyphen for each character but a to z, 0 to 9, a dot and a hyphen, as
+  // makersmcp and launch-film name theirs: the summary prints it, and a host
+  // can hold what a shell would act on, as x$(id).localhost does, which is
+  // this machine's.
+  const target = dir || (listing ? `easybrandkit-${listing.type}-${listing.id}` : `easybrandkit-${host.replace(/^www\./, "").replace(/[^a-z0-9.-]/g, "-")}`);
   // The files are made in the run's part folder, work, and go in place only
   // once everything has been read and written.
   const earlier = checkDir(target, { facts });

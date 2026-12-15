@@ -94,7 +94,9 @@ The skill carries its own script, so it installs nothing else and needs no API k
 npx easybrandkit <url> [options]
 
   --out <dir>      where to save (default: ./easybrandkit-<host>, the host
-                   without www or a port; ./easybrandkit-appstore-<id> and
+                   without www or a port, each character but a to z, 0 to
+                   9, a dot and a hyphen as a hyphen;
+                   ./easybrandkit-appstore-<id> and
                    ./easybrandkit-googleplay-<id> for store listings)
   --facts          also read the site's own claims from its home, pricing,
                    customers, security, integrations and about pages
@@ -106,6 +108,8 @@ npx easybrandkit <url> [options]
                    store listing names its maker's website, and not given
                    by you: it is read as a page easybrandkit chose itself
 ```
+
+The folder a run saves in by default takes its name from the host, with a hyphen for each character but a to z, 0 to 9, a dot and a hyphen, as makersmcp names it, so a host such as `x$(id).localhost` gives `easybrandkit-x--id-.localhost`, where up to 0.4.5 the name kept the host as it was, for a shell to act on where someone pasted it into one. The summary names the kit's folder from the folder the run was started in, a relative one after `./`, as in `Read ./easybrandkit-linear.app/BRAND.md`, so no folder's name reads as an option.
 
 The address can be a website or an App Store or Google Play listing. A listing gives the app icon and screenshots, and the brand is read from the website the listing names. A social profile is not a brand's site, so easybrandkit refuses one and asks for the website. An address written with no scheme, as `acme.com` or `localhost:3000`, is read as https://, and when that cannot be opened the way a site that speaks plain http makes it fail, as a server under development on a port of its own often does, the last line says to give it with http://, as in `Could not open https://localhost:3000/: net::ERR_SSL_PROTOCOL_ERROR. It was given with no http:// or https://, so it was read as https://: if the site speaks plain http, as a server under development often does, give it as http://localhost:3000/.`
 

@@ -14,6 +14,7 @@ if (!process.env.UV_THREADPOOL_SIZE) process.env.UV_THREADPOOL_SIZE = "32";
 
 const fs = require("fs");
 const os = require("os");
+const path = require("path");
 const { makeKit, normalizeUrl } = require("./lib/kit");
 const { factsNotes } = require("./lib/facts");
 const { discardRuns, savedRuns } = require("./lib/run");
@@ -35,7 +36,9 @@ claim with its page: FACTS.md, facts.json and the text of each page read.
 
 Options:
   --out <dir>      where to save (default: ./easybrandkit-<host>, the host
-                   without www or a port; ./easybrandkit-appstore-<id> and
+                   without www or a port, each character but a to z, 0 to
+                   9, a dot and a hyphen as a hyphen;
+                   ./easybrandkit-appstore-<id> and
                    ./easybrandkit-googleplay-<id> for store listings)
   --facts          also read the site's own claims from its home, pricing,
                    customers, security, integrations and about pages
@@ -265,7 +268,13 @@ function build(r) {
   return { ...options, url: rest[0] };
 }
 
-function summary({ dir, kit, facts }) {
+// A folder the summary names: a relative path after ./, as the folder the
+// run was started in has it, so a name such as -x or ~ reads as no option
+// and no home folder where a reader takes it up, and a whole path as it is.
+const fromHere = (dir) => (path.isAbsolute(dir) || /^\.\.?(?:[\\/]|$)/.test(dir) ? dir : `./${dir}`);
+
+function summary({ dir: made, kit, facts }) {
+  const dir = fromHere(made);
   const list = (items) => items.join(", ") || "none found";
   const lines = [`Saved the ${kit.name} brand kit to ${dir}`, ""];
   const logoLine = (logo) => `${logo.file}${logo.svg ? ` and ${logo.svg}` : ""} (${logo.where}, on ${logo.onPicture ? `a picture, mostly ${logo.background}` : logo.background})`;
@@ -444,7 +453,8 @@ async function main() {
 }
 
 // Run as a program; required, it gives its readers of options and the check
-// that builds them, as makersmcp's and MakersMCP-Api's tests read them.
+// that builds them, as makersmcp's and MakersMCP-Api's tests read them,
+// and the summary.
 if (require.main === module) main();
 
-module.exports = { readArgv, readObject, build, USAGE };
+module.exports = { readArgv, readObject, build, summary, USAGE };
