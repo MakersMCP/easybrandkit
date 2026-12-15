@@ -9,8 +9,9 @@
 // page held up every name asked after them past its 5 s, and the requests
 // for those were refused as names that could not be looked up. 32 threads
 // look up 16 names at once. Set before any of them starts; a number the
-// caller set is kept.
-if (!process.env.UV_THREADPOOL_SIZE) process.env.UV_THREADPOOL_SIZE = "32";
+// caller set is kept, and so is the environment of code that requires this
+// file for its readers of options.
+if (require.main === module && !process.env.UV_THREADPOOL_SIZE) process.env.UV_THREADPOOL_SIZE = "32";
 
 const fs = require("fs");
 const os = require("os");

@@ -623,6 +623,15 @@ function counted(target) {
   return [proxy, () => reads];
 }
 
+test("the bin, required as makersmcp's and MakersMCP-Api's tests require it for its readers of options, runs nothing and changes nothing of the process: no run, no output, and UV_THREADPOOL_SIZE as it was", () => {
+  const without = { ...env };
+  delete without.UV_THREADPOOL_SIZE;
+  const r = spawnSync(process.execPath, ["-e", `const kit = require(${JSON.stringify(CLI)}); console.log(JSON.stringify([Object.keys(kit), process.env.UV_THREADPOOL_SIZE === undefined]))`, "acme.com", "--wat"], { cwd: dir, encoding: "utf8", timeout: 60000, env: without });
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(r.stderr, "");
+  assert.deepEqual(JSON.parse(r.stdout), [["readArgv", "readObject", "build", "summary", "USAGE"], true]);
+});
+
 test("a refusal writes only the head of the value it shows: no list of all its characters, no JSON text of all of it, and no member of a list or an object read past what the message shows", () => {
   const { readObject, build } = require(CLI);
   const { cut, cutJson } = require(PARAMS);
