@@ -19,10 +19,12 @@ const { factsNotes } = require("./lib/facts");
 const { discardRuns, savedRuns } = require("./lib/run");
 const { killBrowsers } = require("./lib/chrome");
 const { refusedAddresses } = require("./lib/address");
-const { noControls } = require("./lib/text");
+const { noControls, oneLine, toJson } = require("./lib/text");
+const { spellingAt, paramsForm, readParams, cut, cutJson } = require("./lib/params");
 const version = require("./lib/version");
 
 const USAGE = `Usage: easybrandkit <url> [options]
+       easybrandkit --params - | --params-once <file> | --params <file>
 
 Reads a website the way a browser draws it and saves its brand in one
 folder: the logo files, colors, fonts, the first screen, and the app store
@@ -46,6 +48,19 @@ Options:
                    by you: it is read as a page easybrandkit chose itself
   -h, --help       show this help
   -v, --version    show the version
+
+The options can come as one JSON object instead, alone on the command line:
+--params - reads it from stdin, --params-once <file> from a file it removes
+before any other work, and --params <file> from a file it keeps. Its
+members are url, the address, and each option by its flag's name without
+the two dashes, a switch as true or false and the seconds of timeout as a
+text or a number, so {"url": "acme.com", "out": "brand/acme", "facts": true}
+is acme.com --out brand/acme --facts. A member no option has, help, version
+and a value of another kind are refused with exit code 2. stdin is read to
+its end within 120 s and 64 MiB, and never from a terminal; a file only as a
+regular file of 64 MiB at most, not a link, owned by the user who runs
+easybrandkit. An address of more than 8192 bytes and a folder's path of more
+than 4096 are refused, from the parameters and the command line alike.
 
 An address that answers with an HTTP error (400 or above), also after a
 redirect, or that moves on to a page that cannot be opened or to a blank
@@ -127,40 +142,124 @@ starts the browser has to hand it file descriptors 3 and 4, its pipe to
 easybrandkit. One that cannot be started stops the run before any work and
 says why.`;
 
-function parse(argv) {
-  const options = { stores: true, facts: false, json: false };
-  const rest = [];
+// Each option by its flag's name without the two dashes, as the parameters
+// of --params name it too (see lib/params.js).
+const VALUED_NAMES = ["out", "timeout", "named-by"];
+const SWITCH_NAMES = ["facts", "no-stores", "json"];
+const VALUED = new Set(VALUED_NAMES.map((name) => `--${name}`));
+// The longest address read, in bytes, as launch-film keeps a page's address
+// to 8192 characters (its src/plan.js ADDRESS_MOST), and the longest path:
+// no folder's path is longer. Both are held before any address is parsed,
+// as the parameters can hold 64 MiB where the command line held 128 KiB a
+// value, and the address is parsed several times: Node's URL took seconds
+// for a host of megabytes. The seconds of --timeout need none: one
+// Number() reads them, in 0.1 s for 64 MiB, and no message shows them.
+const ADDRESS_MOST = 8192;
+const PATH_MOST = 4096;
+
+// The two readers of options, the command line's words (readArgv) and the
+// parameters' JSON object (readObject), fill one record: the raw values by
+// option name, the switches, the address and the flags given, in order.
+// build() checks that record and makes the options from it, so each value
+// meets the same checks and the same words, and none goes back through a
+// reader of words.
+const record = (from) => ({ from, raw: new Map(), switches: new Set(), inputs: [], given: [], help: false, version: false });
+
+function readArgv(argv) {
+  const r = record("argv");
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
-    if (arg === "-h" || arg === "--help") options.help = true;
-    else if (arg === "-v" || arg === "--version") options.version = true;
-    else if (arg === "--no-stores") options.stores = false;
-    else if (arg === "--facts") options.facts = true;
-    else if (arg === "--json") options.json = true;
-    else if (arg === "--out" || arg === "--timeout" || arg === "--named-by") {
+    if (arg === "-h" || arg === "--help") r.help = true;
+    else if (arg === "-v" || arg === "--version") r.version = true;
+    else if (arg === "--no-stores" || arg === "--facts" || arg === "--json") {
+      r.switches.add(arg.slice(2));
+      r.given.push(arg);
+    } else if (VALUED.has(arg)) {
       const value = argv[++i];
       if (!value || value.startsWith("-")) throw new Error(`${arg} needs a value`);
-      if (arg === "--out") options.out = value;
-      else if (arg === "--named-by") options.namedBy = value;
-      else options.timeout = Number(value);
-    } else if (arg.startsWith("--out=")) {
-      if (arg === "--out=") throw new Error("--out needs a value");
-      options.out = arg.slice(6);
-    } else if (arg.startsWith("--named-by=")) {
-      if (arg === "--named-by=") throw new Error("--named-by needs a value");
-      options.namedBy = arg.slice(11);
-    } else if (arg.startsWith("--timeout=")) options.timeout = Number(arg.slice(10));
-    else if (arg.startsWith("-")) throw new Error(`Unknown option: ${arg}`);
-    else rest.push(arg);
+      r.raw.set(arg.slice(2), value);
+      r.given.push(arg);
+    } else if (arg.startsWith("--out=") || arg.startsWith("--named-by=")) {
+      const name = arg.slice(0, arg.indexOf("="));
+      if (arg === `${name}=`) throw new Error(`${name} needs a value`);
+      r.raw.set(name.slice(2), arg.slice(name.length + 1));
+      r.given.push(name);
+    } else if (arg.startsWith("--timeout=")) {
+      r.raw.set("timeout", arg.slice(10));
+      r.given.push("--timeout");
+    } else if (arg.startsWith("-")) throw new Error(`Unknown option: ${cut(arg)}`);
+    else r.inputs.push(arg);
   }
+  return r;
+}
+
+// What each member of the parameters takes: the address, an option's
+// value, or a switch. A Map, so __proto__, constructor and toString are no
+// members (kit lessons 3.5).
+const MEMBERS = new Map([["url", "url"], ...VALUED_NAMES.map((name) => [name, "valued"]), ...SWITCH_NAMES.map((name) => [name, "switch"])]);
+
+// A value of the parameters as a message shows it: as JSON writes it, a
+// number as JavaScript writes it, cut.
+const shown = (value) => (typeof value === "number" ? cut(String(value), 60) : cutJson(value, 60));
+
+function readObject(object) {
+  const r = record("params");
+  for (const [name, value] of Object.entries(object)) {
+    if (name === "help" || name === "version") throw new Error(`--${name} is not an option of the parameters; see easybrandkit --${name}`);
+    const kind = MEMBERS.get(name);
+    if (!kind) throw new Error(/^-/.test(name) ? `Unknown option: ${cut(name)}; the parameters name each option by its flag without the two dashes` : `Unknown option: --${cut(name)}`);
+    const label = kind === "url" ? name : `--${name}`;
+    // A NUL ends a name for the system and is in no address or value.
+    if (typeof value === "string" && value.includes("\0")) throw new Error(`${label} holds a NUL character, which no address, no folder's name and no option's value holds`);
+    if (kind === "url") {
+      if (typeof value !== "string") throw new Error(`url takes the website's address as a text, not ${shown(value)}`);
+      r.inputs = [value];
+    } else if (kind === "switch") {
+      if (typeof value !== "boolean") throw new Error(`${label} takes true or false, not ${shown(value)}`);
+      if (value) {
+        r.switches.add(name);
+        r.given.push(label);
+      }
+    } else {
+      if (value === "") throw new Error(`${label} needs a value`);
+      // --timeout takes its seconds as a text or a finite number, every
+      // other option a text.
+      const number = name === "timeout" && typeof value === "number" && Number.isFinite(value);
+      if (typeof value !== "string" && !number) throw new Error(`${label} takes ${name === "timeout" ? "a text or a finite number" : "a text"}, not ${shown(value)}`);
+      // A number as JavaScript writes it, as a flag's value is read.
+      r.raw.set(name, String(value));
+      r.given.push(label);
+    }
+  }
+  return r;
+}
+
+function build(r) {
+  const options = { stores: !r.switches.has("no-stores"), facts: r.switches.has("facts"), json: r.switches.has("json") };
+  if (r.help) options.help = true;
+  if (r.version) options.version = true;
+  const raw = Object.assign(Object.create(null), Object.fromEntries(r.raw));
+  const rest = r.inputs;
+  // Bounded before any work, and before any address is parsed.
+  const bytes = (value) => Buffer.byteLength(String(value));
+  for (const input of rest) if (bytes(input) > ADDRESS_MOST) throw new Error(`The address given is ${bytes(input)} bytes, longer than the ${ADDRESS_MOST} easybrandkit reads: ${cut(input)}`);
+  if (raw["named-by"] !== undefined && bytes(raw["named-by"]) > ADDRESS_MOST) throw new Error(`--named-by takes a web address, and was given ${bytes(raw["named-by"])} bytes, longer than the ${ADDRESS_MOST} easybrandkit reads: ${cut(raw["named-by"])}`);
+  if (raw.out !== undefined && bytes(raw.out) > PATH_MOST) throw new Error(`--out takes a folder's path, and was given ${bytes(raw.out)} bytes, longer than any path: ${cut(raw.out)}`);
+  if (raw.out !== undefined) options.out = raw.out;
+  if (raw["named-by"] !== undefined) options.namedBy = raw["named-by"];
+  if (raw.timeout !== undefined) options.timeout = Number(raw.timeout);
   if (options.timeout === undefined) options.timeout = options.facts ? 240 : 120;
   if (!(options.timeout >= 30 && options.timeout <= 600)) throw new Error("--timeout takes 30 to 600 seconds");
-  if (!options.help && !options.version && rest.length !== 1) throw new Error("Give one website address, for example: easybrandkit acme.com");
+  // An example run as the run itself came: a command line after flags, the
+  // parameters' object after the parameters, which a reader writes to a
+  // file. An address of nothing but white space, which the command line
+  // gives the run to refuse, the parameters refuse here.
+  if (!options.help && !options.version && (rest.length !== 1 || (r.from === "params" && !rest[0].trim()))) throw new Error(`Give one website address, for example: ${r.from === "params" ? '{"url": "acme.com"}' : "easybrandkit acme.com"}`);
   if (options.namedBy !== undefined) {
     try {
       normalizeUrl(options.namedBy);
     } catch {
-      throw new Error(`--named-by takes the web address that named the site, as a store listing's: ${options.namedBy} is not one`);
+      throw new Error(`--named-by takes the web address that named the site, as a store listing's: ${cut(options.namedBy)} is not one`);
     }
   }
   return { ...options, url: rest[0] };
@@ -280,11 +379,31 @@ async function main() {
   // A progress line nobody reads, or that cannot be written, does not stop
   // the run: what came of it is in its exit status.
   process.stderr.on("error", () => {});
+  const argv = process.argv.slice(2);
+  // Asked for JSON by --json, or by json in the parameters.
+  let json = argv.includes("--json");
+  // A run made with one of the parameters' spellings, which a program or an
+  // assistant writes: its refusals come without the usage of the flags.
+  const params = spellingAt(argv, VALUED) >= 0;
   let options;
   try {
-    options = parse(process.argv.slice(2));
+    // The parameters as one JSON object, read before any other work: a
+    // --params-once file is gone before the folder is looked at or the
+    // browser starts.
+    const form = paramsForm(argv, VALUED);
+    if (form) {
+      const object = await readParams(form);
+      json = object.json === true;
+      options = build(readObject(object));
+    } else options = build(readArgv(argv));
   } catch (err) {
-    process.stderr.write(`easybrandkit: ${err.message}\n\n${USAGE}\n`);
+    // Asked for JSON, a caller reading stdout gets it for a wrong argument
+    // too, as for any other failure. The usage of the flags follows on
+    // stderr after a run made with flags, for the person who typed them,
+    // and not after one made with the parameters. The line is one line,
+    // whatever the value it shows holds.
+    if (json) process.stdout.write(toJson({ ok: false, error: err.message }) + "\n");
+    process.stderr.write(params ? `easybrandkit: ${oneLine(err.message)}\n` : `easybrandkit: ${oneLine(err.message)}\n\n${USAGE}\n`);
     process.exit(2);
   }
   printing = options.help ? "the help" : options.version ? "the version" : options.json ? "brand.json" : "the summary";
@@ -314,12 +433,18 @@ async function main() {
   } catch (err) {
     // A stopped run has said so, and ends by its signal.
     if (stopping) return;
-    const reason = noControls(err.message).trim();
-    const message = err.earlierKit ? `${reason}${/[.!?]$/.test(reason) ? "" : "."} The kit already in ${err.earlierKit} is as it was.` : reason;
+    // One line, as a value in it, an address given or a site's words, could
+    // add a line that reads as the kit's own or turn the line around.
+    const reason = oneLine(err.message).trim();
+    const message = err.earlierKit ? `${reason}${/[.!?]$/.test(reason) ? "" : "."} The kit already in ${oneLine(err.earlierKit)} is as it was.` : reason;
     if (options.json) process.stdout.write(JSON.stringify({ ok: false, error: message }) + "\n");
     process.stderr.write(`easybrandkit: ${message}\n`);
     process.exit(1);
   }
 }
 
-main();
+// Run as a program; required, it gives its readers of options and the check
+// that builds them, as makersmcp's and MakersMCP-Api's tests read them.
+if (require.main === module) main();
+
+module.exports = { readArgv, readObject, build, USAGE };

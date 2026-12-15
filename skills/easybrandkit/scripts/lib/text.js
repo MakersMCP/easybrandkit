@@ -13,6 +13,22 @@ const CONTROLS = /[\u0000-\u0009\u000b-\u001f\u007f-\u009f]+/g;
 // kit prints, the user's own paths and names among it, as they were given.
 const noControls = (text) => String(text === undefined || text === null ? "" : text).replace(CONTROLS, " ");
 
+// The characters that turn text around on a terminal or start a line of
+// their own without showing: the marks, embeddings, overrides and isolates
+// of bidi text, and the line and paragraph separators.
+const TURNS = /[\u061c\u200e\u200f\u2028-\u202e\u2066-\u2069]/g;
+
+// A message as one line on the terminal, as the kit's last line is: its
+// control characters, a line break among them, as a space, as noControls
+// gives them, and the characters that turn text around as ?, so no value in
+// it, the user's own or a site's, adds a line or turns the line around.
+const oneLine = (text) => String(text === undefined || text === null ? "" : text).replace(/[\u0000-\u001f\u007f-\u009f]+/g, " ").replace(TURNS, "?");
+
+// A value as one line of JSON, with each of those characters, which
+// JSON.stringify writes as they are, escaped as \u and its code, as JSON
+// reads them back.
+const toJson = (value) => JSON.stringify(value).replace(/[\u007f-\u009f\u061c\u200e\u200f\u2028-\u202e\u2066-\u2069]/g, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`);
+
 // Text a site wrote without the characters that do not show, which can hide
 // words from a person who reads the kit while an agent reads them, or turn
 // the words around. A byte order mark is a space, as between two words.
@@ -147,4 +163,4 @@ function noEndSlashes(text) {
   return text.slice(0, end);
 }
 
-module.exports = { noControls, withoutHidden, siteText, cutText, plainText, md, mdAddress, mdLine, fenceFor, noEndSlashes };
+module.exports = { noControls, oneLine, toJson, withoutHidden, siteText, cutText, plainText, md, mdAddress, mdLine, fenceFor, noEndSlashes };
