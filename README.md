@@ -5,8 +5,10 @@
 Get a website's real logo files, colors, fonts and first screen, saved as a brand kit your coding agent can read.
 
 ```bash
-npx easybrandkit@latest linear.app
+npx easybrandkit@latest --params-once job.json
 ```
+
+The address and the options go as one JSON object in a file, here job.json holding `{"url": "linear.app"}`, which `--params-once` reads and removes before any other work, so the address stays off every command line, where other users of the machine can read it and a shell would act on it. The same line runs in bash, PowerShell and cmd.exe, as the file's name is yours. An assistant writes that file with its own file tool and never types a value from you, a page or a file into a shell. People typing their own address can give it as they did, `npx easybrandkit@latest linear.app`, as [Use it from the command line](#use-it-from-the-command-line) shows.
 
 ![The brand kit easybrandkit made from linear.app](.github/assets/linear-card.jpg)
 
@@ -86,12 +88,13 @@ Then ask as usual:
 
 > Make a 30 second launch video for linear.app
 
-The skill carries its own script, so it installs nothing else and needs no API key.
+The skill carries its own script, so it installs nothing else and needs no API key. It has your agent write each run's address and options into a new file with its own file tool and run the script with `--params-once` and that file alone, so nothing from you or a page stands in a shell command.
 
 ## Use it from the command line
 
 ```
 npx easybrandkit <url> [options]
+npx easybrandkit --params - | --params-once <file> | --params <file>
 
   --out <dir>      where to save (default: ./easybrandkit-<host>, the host
                    without www or a port, each character but a to z, 0 to
@@ -109,11 +112,15 @@ npx easybrandkit <url> [options]
                    by you: it is read as a page easybrandkit chose itself
 ```
 
+The options can come as one JSON object instead, alone on the command line: `--params -` reads it from stdin, `--params-once <file>` from a file it removes before any other work, and `--params <file>` from a file it keeps, as a job file of your own. Keep such a file out of the kit's folder, which a first run refuses while it holds files but no kit. Its members are `url`, the address, and each option by its flag's name without the two dashes, a switch as true or false and the seconds of `timeout` as text or a number, so `{"url": "acme.com", "out": "brand/acme", "facts": true, "timeout": 240}` is `acme.com --out brand/acme --facts --timeout 240`; a member no option has, `help`, `version`, a value of another kind and a NUL are refused with exit code 2, in the words the flag's own refusal uses, on one line with no usage after it, and with `"json": true` on stdout as JSON too. stdin is read to its end within 120 s and 64 MiB, and never from a terminal; a file only as a regular file of 64 MiB at most, not a link, owned by the user who runs easybrandkit (on Windows the owner is not checked); and a `--params-once` file that cannot be removed refuses the run. A value from the parameters is a value, never an option, so an address or a folder may start with a dash there. For PowerShell and cmd.exe a file is the way: Windows PowerShell 5.1 pipes text to a program in ASCII by default, and cmd.exe acts on `&`, `|`, `<`, `>` and `%NAME%` in what it echoes.
+
+Flags work as before, with what 0.5.0 changed for everyone: an address or `--named-by` of more than 8192 bytes and an `--out` of more than 4096 are refused before any work, where the parameters can hold 64 MiB; an option the kit does not know is named cut to 100 characters and on one line, and so is a `--named-by` it refuses, where they were printed as typed, a terminal's escapes and line breaks and all; the last line of a run that stopped is one line, a line break in an address or a site's text in it a space and a character that turns text around a `?`; and with `--json` a refusal of an option goes to stdout as JSON too, as a failed run's does.
+
 The folder a run saves in by default takes its name from the host, with a hyphen for each character but a to z, 0 to 9, a dot and a hyphen, as makersmcp names it, so a host such as `x$(id).localhost` gives `easybrandkit-x--id-.localhost`, where up to 0.4.5 the name kept the host as it was, for a shell to act on where someone pasted it into one. The summary names the kit's folder from the folder the run was started in, a relative one after `./`, as in `Read ./easybrandkit-linear.app/BRAND.md`, so no folder's name reads as an option.
 
 The address can be a website or an App Store or Google Play listing. A listing gives the app icon and screenshots, and the brand is read from the website the listing names. A social profile is not a brand's site, so easybrandkit refuses one and asks for the website. An address written with no scheme, as `acme.com` or `localhost:3000`, is read as https://, and when that cannot be opened the way a site that speaks plain http makes it fail, as a server under development on a port of its own often does, the last line says to give it with http://, as in `Could not open https://localhost:3000/: net::ERR_SSL_PROTOCOL_ERROR. It was given with no http:// or https://, so it was read as https://: if the site speaks plain http, as a server under development often does, give it as http://localhost:3000/.`
 
-A program that hands easybrandkit a site that another source named, as the website an App Store listing's lookup gives, passes that source's address with `--named-by`. The site is then read as a page easybrandkit chose, as the website a listing names is: only on port 80 or 443 and on the public internet (see [Limits](#limits)). One it does not open stops the run before anything is opened, and the last line says why, as in `https://acme.com:8443/, named by https://apps.apple.com/us/app/acme/id1234567890, is on port 8443, not 80 or 443, so no kit was made.` The source itself is not opened, so with `--named-by` no address counts as the one you give: one on the source's scheme, host and port is held to the same rule.
+A program that hands easybrandkit a site that another source named, as the website an App Store listing's lookup gives, passes that source's address as `named-by` in the parameters, or with `--named-by` on the command line. The site is then read as a page easybrandkit chose, as the website a listing names is: only on port 80 or 443 and on the public internet (see [Limits](#limits)). One it does not open stops the run before anything is opened, and the last line says why, as in `https://acme.com:8443/, named by https://apps.apple.com/us/app/acme/id1234567890, is on port 8443, not 80 or 443, so no kit was made.` The source itself is not opened, so with `--named-by` no address counts as the one you give: one on the source's scheme, host and port is held to the same rule.
 
 ### Settings
 
@@ -171,8 +178,10 @@ A move into place that fails and cannot be undone is rare; its error names the f
 With `--facts`, the kit also lists what the site says about itself. Each claim is quoted as the page states it, with the page it is on and the time it was read.
 
 ```bash
-npx easybrandkit@latest linear.app --facts
+npx easybrandkit@latest --params-once job.json
 ```
+
+with job.json holding `{"url": "linear.app", "facts": true}`, or typed as `npx easybrandkit@latest linear.app --facts`.
 
 - Numbers the page draws as figures, with the words under them ("135+ currencies and payment methods supported"), or states in a sentence ("Linear powers over 50,000 product teams").
 - Testimonials with the person's name, role and company.
@@ -195,8 +204,10 @@ It is made for work that has to stay true to a product: a competitor profile, a 
 [claude-code-video-toolkit](https://github.com/digitalsamba/claude-code-video-toolkit) keeps each brand in `brands/<name>/`. Make a kit in the toolkit's folder, then start `/brand` and point it at the kit:
 
 ```bash
-npx easybrandkit@latest stripe.com --out brand-kit
+npx easybrandkit@latest --params-once job.json
 ```
+
+with job.json holding `{"url": "stripe.com", "out": "brand-kit"}`.
 
 ```
 /brand New brand: Stripe. The kit is in brand-kit/, use it for the colors, the fonts and the logo.
