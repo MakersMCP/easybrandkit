@@ -19,7 +19,7 @@ const dgram = require("dgram");
 const crypto = require("crypto");
 const { spawn } = require("child_process");
 const { timeLeft, outOfTime, sleep, LONGEST_TIMER } = require("./time");
-const { browserPlace, wrongWith, couldNotStart, endedEarly, closedEarly, systemWords, moreFiles, ownSandbox } = require("./program");
+const { browserPlace, couldNotStart, endedEarly, closedEarly, systemWords, moreFiles, ownSandbox } = require("./program");
 const { startProxy, keyOf, OWN_NAME } = require("./proxy");
 const { UNRESOLVED, REPORTS_HOST } = require("./address");
 
@@ -37,8 +37,9 @@ function findChrome() {
 // to, such as mailto:, news: and snews:, which it opens without asking, when
 // it has no session bus to reach the desktop's portal over:
 // xdg-settings, asked first whether the browser is itself the one for such
-// addresses, xdg-email and xdg-open, and the browsers xdg-open goes on to.
-const HANDLERS = ["xdg-open", "xdg-email", "xdg-settings", "x-www-browser", "www-browser", "sensible-browser"];
+// addresses, and xdg-mime, which it runs, xdg-email and xdg-open, and the
+// browsers xdg-open goes on to.
+const HANDLERS = ["xdg-open", "xdg-email", "xdg-settings", "xdg-mime", "x-www-browser", "www-browser", "sensible-browser"];
 // Where the browser gets those stand-ins, no session bus and no display: on
 // Linux, and on the other systems whose Chrome hands such addresses on
 // through PATH or the session bus, not macOS or Windows.
@@ -49,18 +50,23 @@ const STAND_INS = process.platform !== "win32" && process.platform !== "darwin";
 const busPath = (file) => Array.from(Buffer.from(file, "utf8"), (byte) => (/[-0-9A-Za-z_/.\\*]/.test(String.fromCharCode(byte)) ? String.fromCharCode(byte) : `%${byte.toString(16).padStart(2, "0")}`)).join("");
 
 // A folder in the profile of stand-ins for those programs, put first on the
-// browser's PATH, so that the system finds them instead: each a link to the
-// system's own true, which does nothing and exits 0. A folder on a disk
-// mounted noexec takes such a link as well, since the system runs the file
-// it leads to. Where there is no true, each is a link to itself, which the
-// system cannot follow, so its search ends there and starts nothing.
+// browser's PATH, so that the system finds them instead: each a link to
+// itself, which the system cannot follow. The browser starts such a program
+// by its name with execvp, whose search of PATH ends at the first file of
+// that name it cannot run for any reason but that it is not there or may
+// not be run, a link round a loop (ELOOP) among them: so it ends at the
+// stand-in, and no program is started. Each was a link to the system's own
+// true, which did nothing, but was started all the same with the address
+// on its command line, where every user of the machine could read it in
+// /proc while it ran (the injection audit's EFK-P13 and P27). A link to
+// itself is that on a disk mounted noexec too, as the system follows no
+// link before it looks at the mount.
 function standIns(profile) {
   const dir = path.join(profile, "stand-ins");
   fs.mkdirSync(dir, { mode: 0o700 });
-  const nothing = ["/usr/bin/true", "/bin/true"].find((file) => !wrongWith(file));
   for (const name of HANDLERS) {
     const at = path.join(dir, name);
-    fs.symlinkSync(nothing || at, at);
+    fs.symlinkSync(at, at);
   }
   return dir;
 }

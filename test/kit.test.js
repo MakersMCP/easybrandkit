@@ -10762,6 +10762,11 @@ function setEnv(t, values) {
   }
 }
 
+// The programs Chrome on Linux starts by their names, through PATH, for an
+// address that is not a web address, as kit lessons 1.12 lists them: the
+// browser gets a stand-in for each.
+const HANDLER_NAMES = ["xdg-open", "xdg-email", "xdg-settings", "xdg-mime", "x-www-browser", "www-browser", "sensible-browser"];
+
 // A Wayland client, as a program the browser starts would be one: it says
 // whether libwayland found a display where the environment it was given
 // leads.
@@ -10797,9 +10802,20 @@ test("on Linux the browser starts with a session bus where nothing listens, no d
   const client = asked.status === 0 && asked.stdout.trim() === "a display";
   for (let waited = 0; client && waited < 5_000 && !shown; waited += 50) await new Promise((resolve) => setTimeout(resolve, 50));
   if (client) assert.equal(shown, 1, "the Wayland client reached the test's display");
+  // Programs of the test's own for the names the browser hands an address
+  // to, which write down that they ran: they come after the stand-ins on the
+  // browser's PATH, as the system's own programs of those names do.
+  const handlers = path.join(parent, "handlers");
+  const ran = path.join(parent, "ran.log");
+  fs.mkdirSync(handlers);
+  for (const name of HANDLER_NAMES) fs.writeFileSync(path.join(handlers, name), `#!/bin/sh\necho "${name}" >> ${sh(ran)}\nexit 0\n`, { mode: 0o755 });
   // A stand-in browser that writes down what it was given, whether the bus
   // and the Wayland display it was given lead anywhere, and what a Wayland
-  // client it starts finds, and ends. The client is started without
+  // client it starts finds, and ends. It also starts each of those names
+  // through its PATH, with an address as the browser hands it on, by env,
+  // which searches PATH with execvp, as the browser does: each stand-in, a
+  // link to itself, ends that search with no program started, and env says
+  // it could not run it (126). The client is started without
   // WAYLAND_SOCKET, which the test gives this process and which would end
   // its search for a display at once, and what it prints goes nowhere:
   // under a temp folder whose path leaves the profile's no-display past the
@@ -10808,8 +10824,8 @@ test("on Linux the browser starts with a session bus where nothing listens, no d
   // for one the browser printed.
   const seen = path.join(parent, "seen.txt");
   const browser = path.join(parent, "browser");
-  fs.writeFileSync(browser, `#!/bin/sh\nfirst=\${PATH%%:*}\nbus=\${DBUS_SESSION_BUS_ADDRESS#unix:path=}\n{ echo "$DBUS_SESSION_BUS_ADDRESS"; [ -e "$bus" ] && echo there || echo nothing; echo "\${WAYLAND_DISPLAY-unset}"; [ -e "$WAYLAND_DISPLAY" ] && echo there || echo nothing; echo "DISPLAY \${DISPLAY-unset}, WAYLAND_SOCKET \${WAYLAND_SOCKET-unset}"; echo "$first"; for name in xdg-open xdg-email xdg-settings x-www-browser www-browser sensible-browser; do readlink "$first/$name"; done; ${client ? `(unset WAYLAND_SOCKET; python3 -I -c "${WAYLAND_CLIENT}" 2>/dev/null)` : "echo no client"}; } > ${sh(seen)}\nexit 3\n`, { mode: 0o755 });
-  setEnv(t, { CHROME_PATH: browser, DBUS_SESSION_BUS_ADDRESS: `unix:path=${desktop}`, DISPLAY: ":99", WAYLAND_DISPLAY: "wayland-0", WAYLAND_SOCKET: "9", XDG_RUNTIME_DIR: runtime, TMPDIR: parent });
+  fs.writeFileSync(browser, `#!/bin/sh\nfirst=\${PATH%%:*}\nbus=\${DBUS_SESSION_BUS_ADDRESS#unix:path=}\n{ echo "$DBUS_SESSION_BUS_ADDRESS"; [ -e "$bus" ] && echo there || echo nothing; echo "\${WAYLAND_DISPLAY-unset}"; [ -e "$WAYLAND_DISPLAY" ] && echo there || echo nothing; echo "DISPLAY \${DISPLAY-unset}, WAYLAND_SOCKET \${WAYLAND_SOCKET-unset}"; echo "$first"; for name in ${HANDLER_NAMES.join(" ")}; do readlink "$first/$name"; done; for name in ${HANDLER_NAMES.join(" ")}; do env "$name" mailto:hello@acme.example >/dev/null 2>&1; echo "$name $?"; done; ${client ? `(unset WAYLAND_SOCKET; python3 -I -c "${WAYLAND_CLIENT}" 2>/dev/null)` : "echo no client"}; } > ${sh(seen)}\nexit 3\n`, { mode: 0o755 });
+  setEnv(t, { CHROME_PATH: browser, DBUS_SESSION_BUS_ADDRESS: `unix:path=${desktop}`, DISPLAY: ":99", WAYLAND_DISPLAY: "wayland-0", WAYLAND_SOCKET: "9", XDG_RUNTIME_DIR: runtime, TMPDIR: parent, PATH: `${handlers}${path.delimiter}${process.env.PATH}` });
   await assert.rejects(launch({ width: 800, height: 600 }), /ended before it answered: it printed nothing and exited with 3\./);
   const [address, there, wayland, waylandThere, x, first, ...rest] = fs.readFileSync(seen, "utf8").trim().split("\n");
   // The bus address writes the profile's path with %xx escapes (busPath).
@@ -10821,14 +10837,19 @@ test("on Linux the browser starts with a session bus where nothing listens, no d
   // No display: a Wayland display at a path in the profile, which
   // libwayland takes as the socket itself, where nothing is, and no X
   // display.
-  assert.equal(rest[6], client ? "no display" : "no client", "a Wayland client the browser starts finds no display");
+  assert.equal(rest[2 * HANDLER_NAMES.length], client ? "no display" : "no client", "a Wayland client the browser starts finds no display");
   assert.equal(shown, client ? 1 : 0, "nothing the browser started reached the test's display");
   assert.equal(wayland, path.join(profile[1], "no-display"), "the Wayland display the browser was given is a path in its profile");
   assert.equal(waylandThere, "nothing", "the Wayland display the browser was given leads nowhere");
   assert.equal(x, "DISPLAY unset, WAYLAND_SOCKET unset", "the browser has no X display and no Wayland connection");
   assert.equal(first, path.join(profile[1], "stand-ins"));
-  const nothing = ["/usr/bin/true", "/bin/true"].find((file) => fs.existsSync(file));
-  assert.deepEqual(rest.slice(0, 6), Array(6).fill(nothing));
+  // Each stand-in is a link to itself, where it was a link to true, which
+  // was started with the address on its command line.
+  assert.deepEqual(rest.slice(0, HANDLER_NAMES.length), HANDLER_NAMES.map((name) => path.join(first, name)));
+  assert.deepEqual(rest.slice(HANDLER_NAMES.length, 2 * HANDLER_NAMES.length), HANDLER_NAMES.map((name) => `${name} 126`));
+  assert.equal(fs.existsSync(ran), false, "no program after the stand-ins on PATH was started");
+  // Those the kit makes are those of kit lessons 1.12, xdg-mime among them.
+  assert.deepEqual(require("../skills/easybrandkit/scripts/lib/chrome").HANDLERS, HANDLER_NAMES);
 });
 
 // A page that makes an AudioContext, which has the browser start its sound
