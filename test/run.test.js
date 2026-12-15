@@ -21,6 +21,12 @@ const CLI = path.resolve(__dirname, "../skills/easybrandkit/scripts/easybrandkit
 
 const hash = (body) => crypto.createHash("sha1").update(body).digest("hex").slice(0, 8);
 
+// The tokens other runs write in their locks, eight hex digits as a run
+// writes its own (run.js): a first run's, and that of a run that takes the
+// lock after it.
+const FIRST = "0a1b2c3d";
+const SECOND = "c0ffee00";
+
 // Every file, folder and link in dir, hidden ones too, each file with a hash.
 function filesOf(dir) {
   const found = [];
@@ -481,7 +487,7 @@ test("a lock that a run killed outright left is taken over, and a live one is wa
   const dir = path.join(parent, "kit");
   writeFiles(dir, kitOf("earlier", ["logo-01.png"]));
   const lock = path.join(dir, LOCK);
-  const lockOf = (pid, token = "0a1b2c3d") => JSON.stringify({ pid, host: os.hostname(), token });
+  const lockOf = (pid, token = FIRST) => JSON.stringify({ pid, host: os.hostname(), token });
   // A run killed in the middle of its moves, with brand.json aside: the
   // folder is refused, as its earlier kit is not whole.
   fs.renameSync(path.join(dir, "brand.json"), path.join(parent, "brand.json"));
@@ -520,7 +526,7 @@ test("a run stopped while it waits for the lock is not saved, and the wait gives
   writeFiles(dir, kitOf("earlier", ["logo-01.png"]));
   const before = filesOf(dir);
   // A lock that a run that is alive holds.
-  fs.writeFileSync(path.join(dir, LOCK), JSON.stringify({ pid: livePid(t), host: os.hostname(), token: "0a1b2c3d" }));
+  fs.writeFileSync(path.join(dir, LOCK), JSON.stringify({ pid: livePid(t), host: os.hostname(), token: FIRST }));
   const run = startRun(dir, checkDir(dir));
   writeFiles(run.work, kitOf("new", ["logo-01.png"]));
   const started = Date.now();
@@ -539,7 +545,7 @@ test("of two runs that find a lock left by a run that has ended, one removes it 
   const dir = path.join(parent, "kit");
   writeFiles(dir, kitOf("earlier", ["logo-01.png"]));
   const lock = path.join(dir, LOCK);
-  fs.writeFileSync(lock, JSON.stringify({ pid: endedPid(), host: os.hostname(), token: "0a1b2c3d" }));
+  fs.writeFileSync(lock, JSON.stringify({ pid: endedPid(), host: os.hostname(), token: FIRST }));
   const a = startRun(dir, checkDir(dir));
   const b = startRun(dir, checkDir(dir));
   writeFiles(a.work, kitOf("A", ["logo-01.png"]));
@@ -564,12 +570,12 @@ test("a lock taken since a run found the one left by a run that has ended is not
   const dir = path.join(parent, "kit");
   writeFiles(dir, kitOf("earlier", ["logo-01.png"]));
   const lock = path.join(dir, LOCK);
-  fs.writeFileSync(lock, JSON.stringify({ pid: endedPid(), host: os.hostname(), token: "0a1b2c3d" }));
+  fs.writeFileSync(lock, JSON.stringify({ pid: endedPid(), host: os.hostname(), token: FIRST }));
   const run = startRun(dir, checkDir(dir));
   writeFiles(run.work, kitOf("new", ["logo-01.png"]));
   // Another run has taken the lock since this one read it, as this one makes
   // the marker it takes over with.
-  const theirs = JSON.stringify({ pid: livePid(t), host: os.hostname(), token: "c0ffee00" });
+  const theirs = JSON.stringify({ pid: livePid(t), host: os.hostname(), token: SECOND });
   const open = fs.openSync;
   let changed = false;
   t.mock.method(fs, "openSync", function (at, ...rest) {
@@ -599,7 +605,7 @@ test("a folder read between two other runs' saves is not taken for one a killed 
   writeFiles(path.join(dir, `.easybrandkit-part-${livePid(t)}-0a1b2c3d`), { ".earlier/brand.json": kitOf("earlier", ["logo-01.png"])["brand.json"] });
   const brand = path.join(dir, "brand.json");
   const lock = path.join(dir, LOCK);
-  const live = JSON.stringify({ pid: livePid(t), host: os.hostname(), token: "c0ffee00" });
+  const live = JSON.stringify({ pid: livePid(t), host: os.hostname(), token: SECOND });
   const read = fs.readFileSync;
   const reading = (answer) => {
     let reads = 0;
@@ -639,7 +645,7 @@ test("a run lets go of its own lock only: one that took its place stays", async 
   const run = startRun(dir, checkDir(dir));
   writeFiles(run.work, kitOf("new", ["logo-01.png"]));
   // Another run's lock comes in its place as the last file moves in.
-  const theirs = JSON.stringify({ pid: livePid(t), host: os.hostname(), token: "c0ffee00" });
+  const theirs = JSON.stringify({ pid: livePid(t), host: os.hostname(), token: SECOND });
   const rename = fs.renameSync;
   t.mock.method(fs, "renameSync", function (from, to) {
     rename.call(this, from, to);
@@ -664,7 +670,7 @@ test("a lock is live while its process runs or, from another machine, for two mi
   };
   const pid = livePid(t);
   for (const [holder, which] of [[{ pid: 4242, host: "another-machine.example" }, "another machine's"], [{ pid, host: os.hostname() }, "a running process's"]]) {
-    fs.writeFileSync(lock, JSON.stringify({ ...holder, token: "0a1b2c3d" }));
+    fs.writeFileSync(lock, JSON.stringify({ ...holder, token: FIRST }));
     aged(60_000);
     assert.ok(checkDir(dir).includes("brand.json"), `${which} lock, a minute old`);
     aged(LOCK_STALE + 60_000);
@@ -683,7 +689,7 @@ test("a lock left by a run that has ended that cannot be removed ends the wait a
     fs.rmSync(dir, { recursive: true, force: true });
     writeFiles(dir, kitOf("earlier", ["logo-01.png"]));
     if (how === "a folder") fs.mkdirSync(lock);
-    else fs.writeFileSync(lock, JSON.stringify({ pid: endedPid(), host: os.hostname(), token: "0a1b2c3d" }));
+    else fs.writeFileSync(lock, JSON.stringify({ pid: endedPid(), host: os.hostname(), token: FIRST }));
     fs.utimesSync(lock, old, old);
     const before = filesOf(dir);
     const run = startRun(dir, checkDir(dir));
@@ -824,7 +830,7 @@ test("a folder that a run killed while its files moved left without brand.json i
   writeFiles(part, FRESH);
   fs.mkdirSync(path.join(aside, "pages"), { recursive: true });
   for (const name of ["brand.json", "_brand.yml", "BRAND.md"]) fs.renameSync(path.join(dir, name), path.join(aside, name));
-  fs.writeFileSync(path.join(dir, LOCK), JSON.stringify({ pid: gone, host: os.hostname(), token: "0a1b2c3d" }));
+  fs.writeFileSync(path.join(dir, LOCK), JSON.stringify({ pid: gone, host: os.hostname(), token: FIRST }));
   const before = filesOf(dir);
   const said = (shown, at, pages = false) =>
     `${shown} holds no brand.json: a run that did not finish putting its kit in place left the earlier kit's brand.json in ${at}, with the files it had moved aside. ${pages ? `Move the files in ${path.join(at, "pages")} back into ${path.join(shown, "pages")}, and the other files in ${at} back into ${shown}` : `Move them back into ${shown}`}, replacing any files of the same name there, which are that run's, and run again.`;
@@ -855,7 +861,7 @@ test("a folder that a run killed while its files moved left without brand.json i
   const kitOnly = Object.fromEntries(Object.entries(EARLIER).filter(([name]) => name !== "notes.txt" && name !== "pages/mine.txt"));
   writeFiles(path.join(barePart, ".earlier"), kitOnly);
   writeFiles(barePart, FRESH);
-  fs.writeFileSync(path.join(bare, LOCK), JSON.stringify({ pid: gone, host: os.hostname(), token: "0a1b2c3d" }));
+  fs.writeFileSync(path.join(bare, LOCK), JSON.stringify({ pid: gone, host: os.hostname(), token: FIRST }));
   const bareBefore = filesOf(bare);
   // Its page text, aside in .earlier/pages, goes back into the kit's pages.
   assert.throws(() => checkDir(bare), (err) => err.message === said(bare, path.join(barePart, ".earlier"), true));
@@ -864,7 +870,7 @@ test("a folder that a run killed while its files moved left without brand.json i
   assert.equal(bareCli.stderr, `easybrandkit: ${said(bare, path.join(barePart, ".earlier"), true)}\n`);
   assert.deepEqual(filesOf(bare), bareBefore);
   // While a run that is alive holds the lock, that is a kit being put in.
-  fs.writeFileSync(path.join(bare, LOCK), JSON.stringify({ pid: livePid(t), host: os.hostname(), token: "0a1b2c3d" }));
+  fs.writeFileSync(path.join(bare, LOCK), JSON.stringify({ pid: livePid(t), host: os.hostname(), token: FIRST }));
   assert.ok(checkDir(bare).includes("brand.json"));
   // A folder that holds a part folder without an earlier kit is empty.
   fs.rmSync(path.join(bare, LOCK));

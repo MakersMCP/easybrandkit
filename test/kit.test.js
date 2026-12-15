@@ -11,6 +11,7 @@ const fs = require("node:fs");
 const http = require("node:http");
 const os = require("node:os");
 const path = require("node:path");
+const vm = require("node:vm");
 const zlib = require("node:zlib");
 const { spawn, spawnSync } = require("node:child_process");
 const { EventEmitter, once } = require("node:events");
@@ -7282,8 +7283,10 @@ test("a local site whose page takes its styles and its logo from another port of
 
 test("a picture whose load has failed shows no logo, and one still loading is taken as it stands", () => {
   // The function the kit asks an <img> mark in its own world (see
-  // logos.js pictureShown), on what the browser says of the picture.
-  const shown = (picture) => new Function(`return (${LOADED})`)().call(picture);
+  // logos.js pictureShown), on what the browser says of the picture: made
+  // from the same text in a context of its own, as the page's world has
+  // none of this process's names.
+  const shown = (picture) => vm.runInNewContext(`(${LOADED})`).call(picture);
   assert.equal(shown({ complete: true, naturalWidth: 0 }), false, "a picture the browser could not load or draw");
   assert.equal(shown({ complete: true, naturalWidth: 120 }), true);
   assert.equal(shown({ complete: false, naturalWidth: 0 }), true, "a picture still loading");
