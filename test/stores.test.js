@@ -209,7 +209,7 @@ test("a store's addresses are judged as every address the kit opens is: by the t
   // itunes.apple.com, not apps.apple.com, which the kit does not open for a
   // listing. They say where the words go for each kind of listing: the last
   // line for one given, which ends the run, and the kit's notes for one the
-  // site links, whose run goes on, as kit.test.js holds for both.
+  // site links, whose run goes on, as kit-proxy.test.js holds for both.
   const readme = fs.readFileSync(path.join(__dirname, "..", "README.md"), "utf8").replace(/\s+/g, " ");
   assert.ok(readme.includes("A store listing whose host easybrandkit reads it from, play.google.com, or itunes.apple.com for the App Store, answers so is not read: a listing you give fails the run before any page is read, as in `<url> could not be read: host <host> answers with an address on the public internet, <address>, and with one ...`, and one a site links is left out, with the same words in the kit's notes, as the run goes on. The same line in the hosts file is the way out there."));
   const skill = fs.readFileSync(path.join(__dirname, "..", "skills", "easybrandkit", "SKILL.md"), "utf8").replace(/\s+/g, " ");
@@ -320,7 +320,7 @@ test("a picture that does not come is skipped, a host that cannot be found is to
 // whose answers mix is refused with the reason in a last line or a note: a
 // picture the run's rule refuses is passed over before its host is asked
 // anything, as a picture that does not come is, and no reason is kept, so
-// none reaches a last line or a note (kit.test.js holds those).
+// none reaches a last line or a note (kit-proxy.test.js holds those).
 test("a picture of a listing or a profile on a host whose name's answers mix, or at another address the run's rule refuses, is left out as a picture that does not come is, its host asked nothing, and nothing says why", async (t) => {
   const dir = fs.mkdtempSync(path.join(path.resolve(os.tmpdir()), "easybrandkit-stores-"));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));

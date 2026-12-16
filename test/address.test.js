@@ -1284,7 +1284,7 @@ test("nothing on update.googleapis.com, where Chrome's own reports go, is opened
 
 // The README's Limits and SKILL.md quote the last lines of a run given an
 // address on that host and of one whose page led there in the words the
-// rule gives (kit.test.js holds that a run ends in them).
+// rule gives (kit-limits.test.js holds that a run ends in them).
 test("the README and SKILL.md quote the last lines of a run given an address on update.googleapis.com, or led there, in the words the rule gives", () => {
   const fs = require("node:fs");
   const path = require("node:path");
