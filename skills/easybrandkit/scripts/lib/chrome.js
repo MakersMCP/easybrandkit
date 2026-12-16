@@ -249,9 +249,14 @@ function processesOf(child) {
 // which it can fail to do for good. So it goes with them: the one named,
 // only when it is a crash handler by the name /proc gives it (the first 15
 // characters of its program's name, chrome_crashpad or msedge_crashpad)
-// and it started with them or after them. Chrome rewrites a helper's
-// command line with spaces between its arguments. null when none is named.
-function crashHandlerOf(processes) {
+// and it started with them or after them. Chrome rewrites the command line
+// of each of its processes, its own too, with spaces between its arguments,
+// so a switch is read where a space or a NUL parts it from the rest. Inside
+// the texts the user's settings give, the temp folder's path and the
+// browser's program (settings), nothing is read: a TMPDIR that held a space
+// and such a switch had the kit SIGKILL the process it named (the injection
+// audit's chrome-command-line). null when none is named.
+function crashHandlerOf(processes, settings = []) {
   if (process.platform !== "linux" || !processes.length) return null;
   const oldest = Math.min(...processes.map(({ start }) => Number(start)));
   for (const { pid } of processes) {
@@ -261,6 +266,7 @@ function crashHandlerOf(processes) {
     } catch {
       continue;
     }
+    for (const text of settings) if (text) line = line.split(text).join("\0");
     const named = /(?:^|[\0 ])--crashpad-handler-pid=(\d+)(?=[\0 ]|$)/.exec(line);
     if (!named) continue;
     // 0 where Chrome runs without one.
@@ -280,7 +286,7 @@ function crashHandlerOf(processes) {
 // A browser's processes and its crash handler, known from its launch or
 // named by them now.
 function withCrashHandler(entry, processes) {
-  const handler = entry.crashHandler || crashHandlerOf(processes);
+  const handler = entry.crashHandler || crashHandlerOf(processes, entry.settings);
   return handler && !processes.some(({ pid }) => pid === handler.pid) ? [...processes, handler] : processes;
 }
 
@@ -822,7 +828,9 @@ async function launch({ width, height }, { guard = null } = {}) {
     notStarted = err;
     ended();
   });
-  const entry = { child, profile, temp, before, proxy };
+  // settings: what the user's settings put on the browser's command line,
+  // in which no switch is read (see crashHandlerOf).
+  const entry = { child, profile, temp, before, proxy, settings: [temp, place.file] };
   open.add(entry);
   // Whether the browser has answered on its pipe: one that never has is not
   // asked to quit.
@@ -931,7 +939,7 @@ async function launch({ width, height }, { guard = null } = {}) {
     // Known from the start: by the time the browser is stopped, its
     // helpers can have ended, and its link to the folder of its socket
     // can be gone.
-    entry.crashHandler = crashHandlerOf(processesOf(child));
+    entry.crashHandler = crashHandlerOf(processesOf(child), entry.settings);
     entry.singleton = singletonOf(profile, temp);
     // A site can make a browser save a file, into the Downloads folder of
     // the user it runs as, where nothing removes it. This browser saves none:
@@ -2516,4 +2524,4 @@ async function inOwnWorld(cdp, use) {
   }
 }
 
-module.exports = { findChrome, launch, killBrowsers, removeTemps, pipeOf, browserWait, openPage, navigate, triedSoFar, triedNotes, refusedNotes, proxyNotes, lostSheets, sheetLostUnder, lostSheetNotes, sheetLostFailure, lostPictures, pictureLostUnder, lostPictureNotes, pictureLostFailure, lostScripts, lostScriptNotes, lostForFacts, markRead, keptOut, takeMove, holdDocuments, inOwnWorld, pageFailed, noKit, busPath, HANDLERS, STAND_INS };
+module.exports = { findChrome, launch, killBrowsers, removeTemps, crashHandlerOf, pipeOf, browserWait, openPage, navigate, triedSoFar, triedNotes, refusedNotes, proxyNotes, lostSheets, sheetLostUnder, lostSheetNotes, sheetLostFailure, lostPictures, pictureLostUnder, lostPictureNotes, pictureLostFailure, lostScripts, lostScriptNotes, lostForFacts, markRead, keptOut, takeMove, holdDocuments, inOwnWorld, pageFailed, noKit, busPath, HANDLERS, STAND_INS };

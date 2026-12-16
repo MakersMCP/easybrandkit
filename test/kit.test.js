@@ -1560,6 +1560,44 @@ test("a browser's crash handler goes with it, also once its helpers have ended, 
   assert.equal(ended(handler), false, "a pid that has come round again on another process");
 });
 
+// A process whose command line is the one line given, as Chrome rewrites
+// each of its own with spaces between its arguments: a node that sets its
+// title to its arguments joined so.
+function rewrittenLine(words) {
+  return spawn(process.execPath, ["-e", 'process.title = process.argv.slice(1).join(" "); setTimeout(() => {}, 30000)', "--", ...words], { stdio: "ignore" });
+}
+
+test("a crash handler is not named by a switch that the temp folder's path or the browser's program holds, which the user's settings give, and still is by one of a helper's own", { skip: process.platform !== "linux" && "a browser's processes are told on Linux only" }, async (t) => {
+  const { crashHandlerOf } = require("../skills/easybrandkit/scripts/lib/chrome");
+  const parent = fs.mkdtempSync(path.join(path.resolve(os.tmpdir()), "easybrandkit-crash-"));
+  const started = [];
+  t.after(() => {
+    for (const child of started) child.kill("SIGKILL");
+    fs.rmSync(parent, { recursive: true, force: true });
+  });
+  // A process this user runs that /proc names as a crash handler, as a
+  // program named so is named (see NAMED_AFTER_LINK).
+  const handlerBin = path.join(parent, "chrome_crashpad_handler");
+  fs.symlinkSync(process.execPath, handlerBin);
+  const decoy = spawn(handlerBin, ["-e", NAMED_AFTER_LINK], { stdio: "ignore" });
+  started.push(decoy);
+  // A temp folder and a program whose paths hold a space and the switch.
+  const temp = path.join(parent, `t --crashpad-handler-pid=${decoy.pid} x`);
+  const program = path.join(parent, `b --crashpad-handler-pid=${decoy.pid} x`, "chrome");
+  const browser = rewrittenLine([program, "--headless=new", `--user-data-dir=${temp}/easybrandkit-chrome-AbCdEf`, "--no-first-run"]);
+  const helper = rewrittenLine(["/opt/google/chrome/chrome", "--type=renderer", `--crashpad-handler-pid=${decoy.pid}`, `--user-data-dir=${temp}/easybrandkit-chrome-AbCdEf`]);
+  started.push(browser, helper);
+  // Each has set its title, and /proc names the decoy so.
+  const titled = (child) => fs.readFileSync(`/proc/${child.pid}/cmdline`, "utf8").includes("--user-data-dir=");
+  for (let waited = 0; waited < 5_000 && !(titled(browser) && titled(helper) && fs.readFileSync(`/proc/${decoy.pid}/comm`, "utf8").startsWith("chrome_crashpad")); waited += 20) await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.ok(titled(browser) && titled(helper), "the stand-ins set their command lines");
+  const settings = [temp, program];
+  // Nothing inside those paths names a handler.
+  assert.equal(crashHandlerOf([{ pid: browser.pid, start: "0" }], settings), null);
+  // A helper's own switch, as Chrome's helpers write theirs, does.
+  assert.equal(crashHandlerOf([{ pid: browser.pid, start: "0" }, { pid: helper.pid, start: "0" }], settings).pid, decoy.pid);
+});
+
 test("a browser that has ended is not looked up by its pid, which can be another process's by now", { skip: (process.platform !== "linux" && "a browser's processes are told on Linux only") || partedTemp }, async (t) => {
   // The browser's start, stood in for only to choose the pid of a browser
   // that has ended: the process below has it now.
