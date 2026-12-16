@@ -953,13 +953,22 @@ sys.stdout.buffer.write(out)
 sys.exit(child.wait())
 `;
 
-test("a run ends by its exit code once all it printed is written, so a reader that is slow, on a pipe that takes less than the line at once, gets the whole of a JSON line of 8 KB", { skip: process.platform !== "linux" && "a pipe's size is set so on Linux" }, (t) => {
+test("a run ends by its exit code once all it printed is written, so a reader that is slow, on a pipe that takes less than the line at once, gets the whole of its JSON line: a refusal of an address of 8 KB, and a run that failed once it had started, whose last line names a CHROME_PATH of 4 KB", { skip: process.platform !== "linux" && "a pipe's size is set so on Linux" }, (t) => {
   if (spawnSync("python3", ["-c", "import fcntl"]).status !== 0) return t.skip("no python3 here to make a small pipe");
+  const slow = (params, more = {}) => spawnSync("python3", ["-c", SLOW_PIPE, process.execPath, CLI, "--params", "-"], { cwd: dir, encoding: "utf8", timeout: 120000, killSignal: "SIGKILL", env: { ...env, ...more }, input: JSON.stringify({ ...params, json: true }) });
+  // Refused before any work.
   const url = `ftp://${"a".repeat(8100)}`;
-  const r = spawnSync("python3", ["-c", SLOW_PIPE, process.execPath, CLI, "--params", "-"], { cwd: dir, encoding: "utf8", timeout: 120000, killSignal: "SIGKILL", env, input: JSON.stringify({ url, json: true }) });
-  assert.equal(r.status, 1, r.stderr);
-  assert.ok(r.stdout.length > 8000, `${r.stdout.length} characters came through`);
-  assert.deepEqual(JSON.parse(r.stdout), { ok: false, error: `Not a web address: ${url}` });
+  const refused = slow({ url });
+  assert.equal(refused.status, 1, refused.stderr);
+  assert.ok(refused.stdout.length > 8000, `${refused.stdout.length} characters came through`);
+  assert.deepEqual(JSON.parse(refused.stdout), { ok: false, error: `Not a web address: ${url}` });
+  // Failed once it had started: a browser named by a path of 4 KB, where
+  // there is nothing, which the last line names.
+  const chrome = path.join(dir, ...Array(16).fill("c".repeat(250)), "chrome");
+  const failed = slow({ url: "http://127.0.0.1:9/", out: path.join(dir, "slow-kit") }, { CHROME_PATH: chrome });
+  assert.equal(failed.status, 1, failed.stderr);
+  assert.ok(failed.stdout.length > 4096 + 100, `${failed.stdout.length} characters came through`);
+  assert.deepEqual(JSON.parse(failed.stdout), { ok: false, error: `No Chrome, Chromium, Edge or Brave found: CHROME_PATH is ${chrome}, and there is nothing there. Point CHROME_PATH at the program of a Chrome, Chromium, Edge or Brave that runs, or unset it.` });
 });
 
 test("a refusal of an option on the command line shows the word cut and on one line, where it was printed as typed, escapes and line breaks and all", () => {
