@@ -420,7 +420,10 @@ async function main() {
     // whatever the value it shows holds.
     if (json) process.stdout.write(toJson({ ok: false, error: err.message }) + "\n");
     process.stderr.write(params ? `easybrandkit: ${oneLine(err.message)}\n` : `easybrandkit: ${oneLine(err.message)}\n\n${USAGE}\n`);
-    process.exit(2);
+    // Ended by its exit code once all of it is written, not by
+    // process.exit, which drops what a pipe has not taken yet.
+    process.exitCode = 2;
+    return;
   }
   printing = options.help ? "the help" : options.version ? "the version" : options.json ? "brand.json" : "the summary";
   if (options.help) return void process.stdout.write(`${USAGE}\n`);
@@ -433,7 +436,8 @@ async function main() {
     // Its words quote the setting, which can hold what acts on a terminal.
     if (options.json) process.stdout.write(toJson({ ok: false, error: err.message }) + "\n");
     process.stderr.write(`easybrandkit: ${oneLine(err.message)}\n`);
-    process.exit(2);
+    process.exitCode = 2;
+    return;
   }
   stopOnSignals(options.json);
   try {
@@ -459,7 +463,9 @@ async function main() {
     const message = err.earlierKit ? `${reason}${/[.!?]$/.test(reason) ? "" : "."} The kit already in ${oneLine(err.earlierKit)} is as it was.` : reason;
     if (options.json) process.stdout.write(JSON.stringify({ ok: false, error: message }) + "\n");
     process.stderr.write(`easybrandkit: ${message}\n`);
-    process.exit(1);
+    // As above: a pipe read slowly gets the whole of it, an address of
+    // 8 KB in its words included.
+    process.exitCode = 1;
   }
 }
 

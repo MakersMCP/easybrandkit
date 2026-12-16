@@ -9624,7 +9624,7 @@ test("names whose DNS gives no answer do not hold up the lookup of another name 
       `let first = null;`,
       `dns.promises.lookup = (host, options) => {`,
       `  if (!first) {`,
-      `    first = new Promise((resolve) => dgram.createSocket("udp4").on("message", () => {}).bind(53, "127.0.0.1", resolve)).then(() => {`,
+      `    first = new Promise((resolve) => dgram.createSocket("udp4").on("message", () => {}).bind(53, "127.0.0.1", resolve).unref()).then(() => {`,
       `      for (const name of ["a.nowhere.test", "b.nowhere.test", "c.nowhere.test"]) dns.lookup(name, { all: true }, (err) => fs.appendFileSync(${JSON.stringify(asked)}, name + " " + (err ? err.code : "found") + "\\n"));`,
       `    });`,
       `  }`,
@@ -9647,15 +9647,19 @@ test("names whose DNS gives no answer do not hold up the lookup of another name 
   });
   // The site's name was found at once, and the run went on to the browser;
   // the three names had no answer yet. The process ended only once the
-  // system gave up on them, 8 s here, as Node waits for its threads.
+  // system gave up on them, 8 s here, as a run ends by its exit code once
+  // nothing is left to do, the three lookups' answers, no name found, the
+  // last of it; the test's own DNS server, which answers nothing, holds it
+  // no longer.
   assert.equal(cli.status, 1, cli.stderr);
   assert.doesNotMatch(cli.stderr, /could not be looked up/);
   assert.match(cli.stderr, /CHROME_PATH/);
   const lines = (fs.existsSync(asked) ? fs.readFileSync(asked, "utf8") : "").trim().split("\n");
-  assert.equal(lines.length, 1, lines.join("\n"));
   const [host, found, ms] = lines[0].split(" ");
   assert.deepEqual([host, found], ["site.example", "93.184.216.34"]);
   assert.ok(Number(ms) < 1_000, `the site's name was found in ${ms} ms`);
+  assert.deepEqual(lines.slice(1).map((line) => line.split(" ")[0]).sort(), ["a.nowhere.test", "b.nowhere.test", "c.nowhere.test"], lines.join("\n"));
+  assert.ok(lines.slice(1).every((line) => !line.endsWith(" found")), lines.join("\n"));
 });
 
 // Namespaces whose network can be given a firewall of the test's own.
