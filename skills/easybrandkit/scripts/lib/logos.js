@@ -22,7 +22,7 @@ const { Worker } = require("worker_threads");
 const { inOwnWorld, pageFailed } = require("./chrome");
 const { capture, metrics, nearest } = require("./page");
 const { sleep, outOfTime, timeLeft, LONGEST_TIMER } = require("./time");
-const { plainText, noEndSlashes } = require("./text");
+const { plainText, noEndSlashes, xmlText } = require("./text");
 
 const LOGO_MAX = 6;
 // How many later copies of a mark's picture file are kept with it (see
@@ -1018,7 +1018,11 @@ async function saveVector(cdp, mark, dir, file) {
       arguments: [{ value: text }, { value: mark.src || "" }],
       returnByValue: true,
     });
-    const svg = String((result && result.value) || "");
+    // As it is written, so the checks read what the file holds: with no
+    // control character and nothing unseen raw in it (see text.js xmlText),
+    // where Chrome's serializer wrote a page's escapes raw into a logo's
+    // title and text, which a terminal ran where the file was shown.
+    const svg = xmlText(String((result && result.value) || ""));
     if (!svg.startsWith("<svg") || svg.length > SVG_LIMIT || holdsCode(svg)) return "";
     fs.writeFileSync(path.join(dir, file), svg + "\n");
     return file;

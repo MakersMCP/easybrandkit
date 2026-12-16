@@ -18,6 +18,19 @@ const noControls = (text) => String(text === undefined || text === null ? "" : t
 // of bidi text, and the line and paragraph separators.
 const TURNS = /[\u061c\u200e\u200f\u2028-\u202e\u2066-\u2069]/g;
 
+// XML's text, as an SVG file the kit writes holds it, with nothing in it that
+// acts on a terminal or does not show where a person reads the file: the C0
+// controls, which XML 1.0 takes but for tab, line feed and carriage return,
+// left out, and DEL, the C1 controls, the line and paragraph separators and
+// every character Unicode leaves unseen by default, the marks, embeddings,
+// overrides and isolates of bidi text and the joiners among them, as
+// character references, which an SVG reader takes as the characters
+// themselves, so the picture is drawn as the page drew it.
+const xmlText = (text) =>
+  String(text)
+    .replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/g, "")
+    .replace(/[\u007f-\u009f\u2028\u2029\p{Default_Ignorable_Code_Point}]/gu, (c) => `&#x${c.codePointAt(0).toString(16)};`);
+
 // A message as one line on the terminal, as the kit's last line is: its
 // control characters, a line break among them, as a space, as noControls
 // gives them, and the characters that turn text around as ?, so no value in
@@ -163,4 +176,4 @@ function noEndSlashes(text) {
   return text.slice(0, end);
 }
 
-module.exports = { noControls, oneLine, toJson, withoutHidden, siteText, cutText, plainText, md, mdAddress, mdLine, fenceFor, noEndSlashes };
+module.exports = { noControls, oneLine, toJson, xmlText, withoutHidden, siteText, cutText, plainText, md, mdAddress, mdLine, fenceFor, noEndSlashes };
