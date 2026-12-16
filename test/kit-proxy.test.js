@@ -1249,8 +1249,113 @@ test("a page's WebRTC and WebTransport send no UDP past the kit's proxy, and Web
   assert.equal(other.connections, 0);
 });
 
+// The processes of the trees under `roots`, by the parent /proc names for
+// each process: a process of a tree is its root or a child of one of its
+// processes.
+function treesOf(roots) {
+  const parents = new Map();
+  for (const name of fs.readdirSync("/proc")) {
+    if (!/^\d+$/.test(name)) continue;
+    try {
+      const stat = fs.readFileSync(`/proc/${name}/stat`, "utf8");
+      // The parent comes after the state, past the command's name in
+      // parentheses, which can hold spaces of its own.
+      parents.set(Number(name), Number(stat.slice(stat.lastIndexOf(")") + 2).split(" ")[1]));
+    } catch {
+      // Gone meanwhile.
+    }
+  }
+  const tree = new Set(roots.filter((pid) => parents.has(pid)));
+  for (let grew = true; grew; ) {
+    grew = false;
+    for (const [pid, parent] of parents) {
+      if (!tree.has(pid) && tree.has(parent)) {
+        tree.add(pid);
+        grew = true;
+      }
+    }
+  }
+  return tree;
+}
+
+// The inodes of the UDP sockets bound to a port, as /proc/net/udp and udp6
+// list them: the port in hex after the local address, the inode tenth.
+function udpSocketsOn(port) {
+  const hex = port.toString(16).toUpperCase().padStart(4, "0");
+  const inodes = new Set();
+  for (const table of ["/proc/net/udp", "/proc/net/udp6"]) {
+    let lines = [];
+    try {
+      lines = fs.readFileSync(table, "utf8").split("\n").slice(1);
+    } catch {
+      continue;
+    }
+    for (const line of lines) {
+      const fields = line.trim().split(/\s+/);
+      if (fields.length > 9 && fields[1].split(":")[1] === hex) inodes.add(fields[9]);
+    }
+  }
+  return inodes;
+}
+
+// Whether a process of `tree` holds one of the sockets, by the links of its
+// open descriptors in /proc.
+function heldIn(tree, inodes) {
+  for (const pid of tree) {
+    let fds = [];
+    try {
+      fds = fs.readdirSync(`/proc/${pid}/fd`);
+    } catch {
+      continue;
+    }
+    for (const fd of fds) {
+      try {
+        const link = /^socket:\[(\d+)\]$/.exec(fs.readlinkSync(`/proc/${pid}/fd/${fd}`));
+        if (link && inodes.has(link[1])) return true;
+      } catch {
+        // Closed meanwhile.
+      }
+    }
+  }
+  return false;
+}
+
 test("a page that looks for cast devices has the browser send nothing on this machine's networks, which no proxy holds", { skip: noBrowser || (process.platform !== "linux" && "multicast is listened for on Linux only") }, async (t) => {
   const dgram = require("node:dgram");
+  const { findChrome } = require("../skills/easybrandkit/scripts/lib/chrome");
+  const parent = fs.mkdtempSync(path.join(path.resolve(os.tmpdir()), "easybrandkit-out-"));
+  t.after(() => fs.rmSync(parent, { recursive: true, force: true }));
+  // The run's browser starts through a wrapper in its place, which notes its
+  // pid, the browser's once it hands over to it, and from a process of its
+  // own, in the browser's tree, sends a DIAL search with a word of this
+  // run's: the control, which the test has to hear and tell as the tree's.
+  const roots = path.join(parent, "browser-pids");
+  const control = `easybrandkit-control-${crypto.randomBytes(6).toString("hex")}`;
+  const sender = path.join(parent, "control-search.js");
+  fs.writeFileSync(sender, `const socket = require("node:dgram").createSocket("udp4");
+socket.bind(0, () => {
+  socket.setMulticastLoopback(true);
+  // Kept open a while, so the test finds whose socket sent it.
+  socket.send(${JSON.stringify(`M-SEARCH * HTTP/1.1\r\nHOST: 239.255.255.250:1900\r\nMAN: "ssdp:discover"\r\nMX: 1\r\nST: urn:dial-multiscreen-org:service:dial:1\r\nUSER-AGENT: ${control}\r\n\r\n`)}, 1900, "239.255.255.250", () => setTimeout(() => socket.close(), 5_000));
+});
+`);
+  const wrapper = path.join(parent, "chrome");
+  fs.writeFileSync(wrapper, `#!/bin/sh\necho $$ >> ${sh(roots)}\n${sh(process.execPath)} ${sh(sender)} 3>&- 4>&- </dev/null >/dev/null 2>&1 &\nexec ${sh(findChrome())} "$@"\n`, { mode: 0o755 });
+  setEnv(t, { CHROME_PATH: wrapper });
+  // Whether a packet came from a process of the run's browser, by its
+  // source port: the sockets on that port and the processes that hold them,
+  // looked up at once, while the sender's socket is still open. Other
+  // browsers of this machine search too, as a desktop's Chrome does for
+  // DIAL devices every two minutes, and a search of theirs is not the run's.
+  const fromBrowser = (port) => {
+    let pids = [];
+    try {
+      pids = fs.readFileSync(roots, "utf8").split("\n").filter(Boolean).map(Number);
+    } catch {
+      return false;
+    }
+    return heldIn(treesOf(pids), udpSocketsOn(port));
+  };
   // What this machine itself sends to the groups a search for cast devices
   // asks on, SSDP and mDNS, as the browser's media router did.
   const own = new Set(Object.values(os.networkInterfaces()).flat().filter((one) => one && one.family === "IPv4").map((one) => one.address));
@@ -1259,7 +1364,7 @@ test("a page that looks for cast devices has the browser send nothing on this ma
   for (const [port, group] of [[1900, "239.255.255.250"], [5353, "224.0.0.251"]]) {
     const socket = dgram.createSocket({ type: "udp4", reuseAddr: true });
     socket.on("error", () => {});
-    socket.on("message", (message, from) => own.has(from.address) && heard.push(`${port} ${message.toString("latin1")}`));
+    socket.on("message", (message, from) => own.has(from.address) && heard.push({ said: `${port} ${message.toString("latin1")}`, browser: fromBrowser(from.port) }));
     const joined = await new Promise((resolve) => {
       socket.once("error", () => resolve(false));
       socket.bind(port, () => {
@@ -1281,21 +1386,22 @@ test("a page that looks for cast devices has the browser send nothing on this ma
   const word = `easybrandkit-test-${crypto.randomBytes(6).toString("hex")}`;
   groups[0][2].setMulticastLoopback(true);
   groups[0][2].send(`M-SEARCH * HTTP/1.1\r\nST: ${word}\r\n\r\n`, 1900, "239.255.255.250");
-  await until(() => heard.some((one) => one.includes(word)), 3_000);
-  if (!heard.some((one) => one.includes(word))) return t.skip("what this machine sends to a multicast group does not come back to it here");
+  await until(() => heard.some((one) => one.said.includes(word)), 3_000);
+  if (!heard.some((one) => one.said.includes(word))) return t.skip("what this machine sends to a multicast group does not come back to it here");
+  // The test's own search came from no browser.
+  assert.ok(heard.filter((one) => one.said.includes(word)).every((one) => !one.browser));
   heard.length = 0;
   const site = await serve((req, res) => res.writeHead(200, { "content-type": "text/html" }).end(brandPage("rgb(255,0,0)").replace("</body>", `<script>try { new PresentationRequest(["https://cast.example/receiver"]).getAvailability().catch(() => {}); } catch {}</script></body>`)));
-  const parent = fs.mkdtempSync(path.join(path.resolve(os.tmpdir()), "easybrandkit-out-"));
-  t.after(() => {
-    site.server.close();
-    fs.rmSync(parent, { recursive: true, force: true });
-  });
+  t.after(() => site.server.close());
   const { kit } = await makeKit(`${site.origin}/`, { dir: path.join(parent, "kit"), stores: false });
   assert.deepEqual(kit.logos.map((logo) => logo.file), ["logo-01.png"]);
   await new Promise((resolve) => setTimeout(resolve, 2_000));
+  // The control, sent from the browser's tree, was heard and told as the
+  // browser's, so the test does not pass by hearing nothing.
+  assert.ok(heard.some((one) => one.browser && one.said.includes(control)), `the control's search was not heard from the browser's tree: ${JSON.stringify(heard.filter((one) => one.said.includes(control)))}`);
   // A browser's search for cast devices: DIAL's over SSDP, and Cast's own
-  // over mDNS. The tests' own searches, this run's and another's, are not.
-  const searches = heard.filter((one) => !one.includes("ST: easybrandkit-test") && ((/M-SEARCH/.test(one) && /urn:dial-multiscreen-org:service:dial:1/i.test(one)) || /_googlecast/i.test(one)));
+  // over mDNS, from the run's browser. The control is not one.
+  const searches = heard.filter((one) => one.browser && !one.said.includes(control) && ((/M-SEARCH/.test(one.said) && /urn:dial-multiscreen-org:service:dial:1/i.test(one.said)) || /_googlecast/i.test(one.said))).map((one) => one.said);
   assert.deepEqual(searches, [], "the browser searched for no cast device");
 });
 
