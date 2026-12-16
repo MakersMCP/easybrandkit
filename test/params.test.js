@@ -54,12 +54,17 @@ function kit(argv, { input, env: more = {}, preload = [], cwd = dir, cli = CLI, 
 const runParams = (object, options = {}) => kit(["--params", "-"], { ...options, input: typeof object === "string" ? object : JSON.stringify(object) });
 
 // What the run would have made its kit with, as made.js writes it down, and
-// the run as it ended: null where it ended before.
+// the run as it ended: null where it ended before. The example a refusal
+// of no address would give, which a run made with the parameters hands
+// makeKit and one made with flags leaves to its default, is apart from the
+// call, as the address and the options are the same both ways.
 let madeRuns = 0;
 function made(argv, options = {}) {
   const log = path.join(dir, `made-${++madeRuns}.json`);
   const r = kit(argv, { ...options, preload: [MADE, ...(options.preload || [])], env: { ...(options.env || {}), MADE_LOG: log } });
-  return { ...r, call: fs.existsSync(log) ? JSON.parse(fs.readFileSync(log, "utf8")) : null };
+  if (!fs.existsSync(log)) return { ...r, call: null };
+  const { example, ...call } = JSON.parse(fs.readFileSync(log, "utf8"));
+  return { ...r, call, example };
 }
 
 // A command line's words as the parameters give them: each option by its
@@ -118,6 +123,9 @@ test("the parameters in each of the three spellings run as the same flags do: --
   assert.equal(flags.stderr, `easybrandkit: ${MADE_SAID}\n`);
   const want = { url: "https://acme.com/pricing", dir: "brand/acme", stores: false, facts: true, namedBy: listing, timeLimit: 90000 };
   assert.deepEqual(flags.call, want);
+  // A run with flags leaves makeKit its own example for a refusal of no
+  // address, a command line; one with the parameters hands it the object.
+  assert.equal(flags.example, undefined);
   const params = { url: "https://acme.com/pricing", out: "brand/acme", facts: true, "no-stores": true, timeout: 90, "named-by": listing };
   // One line and a line feed, as makersmcp writes it.
   for (const argv of [["--params", "-"], ["--params=-"]]) {
@@ -125,6 +133,7 @@ test("the parameters in each of the three spellings run as the same flags do: --
     assert.equal(r.status, 1, r.stderr);
     assert.equal(r.stderr, `easybrandkit: ${MADE_SAID}\n`);
     assert.deepEqual(r.call, want);
+    assert.equal(r.example, '{"url": "acme.com"}');
   }
   for (const spelling of ["--params-once", "--params"]) {
     for (const eq of [false, true]) {
@@ -468,6 +477,7 @@ test("each option's bounds and refusals give the same exit code and the same wor
     [["acme.com", "--named-by", "https://xn--a.example/"], 2, "--named-by takes the web address that named the site, as a store listing's: https://xn--a.example/ is not one"],
     [["acme.com", "--named-by", "not an address"], 2, "--named-by takes the web address that named the site, as a store listing's: not an address is not one"],
     [[], 2, "Give one website address"],
+    [["  "], 1, "Give a website address"],
     [["ftp://acme.com"], 1, "Not a web address: ftp://acme.com"],
     [["https://x.com/acme"], 1, "https://x.com/acme is a page on x.com, not the brand's own site. Give the brand's website, or its App Store or Google Play listing."],
     [["http://127.0.0.1:9/", "--out", notes], 1, `${notes} is a file, not a folder. Pick a folder with --out.`],
@@ -489,23 +499,32 @@ test("each option's bounds and refusals give the same exit code and the same wor
   assert.deepEqual(fs.readdirSync(dir).filter((name) => name.startsWith("same-kit")), [], "no run left a folder");
 });
 
-test("a refusal's example run comes as the parameters' object after a run with the parameters, and as a command line after one with flags (D4)", () => {
-  for (const [params, argv] of [[{}, []], [{ out: "kit" }, ["--out", "kit"]], [{ url: "  " }, null]]) {
+test("a refusal's example run comes as the parameters' object after a run with the parameters, and as a command line after one with flags (D4): no address is refused before any work with exit 2, and an address of nothing or of white space by the run with exit 1 and makeKit's words, from either reader", () => {
+  for (const [params, argv] of [[{}, []], [{ out: "kit" }, ["--out", "kit"]]]) {
     const p = runParams(params);
     assert.equal(p.status, 2, p.stderr);
     assert.equal(p.stderr, 'easybrandkit: Give one website address, for example: {"url": "acme.com"}\n');
     // The object it gives is JSON of a member the parameters take.
     assert.deepEqual(Object.keys(JSON.parse(first(p.stderr).split("for example: ")[1])), ["url"]);
-    if (!argv) continue;
     const f = kit(argv);
     assert.equal(f.status, 2, f.stderr);
     assert.equal(first(f.stderr), "easybrandkit: Give one website address, for example: easybrandkit acme.com");
   }
-  // On the command line an address of white space is the run's to refuse,
-  // as before.
-  const blank = kit(["  "]);
-  assert.equal(blank.status, 1, blank.stderr);
-  assert.equal(blank.stderr, "easybrandkit: Give a website address, for example: easybrandkit acme.com\n");
+  for (const blank of ["", "  ", "\t\n"]) {
+    const p = runParams({ url: blank });
+    assert.equal(p.status, 1, p.stderr);
+    assert.equal(p.stderr, 'easybrandkit: Give a website address, for example: {"url": "acme.com"}\n');
+    assert.deepEqual(Object.keys(JSON.parse(first(p.stderr).split("for example: ")[1])), ["url"]);
+    const f = kit([blank]);
+    assert.equal(f.status, 1, f.stderr);
+    assert.equal(f.stderr, "easybrandkit: Give a website address, for example: easybrandkit acme.com\n");
+  }
+  // As JSON too, asked for so.
+  const json = runParams({ url: "  ", json: true });
+  assert.equal(json.status, 1, json.stderr);
+  assert.deepEqual(JSON.parse(json.stdout), { ok: false, error: 'Give a website address, for example: {"url": "acme.com"}' });
+  // makeKit's own default, for code that calls it with no example.
+  assert.throws(() => require("../skills/easybrandkit/scripts/lib/kit").normalizeUrl(" "), (err) => err.message === "Give a website address, for example: easybrandkit acme.com");
 });
 
 test("the parameters refuse with exit 2, in a flag's words and on one line, what no command line gives: no JSON, no object, a member no option has, help and version, a value of another type, a NUL, and with json true that error goes to stdout as JSON too", () => {

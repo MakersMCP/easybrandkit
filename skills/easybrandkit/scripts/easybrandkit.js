@@ -159,6 +159,9 @@ const VALUED = new Set(VALUED_NAMES.map((name) => `--${name}`));
 // for a host of megabytes. The seconds of --timeout need none: one
 // Number() reads them, in 0.1 s for 64 MiB, and no message shows them.
 const ADDRESS_MOST = 8192;
+// The example run of a refusal that wants an address, after a run made with
+// the parameters: the object, which a reader writes to a file.
+const EXAMPLE = '{"url": "acme.com"}';
 const PATH_MOST = 4096;
 
 // The two readers of options, the command line's words (readArgv) and the
@@ -256,9 +259,10 @@ function build(r) {
   if (!(options.timeout >= 30 && options.timeout <= 600)) throw new Error("--timeout takes 30 to 600 seconds");
   // An example run as the run itself came: a command line after flags, the
   // parameters' object after the parameters, which a reader writes to a
-  // file. An address of nothing but white space, which the command line
-  // gives the run to refuse, the parameters refuse here.
-  if (!options.help && !options.version && (rest.length !== 1 || (r.from === "params" && !rest[0].trim()))) throw new Error(`Give one website address, for example: ${r.from === "params" ? '{"url": "acme.com"}' : "easybrandkit acme.com"}`);
+  // file. An address of nothing but white space is the run's to refuse, as
+  // makeKit does with exit 1, from either reader (EXAMPLE gives it its
+  // example).
+  if (!options.help && !options.version && rest.length !== 1) throw new Error(`Give one website address, for example: ${r.from === "params" ? EXAMPLE : "easybrandkit acme.com"}`);
   if (options.namedBy !== undefined) {
     try {
       normalizeUrl(options.namedBy);
@@ -437,6 +441,9 @@ async function main() {
       namedBy: options.namedBy || "",
       timeLimit: options.timeout * 1000,
       log: options.json ? () => {} : (line) => process.stderr.write(`${line}...\n`),
+      // A refusal of an address of nothing gives its example as the
+      // parameters' object after a run made with them.
+      ...(params ? { example: EXAMPLE } : {}),
     });
     savedIn = result.dir;
     process.stdout.write(options.json ? JSON.stringify(result.kit, null, 2) + "\n" : noControls(summary(result)) + "\n");
