@@ -1194,6 +1194,20 @@ test("the Gemini CLI's extension names the kit as the package does, with its ver
   assert.ok(fs.existsSync(path.join(__dirname, "..", "skills", "easybrandkit", "SKILL.md")));
 });
 
+test("the README's lines that install the plugin in Claude Code and Codex name the repository, the marketplace and the plugin as the manifests do, each install after its marketplace", () => {
+  const read = (file) => JSON.parse(fs.readFileSync(path.join(__dirname, "..", file), "utf8"));
+  const marketplace = read(".claude-plugin/marketplace.json");
+  const repository = /github\.com\/([^/]+\/[^/.]+)/.exec(require("../package.json").repository.url)[1];
+  const plugin = `${marketplace.plugins[0].name}@${marketplace.name}`;
+  assert.equal(read(".codex-plugin/plugin.json").name, marketplace.plugins[0].name);
+  const blocks = [...fs.readFileSync(path.join(__dirname, "..", "README.md"), "utf8").matchAll(/```(?:bash)?\n([\s\S]*?)```/g)].map((m) => m[1].trim());
+  for (const lines of [
+    [`/plugin marketplace add ${repository}`, `/plugin install ${plugin}`],
+    [`claude plugin marketplace add ${repository}`, `claude plugin install ${plugin}`],
+    [`codex plugin marketplace add ${repository}`, `codex plugin add ${plugin}`],
+  ]) assert.ok(blocks.includes(lines.join("\n")), lines.join("\n"));
+});
+
 test("Claude Code's plugin manifest names the plugin as its marketplace entry and the package do, with no component of its own", () => {
   const read = (file) => JSON.parse(fs.readFileSync(path.join(__dirname, "..", file), "utf8"));
   const manifest = read(".claude-plugin/plugin.json");

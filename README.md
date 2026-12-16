@@ -89,6 +89,7 @@ In Codex, add easybrandkit's marketplace, then install the plugin from it:
 
 ```bash
 codex plugin marketplace add MakersMCP/easybrandkit
+codex plugin add easybrandkit@easybrandkit
 ```
 
 In GitHub Copilot CLI, install it from the repo:
