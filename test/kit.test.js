@@ -1612,6 +1612,52 @@ test("a crash handler is not named by a switch that the temp folder's path or th
   assert.equal(crashHandlerOf([{ pid: browser.pid, start: "0" }, { pid: helper.pid, start: "0" }], settings).pid, decoy.pid);
 });
 
+// Stands in for Chrome with a helper whose command line, rewritten with
+// spaces as Chrome rewrites its own, holds the temp folder the kit gives the
+// browser right before the pid of a process /proc names as a crash handler,
+// which it starts apart from itself, as Chrome starts its handler: a temp
+// folder whose path ends in --crashpad-handler-pid= names that process so.
+const FORGED_IN_TEMP = `#!/bin/sh
+( "$HANDLER_BIN" -e '${NAMED_AFTER_LINK}' & echo $! > "$HANDLER_PID" )
+"$NODE_BIN" -e 'process.title = process.argv.slice(2).join(" "); require("fs").writeFileSync(process.argv[1], String(process.pid)); setTimeout(() => {}, 30000)' -- "$HELPER_PID" /opt/google/chrome/chrome --type=renderer "--user-data-dir=$TMPDIR$(cat "$HANDLER_PID") x/easybrandkit-chrome-AbCdEf" &
+while [ ! -s "$HELPER_PID" ]; do sleep 0.01; done
+exec ${ANSWER}
+`;
+
+test("a browser the kit starts and stops ends no process that a switch in the temp folder's path names: the kit hands crashHandlerOf the temp folder it gives the browser", { skip: (process.platform !== "linux" && "a browser's processes are told on Linux only") || partedTemp }, async (t) => {
+  const parent = fs.mkdtempSync(path.join(path.resolve(os.tmpdir()), "easybrandkit-out-"));
+  const temp = path.join(parent, "t --crashpad-handler-pid=");
+  fs.mkdirSync(temp);
+  const names = ["CHROME_PATH", "TMPDIR", "NODE_BIN", "HANDLER_BIN", "HANDLER_PID", "HELPER_PID"];
+  const env = Object.fromEntries(names.map((name) => [name, process.env[name]]));
+  const started = [];
+  t.after(() => {
+    for (const pid of started) if (!ended(pid)) process.kill(pid, "SIGKILL");
+    for (const [name, value] of Object.entries(env)) {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
+    fs.rmSync(parent, { recursive: true, force: true });
+  });
+  const chrome = path.join(parent, "chrome");
+  fs.writeFileSync(chrome, FORGED_IN_TEMP, { mode: 0o755 });
+  useAnswerer(t, parent);
+  const handlerBin = path.join(parent, "chrome_crashpad_handler");
+  fs.symlinkSync(process.execPath, handlerBin);
+  Object.assign(process.env, { CHROME_PATH: chrome, TMPDIR: temp, NODE_BIN: process.execPath, HANDLER_BIN: handlerBin, HANDLER_PID: path.join(parent, "handler.pid"), HELPER_PID: path.join(parent, "helper.pid") });
+  await launch({ width: 800, height: 600 });
+  const handler = Number(fs.readFileSync(process.env.HANDLER_PID, "utf8"));
+  const helper = Number(fs.readFileSync(process.env.HELPER_PID, "utf8"));
+  started.push(handler, helper);
+  assert.ok(fs.readFileSync(`/proc/${helper}/cmdline`, "utf8").includes(`--user-data-dir=${temp}${handler} x/`), "the helper names the process right after the temp folder");
+  for (let waited = 0; waited < 2_000 && !fs.readFileSync(`/proc/${handler}/comm`, "utf8").startsWith("chrome_crashpad"); waited += 20) await new Promise((resolve) => setTimeout(resolve, 20));
+  killBrowsers();
+  for (let waited = 0; waited < 2_000 && !ended(helper); waited += 50) await new Promise((resolve) => setTimeout(resolve, 50));
+  assert.ok(ended(helper), "the browser's helper goes with it");
+  await new Promise((resolve) => setTimeout(resolve, 300));
+  assert.equal(ended(handler), false, "the process the temp folder's path named is left running");
+});
+
 test("a browser that has ended is not looked up by its pid, which can be another process's by now", { skip: (process.platform !== "linux" && "a browser's processes are told on Linux only") || partedTemp }, async (t) => {
   // The browser's start, stood in for only to choose the pid of a browser
   // that has ended: the process below has it now.
