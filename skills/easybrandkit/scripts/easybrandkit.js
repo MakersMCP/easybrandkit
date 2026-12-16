@@ -279,7 +279,8 @@ function build(r) {
 const fromHere = (dir) => (path.isAbsolute(dir) || /^\.\.?(?:[\\/]|$)/.test(dir) ? dir : `./${dir}`);
 
 function summary({ dir: made, kit, facts }) {
-  const dir = fromHere(made);
+  // On the summary's own lines, whatever the folder's name holds.
+  const dir = oneLine(fromHere(made));
   const list = (items) => items.join(", ") || "none found";
   const lines = [`Saved the ${kit.name} brand kit to ${dir}`, ""];
   const logoLine = (logo) => `${logo.file}${logo.svg ? ` and ${logo.svg}` : ""} (${logo.where}, on ${logo.onPicture ? `a picture, mostly ${logo.background}` : logo.background})`;
@@ -345,11 +346,12 @@ function stopOnSignals(json) {
       const saved = savedRuns();
       // A stop in the moment between the save and the end of the process
       // keeps the new kit. Its summary or brand.json may not have reached
-      // stdout, as when nobody reads it, so the message names its folder.
+      // stdout, as when nobody reads it, so the message names its folder,
+      // on the line's one line, whatever the folder's name holds.
       const after = !stopped.length && saved.length > 0;
       const messages = stopped.length
-        ? stopped.map((run) => `stopped by ${signal}. ${run.earlier ? `The kit already in ${run.dir} is as it was.` : "No kit was saved."}`)
-        : [after ? `stopped by ${signal}, after the new kit was saved in ${saved[saved.length - 1].dir}.` : `stopped by ${signal}. No kit was saved.`];
+        ? stopped.map((run) => `stopped by ${signal}. ${run.earlier ? `The kit already in ${oneLine(run.dir)} is as it was.` : "No kit was saved."}`)
+        : [after ? `stopped by ${signal}, after the new kit was saved in ${oneLine(saved[saved.length - 1].dir)}.` : `stopped by ${signal}. No kit was saved.`];
       for (const message of messages) {
         if (json && !after) say(1, JSON.stringify({ ok: false, error: message }) + "\n");
         say(2, `easybrandkit: ${message}\n`);
@@ -388,7 +390,7 @@ async function main() {
     if (err.code === "EPIPE") return;
     process.exitCode = 1;
     const lost = `${printing} could not be printed (${err.code || err.message})`;
-    say(2, `easybrandkit: ${savedIn ? `Saved the kit to ${savedIn}, but ${lost}` : lost.charAt(0).toUpperCase() + lost.slice(1)}.\n`);
+    say(2, `easybrandkit: ${savedIn ? `Saved the kit to ${oneLine(savedIn)}, but ${lost}` : lost.charAt(0).toUpperCase() + lost.slice(1)}.\n`);
   });
   // A progress line nobody reads, or that cannot be written, does not stop
   // the run: what came of it is in its exit status.
@@ -428,8 +430,9 @@ async function main() {
   try {
     refusedAddresses();
   } catch (err) {
-    if (options.json) process.stdout.write(JSON.stringify({ ok: false, error: err.message }) + "\n");
-    process.stderr.write(`easybrandkit: ${noControls(err.message)}\n`);
+    // Its words quote the setting, which can hold what acts on a terminal.
+    if (options.json) process.stdout.write(toJson({ ok: false, error: err.message }) + "\n");
+    process.stderr.write(`easybrandkit: ${oneLine(err.message)}\n`);
     process.exit(2);
   }
   stopOnSignals(options.json);
