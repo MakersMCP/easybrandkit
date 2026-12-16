@@ -35,14 +35,6 @@ delete env.MAKERSMCP_REFUSE_ADDRESSES;
 const noChrome = `No Chrome, Chromium, Edge or Brave found: CHROME_PATH is ${NO_CHROME}, and there is nothing there. Point CHROME_PATH at the program of a Chrome, Chromium, Edge or Brave that runs, or unset it.`;
 const HOW = 'give the parameters as one JSON object, like {"url": "https://acme.com", "out": "brand/acme"}';
 const MADE_SAID = "made: the test stops the run before any work";
-// The most of its own thread's time a run may take to refuse a shape of
-// 60 MB, and the pass over one may take in this process, by
-// process.threadCpuUsage(), never by the clock: far below what JSON.parse
-// took for those shapes (9 s to 27 s), with room for a runner of two slow
-// cores, where a desktop of 2026 takes about half a second for a run and a
-// tenth of one for the pass (kit lessons 8.17).
-const SHAPE_MS = 5000;
-const PASS_MS = 2000;
 
 const first = (text) => String(text).split("\n")[0];
 const write = (name, value) => {
@@ -597,7 +589,14 @@ test("a --params-once run that fails once it took its parameters says the file w
   }
 });
 
-test("a text nested more than 8 levels deep is refused before JSON.parse meets it, by one pass that skips each string with its escapes: 60 MB of brackets is refused within 5 s of the thread's own time, room for a slow runner, and a heap of 256 MB, where JSON.parse took 15 s and 3.2 GB, and as much inside a string passes that pass", () => {
+// The most of the thread's own time (kit lessons 8.17) a kit process may
+// take to refuse 60 MB of parameters before JSON.parse, where JSON.parse
+// took 9 s to 27 s: 0.35 s to 0.6 s on an EPYC 7453, and about 1.8 times
+// as much on GitHub's slowest runners, as the pass over escaped quotes
+// below took 0.27 s on ubuntu-22.04 against 0.15 s.
+const REFUSAL_MS = 3000;
+
+test("a text nested more than 8 levels deep is refused before JSON.parse meets it, by one pass that skips each string with its escapes: 60 MB of brackets is refused within 3 s of the thread's time and a heap of 256 MB, where JSON.parse took 15 s and 3.2 GB, and as much inside a string passes that pass", () => {
   const { outOfBounds, DEEPEST } = require(PARAMS);
   assert.equal(DEEPEST, 8);
   for (const [text, deep] of [
@@ -630,12 +629,12 @@ test("a text nested more than 8 levels deep is refused before JSON.parse meets i
     assert.equal(r.status, 2, `${said}\n${r.stderr.slice(0, 600)}`);
     assert.equal(first(r.stderr), `easybrandkit: ${said}`);
     const { ms, rss } = JSON.parse(fs.readFileSync(log, "utf8"));
-    assert.ok(ms < SHAPE_MS, `${said}: ${ms} ms`);
+    assert.ok(ms < REFUSAL_MS, `${said}: ${ms} ms`);
     assert.ok(rss < 512 * 1048576, `${said}: ${rss} bytes`);
   }
 });
 
-test("an object of more than 64 members is refused before JSON.parse meets it, by the same pass, which counts the colons on its first level: 5.2 million members in 60 MB are refused within 5 s of the thread's own time, room for a slow runner, and a heap of 256 MB, where JSON.parse and the check of each member took 27 s and 1.56 GB, and an object of 64 members is still read", () => {
+test("an object of more than 64 members is refused before JSON.parse meets it, by the same pass, which counts the colons on its first level: 5.2 million members in 60 MB are refused within 3 s of the thread's time and a heap of 256 MB, where JSON.parse and the check of each member took 27 s and 1.56 GB, and an object of 64 members is still read", () => {
   const { outOfBounds, MEMBERS: MOST } = require(PARAMS);
   assert.equal(MOST, 64);
   const object = (n) => `{${Array.from({ length: n }, (_, i) => `"m${i}": {"a": 1, "b": [1, 2], "c": "x:y"}`).join(", ")}}`;
@@ -658,7 +657,7 @@ test("an object of more than 64 members is refused before JSON.parse meets it, b
     assert.equal(r.status, 2, r.stderr.slice(0, 600));
     assert.equal(first(r.stderr), `easybrandkit: --params ${asNamed(file)} holds more than 64 members, more than any parameters have`);
     const { ms, rss } = JSON.parse(fs.readFileSync(log, "utf8"));
-    assert.ok(ms < SHAPE_MS, `${ms} ms`);
+    assert.ok(ms < REFUSAL_MS, `${ms} ms`);
     assert.ok(rss < 512 * 1048576, `${rss} bytes`);
   } finally {
     fs.rmSync(file, { force: true });
@@ -996,27 +995,73 @@ test("on an NTFS disk by ntfs-3g, which keeps a removed open file under a hidden
   }
 });
 
-// Whether this system makes a user namespace with other users mapped, in
-// which root may give a file to user 1, as the next test needs: a desktop
-// with ranges in /etc/subuid and /etc/subgid and GitHub's runners make one,
-// a container or a system that blocks such namespaces does not.
-function otherUserHere() {
-  if (process.platform !== "linux") return false;
-  const probe = path.join(dir, "userns-probe");
-  const r = spawnSync("unshare", ["--user", "--map-auto", "--map-root-user", process.execPath, "-e", `const fs = require("node:fs"); fs.writeFileSync(${JSON.stringify(probe)}, ""); fs.chownSync(${JSON.stringify(probe)}, 1, 1);`], { encoding: "utf8", timeout: 60000, killSignal: "SIGKILL" });
-  fs.rmSync(probe, { force: true });
-  return r.status === 0;
+// A regular file of another user that this user may read: one of the
+// system's, or, for root, one root gives to user 1; null where none is.
+function otherUsersFile() {
+  if (typeof process.getuid !== "function") return null;
+  if (process.getuid() === 0) {
+    const file = path.join(dir, "root-gave.json");
+    fs.writeFileSync(file, "{}");
+    fs.chownSync(file, 1, 1);
+    return file;
+  }
+  return ["/etc/passwd", "/etc/hosts", "/etc/hostname"].find((file) => {
+    try {
+      fs.accessSync(file, fs.constants.R_OK);
+      const st = fs.lstatSync(file);
+      return st.isFile() && st.uid !== process.getuid();
+    } catch {
+      return false;
+    }
+  }) || null;
 }
 
-test("the rules a file of parameters keeps, a regular file of this user's of 64 MiB at most, hold for the file opened, not only the name looked at: a file of another user put at the name between the look and the open, which ext4 gives the inode number of the one removed, readable by all, is refused and left, in a user namespace where root inside may give a file to another user", { skip: !otherUserHere() && "no user namespace here in which a file can be given to another user" }, (t) => {
+test("the rules a file of parameters keeps hold for the descriptor opened on every run, as where a disk hands a new file a removed one's inode number: a named pipe and another user's file opened at the name in place of the file looked at, given its dev and ino by a preload, are refused for their kind and their owner, and the name is left as it was", { skip: process.platform === "win32" && "named pipes and owners as POSIX has them" }, (t) => {
+  const same = path.join(FIXTURES, "same-ino.js");
+  const run = (job, as) => spawnSync(process.execPath, ["--require", same, CLI, "--params-once", job], { cwd: dir, encoding: "utf8", timeout: 60000, killSignal: "SIGKILL", env: { ...env, SAME_INO_NAME: job, SAME_INO_AS: as } });
+  // A named pipe made at the name.
+  const piped = write("same-ino-fifo.json", { url: "acme.com" });
+  const r = run(piped, "fifo");
+  assert.equal(r.status, 2, r.stderr);
+  assert.equal(r.stderr, `easybrandkit: --params-once ${asNamed(piped)} is a named pipe, not a file, and ${asNamed(piped)} was left as it was\n`);
+  assert.ok(fs.lstatSync(piped).isFIFO());
+  // Another user's file, opened in the place of the one looked at.
+  const theirs = otherUsersFile();
+  if (!theirs) {
+    t.diagnostic("no file of another user that this user may read here: the owner is not tried");
+    return;
+  }
+  const job = write("same-ino-owner.json", { url: "acme.com" });
+  const before = fs.readFileSync(job);
+  const o = run(job, theirs);
+  assert.equal(o.status, 2, o.stderr);
+  assert.equal(o.stderr, `easybrandkit: --params-once ${asNamed(job)} belongs to another user: easybrandkit reads parameters only from a file of the user it runs as, and ${asNamed(job)} was left as it was\n`);
+  assert.ok(fs.readFileSync(job).equals(before));
+});
+
+// Why no user namespace can be made here in which root gives a file to
+// another user, or null where one can: unshare --map-auto maps this user's
+// subordinate ids, and root there needs CAP_CHOWN, which Ubuntu 24.04's
+// AppArmor rule for unprivileged user namespaces takes away, as on
+// GitHub's ubuntu-24.04 runners, where the chown failed with EPERM.
+function noOtherUser() {
+  if (process.platform !== "linux") return "user namespaces are Linux's";
+  const probe = path.join(dir, "userns-probe");
+  const r = spawnSync("unshare", ["--user", "--map-auto", "--map-root-user", process.execPath, "-e", "const fs = require('node:fs'); const f = process.argv[1]; fs.writeFileSync(f, ''); try { fs.chownSync(f, 1, 1); } finally { fs.rmSync(f); }", probe], { encoding: "utf8", timeout: 60000, killSignal: "SIGKILL" });
+  fs.rmSync(probe, { force: true });
+  if (r.error) return `unshare could not be run here (${r.error.code})`;
+  if (r.status === 0) return null;
+  const said = r.stderr.split("\n").map((line) => line.trim()).find((line) => /^(unshare|Error):/.test(line)) || `exit ${r.status}`;
+  return `no user namespace here in which root may give a file to another user: ${said.replace(` '${probe}'`, "").slice(0, 160)}`;
+}
+
+test("the rules a file of parameters keeps, a regular file of this user's of 64 MiB at most, hold for the file opened, not only the name looked at: a file of another user, readable to all, put at the name between the look and the open, which ext4 gives the inode number of the one removed, is refused for its owner and left, in a user namespace where root inside may give a file to another user", { skip: noOtherUser() || false }, (t) => {
   const folder = path.join(dir, "other-user");
   fs.mkdirSync(folder);
   const job = path.join(folder, "job.json");
   fs.writeFileSync(job, JSON.stringify({ url: "acme.com" }));
   // Before the run opens the name: the file removed and made again, until
-  // the new one has the number of the one removed, made readable by every
-  // user, 0644, whatever the umask, so the open succeeds and the rules of
-  // the file opened refuse it, and given to user 1.
+  // the new one has the number of the one removed, given to user 1.
   const hook = path.join(folder, "hook.js");
   const marks = path.join(folder, "reused");
   fs.writeFileSync(hook, `"use strict";
@@ -1036,6 +1081,8 @@ fs.openSync = function (name, ...rest) {
       }
       fs.renameSync(name, name + "." + i);
     }
+    // Readable to all, whatever the umask there, so the kit opens it and
+    // the rule of the owner on the descriptor opened is what refuses it.
     fs.chmodSync(name, 0o644);
     fs.chownSync(name, 1, 1);
   }
@@ -1259,7 +1306,7 @@ test("params.js says at its top what a kit gives it, (a) to (h), so another kit 
   assert.ok(cli.includes(").map((message) => oneLine(removedWords(message, form)));"));
 });
 
-test("anything but an object at the top of the parameters is refused at once, and the whole text holds at most 65,536 values, before JSON.parse: the verify's five shapes of 60 MB, a list of 20 million empty objects, an object holding 5.2 million members, one holding such a list, a list of 30 million numbers and an object holding one, and a string of 30 million escaped quotes, are each refused in words within 5 s of the thread's own time, room for a slow runner, and a heap of 256 MB, where they took up to 22 s and 1.9 GB", () => {
+test("anything but an object at the top of the parameters is refused at once, and the whole text holds at most 65,536 values, before JSON.parse: the verify's five shapes of 60 MB, a list of 20 million empty objects, an object holding 5.2 million members, one holding such a list, a list of 30 million numbers and an object holding one, and a string of 30 million escaped quotes, are each refused in words within 3 s of the thread's time and a heap of 256 MB, where they took up to 22 s and 1.9 GB, and the pass over the quotes walks them with a handful of calls of indexOf", () => {
   const { outOfBounds, VALUES } = require(PARAMS);
   assert.equal(VALUES, 65536);
   // The values JSON.parse makes: 65,536 are taken, one more is not.
@@ -1288,17 +1335,32 @@ test("anything but an object at the top of the parameters is refused at once, an
     assert.equal(r.status, 2, `${name}\n${r.stderr.slice(0, 600)}`);
     assert.equal(r.stderr, `easybrandkit: ${stdin} ${words}\n`, name);
     const { ms, rss } = JSON.parse(fs.readFileSync(log, "utf8"));
-    assert.ok(ms < SHAPE_MS, `${name}: ${ms} ms`);
+    assert.ok(ms < REFUSAL_MS, `${name}: ${ms} ms`);
     assert.ok(rss < 512 * 1048576, `${name}: ${rss} bytes`);
   }
-  // The pass itself over 30 million escaped quotes, in this process:
-  // within 2 s of the thread's own time, where it takes about a tenth of a
-  // second on a desktop of 2026.
+  // The pass itself over 30 million escaped quotes, in this process. It
+  // walks the string from its first backslash, where going from quote to
+  // quote by indexOf took a call for each quote and 0.4 s to 0.55 s: the
+  // calls are counted, as that work does not change with the machine, and
+  // the pass is held within a second of the thread's own time (0.15 s on
+  // an EPYC 7453, 0.27 s on GitHub's ubuntu-22.04 runner).
   const quotes = `{"url": "${'\\"'.repeat(30e6)}"}`;
   const before = process.threadCpuUsage();
   assert.equal(outOfBounds(quotes), null);
   const spent = process.threadCpuUsage(before);
-  assert.ok((spent.user + spent.system) / 1000 < PASS_MS, `the pass: ${(spent.user + spent.system) / 1000} ms`);
+  assert.ok((spent.user + spent.system) / 1000 < 1000, `the pass: ${(spent.user + spent.system) / 1000} ms`);
+  const { indexOf } = String.prototype;
+  let calls = 0;
+  String.prototype.indexOf = function (...args) {
+    calls++;
+    return indexOf.apply(this, args);
+  };
+  try {
+    assert.equal(outOfBounds(quotes), null);
+  } finally {
+    String.prototype.indexOf = indexOf;
+  }
+  assert.ok(calls < 10, `the pass called indexOf ${calls} times`);
   // 30 million escaped quotes in a string: passed over within the bound,
   // and the value then refused as the address it cannot be.
   fs.rmSync(log, { force: true });
@@ -1306,7 +1368,7 @@ test("anything but an object at the top of the parameters is refused at once, an
   assert.equal(r.status, 2, r.stderr.slice(0, 600));
   assert.equal(first(r.stderr), `easybrandkit: The address given is 30000000 bytes, longer than the 8192 easybrandkit reads: ${'"'.repeat(100)}...`);
   const { ms, rss } = JSON.parse(fs.readFileSync(log, "utf8"));
-  assert.ok(ms < SHAPE_MS, `escaped quotes: ${ms} ms`);
+  assert.ok(ms < REFUSAL_MS, `escaped quotes: ${ms} ms`);
   assert.ok(rss < 512 * 1048576, `escaped quotes: ${rss} bytes`);
 });
 
