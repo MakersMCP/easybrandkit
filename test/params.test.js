@@ -35,6 +35,14 @@ delete env.MAKERSMCP_REFUSE_ADDRESSES;
 const noChrome = `No Chrome, Chromium, Edge or Brave found: CHROME_PATH is ${NO_CHROME}, and there is nothing there. Point CHROME_PATH at the program of a Chrome, Chromium, Edge or Brave that runs, or unset it.`;
 const HOW = 'give the parameters as one JSON object, like {"url": "https://acme.com", "out": "brand/acme"}';
 const MADE_SAID = "made: the test stops the run before any work";
+// The most of its own thread's time a run may take to refuse a shape of
+// 60 MB, and the pass over one may take in this process, by
+// process.threadCpuUsage(), never by the clock: far below what JSON.parse
+// took for those shapes (9 s to 27 s), with room for a runner of two slow
+// cores, where a desktop of 2026 takes about half a second for a run and a
+// tenth of one for the pass (kit lessons 8.17).
+const SHAPE_MS = 5000;
+const PASS_MS = 2000;
 
 const first = (text) => String(text).split("\n")[0];
 const write = (name, value) => {
@@ -46,6 +54,7 @@ const write = (name, value) => {
 // characters, as lib/params.js cuts it, which a long TMPDIR makes a test's
 // paths reach.
 const asNamed = (file) => require(PARAMS).cut(file);
+const escapedRe = (text) => text.replace(/[.*+?^${}()|[\]\\/]/g, "\\$&");
 
 // The kit as a program, in the test's folder, with no browser it could
 // start: each preload is loaded before it.
@@ -179,7 +188,8 @@ test("with any of the three spellings nothing else stands on the command line: w
   ]) {
     const r = kit(argv, { input: "{}" });
     assert.equal(r.status, 2, r.stderr);
-    assert.equal(r.stderr, `easybrandkit: ${flag} takes nothing else on the command line, and ${named} with it: put every option in the parameters\n`);
+    const left = flag === "--params-once" ? `, and ${asNamed(file)} was left as it was` : "";
+    assert.equal(r.stderr, `easybrandkit: ${flag} takes nothing else on the command line, and ${named} with it: put every option in the parameters${left}\n`);
   }
   assert.ok(fs.existsSync(file));
   for (const [argv, said] of [
@@ -187,7 +197,7 @@ test("with any of the three spellings nothing else stands on the command line: w
     [["--params", "--json"], "--params needs a value: the file that holds the parameters, or \"-\" to read them from stdin"],
     [["--params-once"], "--params-once needs a value: a file that holds the parameters"],
     [["--params-once="], "--params-once needs a value: a file that holds the parameters"],
-    [["--params-once", "-"], "--params-once takes a file, which it removes once read; --params - reads the parameters from stdin"],
+    [["--params-once", "-"], "--params-once takes a file, which it removes once it takes the parameters; --params - reads the parameters from stdin"],
   ]) {
     const r = kit(argv, { input: "{}" });
     assert.equal(r.status, 2, r.stderr);
@@ -274,7 +284,7 @@ test("--params - is refused with exit 2 past 64 MiB on stdin, when stdin has not
   assert.match(tty.stdout, /easybrandkit: --params - reads the parameters from stdin, and stdin is a terminal here: pipe them in, or give them in a file with --params-once or --params\r?\n/);
 });
 
-test("--params-once and --params read only a regular file of the user who runs the kit, opened without following a link and without waiting: a link, a folder, a named pipe, a file past 64 MiB, a missing one and another user's are refused with exit 2 before any read, and left as they were", (t) => {
+test("--params-once and --params read only a regular file of the user who runs the kit, opened without following a link and without waiting: a link, a folder, a named pipe, a file past 64 MiB, a missing one and another user's are refused with exit 2 before any read, and left as they were, as a refusal of --params-once says", (t) => {
   const good = write("good.json", { url: "acme.com" });
   const link = path.join(dir, "params-link.json");
   fs.symlinkSync(good, link);
@@ -285,21 +295,45 @@ test("--params-once and --params read only a regular file of the user who runs t
   const big = path.join(dir, "params-big.json");
   fs.closeSync(fs.openSync(big, "w"));
   fs.truncateSync(big, 64 * 1048576 + 1);
-  for (const flag of ["--params-once", "--params"]) {
-    for (const [file, said] of [
-      [link, "is a link: give the file itself, which a link could lead away from"],
-      [folder, "is a folder, not a file"],
-      [fifo, "is a named pipe, not a file"],
-      [big, `holds ${64 * 1048576 + 1} bytes, more than the 64 MiB any parameters may hold`],
-    ]) {
-      const r = kit([flag, file]);
-      assert.equal(r.signal, null, `${flag} ${file}: held`);
-      assert.equal(r.status, 2, `${flag} ${file}: ${r.stderr}`);
-      assert.equal(first(r.stderr), `easybrandkit: ${flag} ${asNamed(file)} ${said}`);
+  // A loop of links on the way to a name, and a folder on the way that
+  // this user may not enter, which keeps nothing from root.
+  const loop = path.join(dir, "params-loop");
+  fs.symlinkSync(loop, loop);
+  const root = typeof process.getuid === "function" && process.getuid() === 0;
+  const locked = root ? null : path.join(dir, "params-locked");
+  if (locked) {
+    fs.mkdirSync(locked);
+    fs.writeFileSync(path.join(locked, "params.json"), "{}");
+    fs.chmodSync(locked, 0o000);
+  }
+  try {
+    for (const flag of ["--params-once", "--params"]) {
+      for (const [file, said] of [
+        [link, "is a link: give the file itself, which a link could lead away from"],
+        [folder, "is a folder, not a file"],
+        [fifo, "is a named pipe, not a file"],
+        [big, `holds ${64 * 1048576 + 1} bytes, more than the 64 MiB any parameters may hold`],
+      ]) {
+        const r = kit([flag, file]);
+        assert.equal(r.signal, null, `${flag} ${file}: held`);
+        assert.equal(r.status, 2, `${flag} ${file}: ${r.stderr}`);
+        assert.equal(first(r.stderr), `easybrandkit: ${flag} ${asNamed(file)} ${said}${flag === "--params-once" ? `, and ${asNamed(file)} was left as it was` : ""}`);
+      }
+      // A file that is not there, or that no name of a path can give, as
+      // one under a file or one of a name too long: nothing to leave or
+      // remove.
+      const missing = kit([flag, path.join(dir, "no-params.json")]);
+      assert.equal(missing.status, 2, missing.stderr);
+      assert.equal(first(missing.stderr), `easybrandkit: Cannot read ${asNamed(path.join(dir, "no-params.json"))}: no such file`);
+      for (const [file, said] of [[path.join(good, "params.json"), "no such file"], ["p".repeat(5000), "its name is too long"], [path.join(loop, "params.json"), "its path goes round through links"], ...(locked ? [[path.join(locked, "params.json"), "permission denied"]] : [])]) {
+        const r = kit([flag, file]);
+        assert.equal(r.status, 2, r.stderr);
+        assert.equal(r.stderr, `easybrandkit: Cannot read ${asNamed(file)}: ${said}\n`);
+      }
     }
-    const missing = kit([flag, path.join(dir, "no-params.json")]);
-    assert.equal(missing.status, 2, missing.stderr);
-    assert.equal(first(missing.stderr), `easybrandkit: Cannot read ${asNamed(path.join(dir, "no-params.json"))}: no such file`);
+  } finally {
+    // Opened again, so the test's folder can be removed whatever failed.
+    if (locked) fs.chmodSync(locked, 0o755);
   }
   for (const f of [link, good, folder, fifo, big]) assert.ok(fs.lstatSync(f), f);
   assert.ok(fs.lstatSync(link).isSymbolicLink());
@@ -314,7 +348,7 @@ test("--params-once and --params read only a regular file of the user who runs t
     const mine = write("mine.json", { url: "acme.com" });
     const r = kit([flag, mine], { preload: [other], env: { OTHER_UID: String(process.getuid() + 1) } });
     assert.equal(r.status, 2, r.stderr);
-    assert.equal(first(r.stderr), `easybrandkit: ${flag} ${asNamed(mine)} belongs to another user: easybrandkit reads parameters only from a file of the user it runs as`);
+    assert.equal(first(r.stderr), `easybrandkit: ${flag} ${asNamed(mine)} belongs to another user: easybrandkit reads parameters only from a file of the user it runs as${flag === "--params-once" ? `, and ${asNamed(mine)} was left as it was` : ""}`);
     assert.ok(fs.existsSync(mine));
   }
   // And a file of another user of this machine, where it has one this user
@@ -334,22 +368,32 @@ test("--params-once and --params read only a regular file of the user who runs t
   for (const flag of ["--params-once", "--params"]) {
     const r = kit([flag, theirs]);
     assert.equal(r.status, 2, r.stderr);
-    assert.equal(first(r.stderr), `easybrandkit: ${flag} ${asNamed(theirs)} belongs to another user: easybrandkit reads parameters only from a file of the user it runs as`);
+    assert.equal(first(r.stderr), `easybrandkit: ${flag} ${asNamed(theirs)} belongs to another user: easybrandkit reads parameters only from a file of the user it runs as${flag === "--params-once" ? `, and ${asNamed(theirs)} was left as it was` : ""}`);
   }
   assert.ok(fs.existsSync(theirs));
 });
 
-test("a --params-once file that cannot be removed refuses the run with exit 2 before any work, and one swapped for another while it is opened or read is not read or not removed", (t) => {
+test("a --params-once file that cannot be removed refuses the run with exit 2 before any work, and one swapped for another while it is opened, or between the read and the removal, is not read or not removed: the file there is left as it was, and the refusal says so", (t) => {
   const swap = path.join(FIXTURES, "swap.js");
   for (const at of ["open", "close"]) {
     const file = write(`swap-${at}.json`, { url: "acme.com" });
     const other = write(`swap-${at}-other.json`, { url: "other.example" });
-    const r = kit(["--params-once", file], { preload: [swap], env: { SWAP_AT: at, SWAP_FROM: other, SWAP_TO: file } });
+    const r = made(["--params-once", file], { preload: [swap], env: { SWAP_AT: at, SWAP_FROM: other, SWAP_TO: file } });
     assert.equal(r.status, 2, r.stderr);
-    assert.equal(first(r.stderr), at === "open" ? `easybrandkit: --params-once ${asNamed(file)} changed while it was opened, so it is not read` : `easybrandkit: --params-once ${asNamed(file)} changed while it was read, so it is not removed, and the run is refused`);
-    // What was put in its place is left as it is.
+    assert.equal(first(r.stderr), at === "open" ? `easybrandkit: --params-once ${asNamed(file)} changed while it was opened, so it is not read, and ${asNamed(file)} was left as it was` : `easybrandkit: --params-once ${asNamed(file)} changed while it was read, so the run is refused, and ${asNamed(file)} was left as it was`);
+    // What was put in its place is left as it is, and no work was done.
     assert.match(fs.readFileSync(file, "utf8"), /other\.example/);
+    assert.equal(r.stdout, "");
+    assert.equal(r.call, null, "no work began");
   }
+  // One taken away between the read and the removal: the run is refused,
+  // with nothing left to say was left.
+  const gone = write("swap-gone.json", { url: "acme.com" });
+  const taken = made(["--params-once", gone], { preload: [swap], env: { SWAP_AT: "close", SWAP_FROM: "", SWAP_TO: gone } });
+  assert.equal(taken.status, 2, taken.stderr);
+  assert.equal(taken.stderr, `easybrandkit: --params-once ${asNamed(gone)} was taken away while it was read, so the run is refused\n`);
+  assert.equal(taken.stdout, "");
+  assert.equal(taken.call, null, "no work began");
   // A named pipe swapped in as it is opened is not waited on, and a link
   // swapped in then is not followed.
   for (const kind of ["pipe", "link"]) {
@@ -360,7 +404,7 @@ test("a --params-once file that cannot be removed refuses the run with exit 2 be
     const r = kit(["--params-once", file], { preload: [swap], env: { SWAP_AT: "open", SWAP_FROM: other, SWAP_TO: file } });
     assert.equal(r.signal, null, `${kind}: held`);
     assert.equal(r.status, 2, r.stderr);
-    assert.equal(first(r.stderr), kind === "pipe" ? `easybrandkit: --params-once ${asNamed(file)} changed while it was opened, so it is not read` : `easybrandkit: Cannot read ${asNamed(file)}: it is a link`);
+    assert.equal(first(r.stderr), `${kind === "pipe" ? `easybrandkit: --params-once ${asNamed(file)} changed while it was opened, so it is not read` : `easybrandkit: Cannot read ${asNamed(file)}: it is a link`}, and ${asNamed(file)} was left as it was`);
   }
   // Where a folder's mode keeps no file from being removed (root, Windows,
   // a disk that keeps no modes, as Docker Desktop's bind mounts), no file
@@ -392,7 +436,7 @@ test("a --params-once file that cannot be removed refuses the run with exit 2 be
   try {
     const r = made(["--params-once", file]);
     assert.equal(r.status, 2, r.stderr);
-    assert.equal(first(r.stderr), `easybrandkit: --params-once ${asNamed(file)} could not be removed (permission denied), and the run is refused: --params-once removes its file before any other work, so give one in a folder you may write to, or keep the file with --params`);
+    assert.equal(first(r.stderr), `easybrandkit: --params-once ${asNamed(file)} could not be removed (permission denied), so the run is refused, and ${asNamed(file)} was left as it was: --params-once removes its file once it takes the parameters, so give one in a folder you may write to, or keep the file with --params`);
     assert.equal(r.call, null, "no work began");
     assert.ok(fs.existsSync(file));
     assert.ok(!fs.existsSync(out));
@@ -403,17 +447,18 @@ test("a --params-once file that cannot be removed refuses the run with exit 2 be
 
 test("a refusal before any work is its one line on stderr after a run made with the parameters, in each spelling and for a spelling refused itself, and comes with the usage of the flags after a run made with flags, which a person types", () => {
   const file = (name) => write(name, { url: "acme.com", wat: 1 });
-  for (const [argv, input, said] of [
+  for (const [argv, input, said, json] of [
     [["--params", "-"], JSON.stringify({ url: "acme.com", wat: 1 }), "Unknown option: --wat"],
-    [["--params-once", file("usage-once.json")], "", "Unknown option: --wat"],
+    [["--params", "-"], JSON.stringify({ url: "acme.com", wat: 1, json: true }), "Unknown option: --wat", true],
+    [["--params-once", file("usage-once.json")], "", `Unknown option: --wat, and ${asNamed(path.join(dir, "usage-once.json"))} was left as it was`],
     [["--params", file("usage-kept.json")], "", "Unknown option: --wat"],
     [["--params"], "", '--params needs a value: the file that holds the parameters, or "-" to read them from stdin'],
-    [["--params-once", "-"], "", "--params-once takes a file, which it removes once read; --params - reads the parameters from stdin"],
+    [["--params-once", "-"], "", "--params-once takes a file, which it removes once it takes the parameters; --params - reads the parameters from stdin"],
   ]) {
     const r = kit(argv, { input });
     assert.equal(r.status, 2, r.stderr);
     assert.equal(r.stderr, `easybrandkit: ${said}\n`, argv.join(" "));
-    assert.equal(r.stdout, "");
+    assert.equal(r.stdout, json ? `${JSON.stringify({ ok: false, error: said })}\n` : "");
   }
   for (const argv of [["acme.com", "--wat"], ["--wat", "acme.com"]]) {
     const r = kit(argv);
@@ -423,7 +468,7 @@ test("a refusal before any work is its one line on stderr after a run made with 
   }
 });
 
-test("a --params-once file is gone before the run looks at the folder it saves in and before it starts its first program", (t) => {
+test("a --params-once file whose parameters the kit takes is gone before the run looks at any name on the disk, the folder it saves in and the browser among them, and before it starts its first program", (t) => {
   if (process.platform === "win32") return t.skip("a shell script stands in for the browser");
   // A browser that ends at once, so the run starts it and stops.
   const browser = path.join(dir, "quick-browser");
@@ -431,15 +476,870 @@ test("a --params-once file is gone before the run looks at the folder it saves i
   const out = path.join(dir, "looked", "kit");
   const file = write("looked.json", { url: "http://127.0.0.1:9/", out });
   const log = path.join(dir, "looked.log");
-  const r = kit(["--params-once", file], { preload: [path.join(FIXTURES, "looked.js")], env: { CHROME_PATH: browser, LOOKED_WATCH: file, LOOKED_OUT: out, LOOKED_LOG: log } });
+  const r = kit(["--params-once", file], { preload: [path.join(FIXTURES, "spawned.js")], env: { CHROME_PATH: browser, SPAWNED_WATCH: file, SPAWNED_LOG: log } });
   assert.equal(r.status, 1, r.stderr);
   assert.match(r.stderr, /ended before it answered/);
+  assert.ok(r.stderr.endsWith(`, and ${asNamed(file)} was removed.\n`), r.stderr);
   const lines = fs.readFileSync(log, "utf8").trim().split("\n");
-  // The folder looked at, and the browser started.
-  assert.ok(lines.some((l) => / l?statSync /.test(l)), lines.join("\n"));
+  // The folder it saves in looked at, and the browser looked for and
+  // started: each once the file was gone.
+  assert.ok(lines.some((l) => / (existsSync|statSync|lstatSync|mkdirSync) /.test(l) && l.includes(JSON.stringify(path.join(dir, "looked")))), lines.join("\n"));
+  assert.ok(lines.some((l) => / (existsSync|statSync|lstatSync|accessSync|realpathSync) /.test(l) && l.includes(JSON.stringify(browser))), lines.join("\n"));
   assert.ok(lines.some((l) => / spawn /.test(l)), lines.join("\n"));
   assert.deepEqual(lines.filter((l) => !l.startsWith("gone ")), []);
   assert.ok(!fs.existsSync(file));
+});
+
+test("a check of the world comes once a --params-once file is gone, and its refusal, or the failure of the run, says the file was removed: a MAKERSMCP_REFUSE_ADDRESSES that does not parse, an --out that is a file and one that holds files but no kit, and a browser that cannot be found, on stderr and in JSON", () => {
+  const top = path.join(dir, "world");
+  fs.mkdirSync(path.join(top, "full"), { recursive: true });
+  fs.writeFileSync(path.join(top, "full", "notes.txt"), "mine");
+  fs.writeFileSync(path.join(top, "afile"), "mine");
+  let n = 0;
+  for (const json of [false, true]) {
+    for (const [object, more, status, said] of [
+      [{ url: "acme.com" }, { MAKERSMCP_REFUSE_ADDRESSES: "nope" }, 2, 'MAKERSMCP_REFUSE_ADDRESSES holds "nope", which is neither an IP address nor a range such as 10.0.0.0/8, so nothing was read. Give IP addresses and ranges parted by commas, or leave it empty.'],
+      [{ url: "acme.com", out: "afile" }, {}, 1, "afile is a file, not a folder. Pick a folder with --out."],
+      [{ url: "acme.com", out: "full" }, {}, 1, "full is not empty and holds no earlier brand kit. Pick another folder with --out."],
+      [{ url: "acme.com", out: "kit" }, {}, 1, noChrome],
+    ]) {
+      const file = path.join(top, `job-${++n}.json`);
+      fs.writeFileSync(file, JSON.stringify({ ...object, json }));
+      // The same parameters kept by --params: the same words, and the file
+      // there.
+      const kept = kit(["--params", file], { cwd: top, env: more });
+      assert.equal(kept.status, status, kept.stderr);
+      assert.equal(kept.stderr, `easybrandkit: ${said}\n`);
+      assert.ok(fs.existsSync(file));
+      const r = kit(["--params-once", file], { cwd: top, env: more });
+      assert.equal(r.status, status, r.stderr);
+      const words = `${said.slice(0, -1)}, and ${asNamed(file)} was removed.`;
+      assert.equal(r.stderr, `easybrandkit: ${words}\n`);
+      assert.equal(r.stdout, json ? `${JSON.stringify({ ok: false, error: words })}\n` : "");
+      assert.ok(!fs.existsSync(file));
+    }
+  }
+  // The folders the runs looked at are as they were, and none was made.
+  assert.deepEqual(fs.readdirSync(path.join(top, "full")), ["notes.txt"]);
+  assert.equal(fs.readFileSync(path.join(top, "afile"), "utf8"), "mine");
+  assert.deepEqual(fs.readdirSync(top).sort(), ["afile", "full"]);
+});
+
+test("a file --params-once refuses is left as it was, byte for byte, and the refusal says so: the kit's own brand.json, edited by hand, and facts.json, BRAND.md, _brand.yml, FACTS.md, a logo and card.png given there by mistake, a text that is no JSON, no object or nested too deep, a member no option has, a value of another kind or out of bounds and an address of a wrong form, on stderr and in JSON", { timeout: 600000 }, async (t) => {
+  const named = (name) => path.join(dir, name);
+  const cases = [
+    [write("left-empty.json", ""), 2, `--params-once ${asNamed(named("left-empty.json"))} is not JSON: ${HOW}`],
+    [write("left-list.json", "[1]"), 2, `--params-once ${asNamed(named("left-list.json"))} holds a list, not one JSON object: ${HOW}`],
+    [write("left-deep.json", `{"out": ${"[".repeat(8)}"kit"${"]".repeat(8)}}`), 2, `--params-once ${asNamed(named("left-deep.json"))} is nested more than 8 levels deep, deeper than any parameters go`],
+    [write("left-member.json", { url: "acme.com", wat: 1 }), 2, "Unknown option: --wat"],
+    [write("left-help.json", { help: true }), 2, "--help is not an option of the parameters; see easybrandkit --help"],
+    [write("left-kind.json", { url: "acme.com", facts: "yes" }), 2, '--facts takes true or false, not "yes"'],
+    [write("left-timeout.json", { url: "acme.com", timeout: 5 }), 2, "--timeout takes 30 to 600 seconds"],
+    // A refusal that ends with a value cut after 100 characters: the words
+    // come after its dots, all three kept.
+    [write("left-cut.json", { url: "a".repeat(9000) }), 2, `The address given is 9000 bytes, longer than the 8192 easybrandkit reads: ${"a".repeat(100)}...`],
+    // An address of a wrong form, refused as a run refuses it, with exit 1.
+    [write("left-form.json", { url: "ftp://acme.com" }), 1, "Not a web address: ftp://acme.com"],
+  ];
+  // The kit's own files, of a kit made from a site of the test's own, as an
+  // assistant could give one of them by mistake.
+  if (noBrowser) t.diagnostic(`the kit's own files are not tried: ${noBrowser}`);
+  else {
+    const page = '<!doctype html><html><head><title>Acme</title></head><body><header><a href="/"><svg xmlns="http://www.w3.org/2000/svg" width="120" height="30"><rect width="120" height="30" fill="rgb(255,0,0)"/></svg></a></header><main><h1>Acme makes boards</h1><p>Acme ships boards to 40 countries.</p><a class="button" href="/start" style="background:rgb(0,0,255);color:#fff;padding:10px">Start</a></main></body></html>';
+    const server = http.createServer((req, res) => (req.url === "/robots.txt" ? res.writeHead(404).end() : res.writeHead(200, { "content-type": "text/html" }).end(page))).listen(0, "127.0.0.1");
+    await once(server, "listening");
+    t.after(() => server.close());
+    const out = path.join(dir, "left-kit");
+    const run = await runAsync(["--params", "-"], { input: JSON.stringify({ url: `http://127.0.0.1:${server.address().port}/`, out, facts: true, "no-stores": true }), env: { MAKERSMCP_REFUSE_ADDRESSES: "" } });
+    assert.equal(run.status, 0, run.stderr);
+    // brand.json with its name changed, as a reader edits it.
+    const brand = path.join(out, "brand.json");
+    const edited = JSON.parse(fs.readFileSync(brand, "utf8"));
+    edited.name = "Acme, as we call it";
+    fs.writeFileSync(brand, `${JSON.stringify(edited, null, 2)}\n`);
+    // A JSON file's refusal is that of its first member.
+    const refusalOf = (file) => {
+      const member = Object.keys(JSON.parse(fs.readFileSync(file, "utf8")))[0];
+      return member === "help" || member === "version" ? `--${member} is not an option of the parameters; see easybrandkit --${member}` : `Unknown option: --${member}`;
+    };
+    for (const name of ["brand.json", "facts.json"]) cases.push([path.join(out, name), 2, refusalOf(path.join(out, name))]);
+    for (const name of ["BRAND.md", "_brand.yml", "FACTS.md", "logo-01.svg"]) cases.push([path.join(out, name), 2, `--params-once ${asNamed(path.join(out, name))} is not JSON: ${HOW}`]);
+    // Pictures are no UTF-8 text, as JSON is.
+    for (const name of ["card.png", "logo-01.png"]) cases.push([path.join(out, name), 2, `--params-once ${asNamed(path.join(out, name))} is not UTF-8 text: ${HOW}`]);
+  }
+  for (const [file, status, said] of cases) {
+    const before = fs.readFileSync(file);
+    const r = kit(["--params-once", file]);
+    assert.equal(r.status, status, `${file}: ${r.stderr}`);
+    const left = `, and ${asNamed(file)} was left as it was`;
+    assert.equal(first(r.stderr), `easybrandkit: ${said.endsWith(".") && !said.endsWith("...") ? `${said.slice(0, -1)}${left}.` : `${said}${left}`}`);
+    assert.ok(fs.readFileSync(file).equals(before), `${file} changed`);
+  }
+  // Asked for JSON, the refusal on stdout says so too.
+  for (const [object, status, said] of [[{ json: true, url: "acme.com", wat: 1 }, 2, "Unknown option: --wat"], [{ json: true, url: "ftp://acme.com" }, 1, "Not a web address: ftp://acme.com"]]) {
+    const asked = write(`left-json-${status}.json`, object);
+    const r = kit(["--params-once", asked]);
+    assert.equal(r.status, status, r.stderr);
+    assert.deepEqual(JSON.parse(r.stdout), { ok: false, error: `${said}, and ${asNamed(asked)} was left as it was` });
+    assert.ok(fs.existsSync(asked));
+  }
+});
+
+test("a --params-once run that fails once it took its parameters says the file was removed, on stderr and in JSON", () => {
+  for (const json of [false, true]) {
+    const file = write(`removed-${json}.json`, { url: "acme.com", out: path.join(dir, `removed-${json}`), json });
+    const r = kit(["--params-once", file]);
+    assert.equal(r.status, 1, r.stderr);
+    const said = `${noChrome.slice(0, -1)}, and ${asNamed(file)} was removed.`;
+    assert.equal(r.stderr, `easybrandkit: ${said}\n`);
+    assert.equal(r.stdout, json ? `${JSON.stringify({ ok: false, error: said })}\n` : "");
+    assert.ok(!fs.existsSync(file));
+  }
+});
+
+test("a text nested more than 8 levels deep is refused before JSON.parse meets it, by one pass that skips each string with its escapes: 60 MB of brackets is refused within 5 s of the thread's own time, room for a slow runner, and a heap of 256 MB, where JSON.parse took 15 s and 3.2 GB, and as much inside a string passes that pass", () => {
+  const { outOfBounds, DEEPEST } = require(PARAMS);
+  assert.equal(DEEPEST, 8);
+  for (const [text, deep] of [
+    // Eight levels are taken, nine are not.
+    [`{"a": ${"[".repeat(7)}1${"]".repeat(7)}}`, false],
+    [`{"a": ${"[".repeat(8)}1${"]".repeat(8)}}`, true],
+    // A bracket inside a string, as after an escaped quote or an escaped
+    // backslash, or in a member's name, is no level.
+    [`{"a": "${"[".repeat(20)}"}`, false],
+    [`{"a": "\\\\\\"${"[".repeat(20)}"}`, false],
+    [`{"a\\"${"[".repeat(20)}": 1}`, false],
+    // A string that ends after an escaped backslash, or two, ends there.
+    [`{"a": "\\\\", "b": ${"[".repeat(8)}1${"]".repeat(8)}}`, true],
+    [`{"a": "x\\\\\\\\", "b": ${"[".repeat(8)}1${"]".repeat(8)}}`, true],
+    // Many on one level are one level.
+    [`[${"{}, ".repeat(100)}{}]`, false],
+    // A string with no end, which JSON.parse refuses.
+    [`{"a": "${"[".repeat(20)}`, false],
+  ]) assert.equal(outOfBounds(text), deep ? "nested" : null, text);
+  // Through the kit, in a process of its own with a heap of 256 MB.
+  const used = path.join(FIXTURES, "used.js");
+  const log = path.join(dir, "deep-used.json");
+  for (const [text, said] of [
+    [`{"url": ${"[".repeat(30e6)}${"]".repeat(30e6)}}`, "What --params - read on stdin is nested more than 8 levels deep, deeper than any parameters go"],
+    [JSON.stringify({ url: `${"[".repeat(30e6)}${"]".repeat(30e6)}` }), `The address given is 60000000 bytes, longer than the 8192 easybrandkit reads: ${"[".repeat(100)}...`],
+  ]) {
+    fs.rmSync(log, { force: true });
+    const r = kit(["--params", "-"], { input: text, node: ["--max-old-space-size=256"], preload: [used], env: { USED_LOG: log } });
+    assert.equal(r.signal, null, said);
+    assert.equal(r.status, 2, `${said}\n${r.stderr.slice(0, 600)}`);
+    assert.equal(first(r.stderr), `easybrandkit: ${said}`);
+    const { ms, rss } = JSON.parse(fs.readFileSync(log, "utf8"));
+    assert.ok(ms < SHAPE_MS, `${said}: ${ms} ms`);
+    assert.ok(rss < 512 * 1048576, `${said}: ${rss} bytes`);
+  }
+});
+
+test("an object of more than 64 members is refused before JSON.parse meets it, by the same pass, which counts the colons on its first level: 5.2 million members in 60 MB are refused within 5 s of the thread's own time, room for a slow runner, and a heap of 256 MB, where JSON.parse and the check of each member took 27 s and 1.56 GB, and an object of 64 members is still read", () => {
+  const { outOfBounds, MEMBERS: MOST } = require(PARAMS);
+  assert.equal(MOST, 64);
+  const object = (n) => `{${Array.from({ length: n }, (_, i) => `"m${i}": {"a": 1, "b": [1, 2], "c": "x:y"}`).join(", ")}}`;
+  assert.equal(outOfBounds(object(64)), null);
+  assert.equal(outOfBounds(object(65)), "members");
+  // A list's members, the members of an object inside, and a colon in a
+  // string or a name are not counted.
+  assert.equal(outOfBounds(`[${Array.from({ length: 100 }, () => '{"a": 1}').join(", ")}]`), null);
+  assert.equal(outOfBounds(`{"a": "${":".repeat(100)}", "b": {${Array.from({ length: 100 }, (_, i) => `"n${i}": 1`).join(", ")}}, "c\\":${":".repeat(100)}": 1}`), null);
+  // Through the kit, in a process of its own with a heap of 256 MB.
+  const file = path.join(dir, "members.json");
+  const parts = [];
+  for (let i = 0; i < 5.2e6; i++) parts.push(`"${i.toString(36).padStart(5, "0")}":123`);
+  fs.writeFileSync(file, `{${parts.join(",")}}`);
+  parts.length = 0;
+  const log = path.join(dir, "members-used.json");
+  try {
+    const r = kit(["--params", file], { node: ["--max-old-space-size=256"], preload: [path.join(FIXTURES, "used.js")], env: { USED_LOG: log } });
+    assert.equal(r.signal, null);
+    assert.equal(r.status, 2, r.stderr.slice(0, 600));
+    assert.equal(first(r.stderr), `easybrandkit: --params ${asNamed(file)} holds more than 64 members, more than any parameters have`);
+    const { ms, rss } = JSON.parse(fs.readFileSync(log, "utf8"));
+    assert.ok(ms < SHAPE_MS, `${ms} ms`);
+    assert.ok(rss < 512 * 1048576, `${rss} bytes`);
+  } finally {
+    fs.rmSync(file, { force: true });
+  }
+  // 64 members are read, here one member given again and again, as
+  // JSON.parse keeps the last; 65 are not.
+  const many = (n) => `{"url": "acme.com"${', "out": "kit"'.repeat(n - 1)}}`;
+  const at = made(["--params", "-"], { input: many(64) });
+  assert.equal(at.status, 1, at.stderr);
+  assert.equal(at.call.dir, "kit");
+  const over = runParams(many(65));
+  assert.equal(over.status, 2, over.stderr);
+  assert.equal(over.stderr, "easybrandkit: What --params - read on stdin holds more than 64 members, more than any parameters have\n");
+});
+
+// A reader of stdin, a pipe that does not wait, in a process of its own: it
+// starts after the ms of its first argument, then takes 4 KiB each time the
+// ms of its second have passed, and prints how much it took.
+const SLOW_READER = `
+const fs = require("node:fs");
+const [start, every] = process.argv.slice(1).map(Number);
+const buf = Buffer.alloc(4096);
+const pause = new Int32Array(new SharedArrayBuffer(4));
+let got = 0;
+Atomics.wait(pause, 0, 0, start);
+for (;;) {
+  let n;
+  try {
+    n = fs.readSync(0, buf, 0, buf.length, null);
+  } catch (err) {
+    if (err.code !== "EAGAIN") throw err;
+    Atomics.wait(pause, 0, 0, every);
+    continue;
+  }
+  if (!n) break;
+  got += n;
+  Atomics.wait(pause, 0, 0, every);
+}
+process.stdout.write(String(got));
+`;
+
+test("writeAll, which the last words before a signal ends the run go through, writes all of a text into a pipe that is full while its reader takes what is there, and gives up once the reader has taken nothing for its wait", { skip: process.platform === "win32" && "named pipes" }, async () => {
+  const { writeAll } = require(PARAMS);
+  const fifo = path.join(dir, "write-all-fifo");
+  assert.equal(spawnSync("mkfifo", [fifo]).status, 0);
+  const { O_RDONLY, O_WRONLY, O_NONBLOCK } = fs.constants;
+  const reader = fs.openSync(fifo, O_RDONLY | O_NONBLOCK);
+  const writer = fs.openSync(fifo, O_WRONLY | O_NONBLOCK);
+  // The pipe filled first, as a reader busy elsewhere leaves it.
+  let filled = 0;
+  for (;;) {
+    try {
+      filled += fs.writeSync(writer, Buffer.alloc(4096, 0x2e));
+    } catch (err) {
+      if (err.code !== "EAGAIN") throw err;
+      break;
+    }
+  }
+  // Nobody reads: it gives up once its wait is over, and holds no longer.
+  const started = Date.now();
+  assert.equal(writeAll(writer, "words", 300), false);
+  assert.ok(Date.now() - started < 5000, `${Date.now() - started} ms`);
+  // A reader that reads slowly gets every byte, though it takes it longer
+  // than the wait, here 1 s, as the wait starts again with each write that
+  // went: 4 KiB every 20 ms take it about 1.4 s.
+  const child = spawn(process.execPath, ["-e", SLOW_READER, "100", "20"], { stdio: [reader, "pipe", "inherit"] });
+  fs.closeSync(reader);
+  let took = "";
+  child.stdout.on("data", (d) => (took += d));
+  const ended = new Promise((resolve) => child.on("close", resolve));
+  const text = "w".repeat(200000);
+  const began = Date.now();
+  let wrote;
+  let spent;
+  try {
+    wrote = writeAll(writer, text, 1000);
+    spent = Date.now() - began;
+  } finally {
+    // The reader ends once the pipe is closed, whatever writeAll did.
+    fs.closeSync(writer);
+  }
+  assert.equal(wrote, true);
+  assert.ok(spent > 1000, `${spent} ms`);
+  assert.equal(await ended, 0);
+  assert.equal(Number(took), filled + text.length);
+});
+
+// What becomes of a --params-once file, and of what takes its name, when it
+// changes at each moment of a run: after the read, after take(), before
+// the run renames it aside, once it is aside, and right before the private
+// name is removed. Each case is a change (test/fixtures/swap.js SWAP_HOW)
+// at a moment (SWAP_AT), and what the run then does: its exit code, the
+// words of its refusal after the file's name, where it refuses, and what
+// the name holds after. A run that took its parameters and removed the file
+// goes on to its work, which stops at once here, as no browser is found,
+// and exits with 1.
+const REMOVAL = (() => {
+  // The file as the kit's words name it, cut past 100 characters, which a
+  // long TMPDIR makes a test's paths reach.
+  const left = (file) => `, and ${asNamed(file)} was left as it was`;
+  const changed = "changed while it was read, so the run is refused";
+  const linked = "has another name too, a hard link or the short DOS name Windows gives a long name on NTFS, which would keep the parameters once this name went, so the run is refused";
+  const anew = ": write the parameters to a new file, or keep this one with --params";
+  const rewritten = "was changed while it was read, so the run is refused";
+  const gone = "was taken away while it was read, so the run is refused";
+  const cases = [];
+  for (const at of ["close", "take", "aside", "look", "unlink"]) {
+    const before = ["close", "take", "aside"].includes(at);
+    for (const how of ["rename", "recreate", "fifo", "link", "folder"]) {
+      // What a change at the name makes of it after: once the file is
+      // aside, the name is free, and the run removes the file it read.
+      if (!before) cases.push([at, how, 1, null, how]);
+      else if (how === "folder" && at === "aside") cases.push([at, how, 2, (file) => new RegExp(`^${escapedRe(changed)}, and what was at its name was left under the name \\.${escapedRe(path.basename(file))}\\.params-[0-9a-f]{32} beside it, as it could not be linked back \\(permission denied\\)$`), "aside"]);
+      else cases.push([at, how, 2, (file) => `${changed}${left(file)}`, how]);
+    }
+    if (at !== "unlink") {
+      cases.push([at, "hardlink", 2, (file) => `${linked}${left(file)}${anew}`, "kept"]);
+      cases.push([at, "rewrite", 2, (file) => `${rewritten}${left(file)}`, "rewritten"]);
+      cases.push([at, "remove", 2, () => gone, "nothing"]);
+    }
+  }
+  // A change of mode, which changes the file's change time and no byte of
+  // it, before the removal looks at it.
+  for (const at of ["close", "take"]) cases.push([at, "chmod", 2, (file) => `${rewritten}${left(file)}`, "original"]);
+  // A disk that will not let the run look at the file aside, or remove it:
+  // the refusal says so, and what is aside is left there, or put back.
+  cases.push(["look", "fail:EACCES", 2, (file) => new RegExp(`^could not be looked at once moved aside \\(permission denied\\), so the run is refused, and what was at its name was left under the name \\.${escapedRe(path.basename(file))}\\.params-[0-9a-f]{32} beside it$`), "aside-file"]);
+  cases.push(["unlink", "fail:EBUSY", 2, (file) => `could not be removed (it is in use), so the run is refused${left(file)}: --params-once removes its file once it takes the parameters, so give one in a folder you may write to, or keep the file with --params`, "original"]);
+  // A name taken again while the file was aside, which the file read cannot
+  // be put back over: left at its private name, which the refusal gives.
+  cases.push(["look", "rewrite,take", 2, (file) => new RegExp(`^${escapedRe(rewritten)}, and what was at its name was left under the name \\.${escapedRe(path.basename(file))}\\.params-[0-9a-f]{32} beside it, as the name was taken again meanwhile$`), "taken"]);
+  // Out of reach of any look: a change to the private name in the instant
+  // between the look and the removal, as a rewrite, goes with the file.
+  cases.push(["unlink", "rewrite", 1, null, "nothing"]);
+  // The file aside taken away in the instant before its removal, or
+  // before its link back: no word of a file left there.
+  cases.push(["unlink", "remove", 2, () => gone, "nothing"]);
+  cases.push(["look,link", "rewrite;remove", 2, () => gone, "nothing"]);
+  // A disk without hard links, FAT or exFAT, which refuses the link back
+  // (EPERM on Linux; Windows's ERROR_INVALID_FUNCTION comes as EISDIR):
+  // the file left at its private name, in words true there.
+  for (const code of ["EPERM", "EISDIR"]) cases.push(["look,link", `rewrite;fail:${code}`, 2, (file) => new RegExp(`^${escapedRe(rewritten)}, and what was at its name was left under the name \\.${escapedRe(path.basename(file))}\\.params-[0-9a-f]{32} beside it, as it could not be linked back \\(the disk takes no hard links, as FAT and exFAT disks do not\\)$`), "aside-text"]);
+  // A signal in the instant of the removal, as Ctrl-C or a supervisor
+  // sends one: the removal ends first, then the run ends by the signal,
+  // with nothing left under a private name.
+  for (const at of ["aside", "look", "unlink"]) cases.push([at, "signal", "SIGTERM", null, "nothing"]);
+  return cases;
+})();
+
+// Each case of REMOVAL in `folder`, given what that disk can make (`can`, a
+// Set of the changes it takes), each checked as it says.
+function removals(folder, can) {
+  const swap = path.join(FIXTURES, "swap.js");
+  const object = { url: "acme.com" };
+  const text = '{"url": "new.example"}';
+  let n = 0;
+  for (const [at, kind, status, words, after] of REMOVAL) {
+    const [how, code = ""] = kind.split(":");
+    if (!how.split(/[;,]/).every((h) => can.has(h))) continue;
+    const file = path.join(folder, `job-${++n}.json`);
+    fs.writeFileSync(file, JSON.stringify(object));
+    const other = path.join(folder, `other-${n}.json`);
+    if (how === "rename") fs.writeFileSync(other, JSON.stringify({ url: "other.example" }));
+    if (how === "link") fs.writeFileSync(other, "{}");
+    const label = `${at} ${kind}`;
+    const r = kit(["--params-once", file], { cwd: folder, preload: [swap], env: { SWAP_AT: at, SWAP_HOW: how, SWAP_CODE: code, SWAP_FROM: other, SWAP_TO: file, SWAP_TEXT: text } });
+    if (status === "SIGTERM") {
+      assert.deepEqual([r.status, r.signal], [null, "SIGTERM"], `${label}: ${r.stderr}`);
+      // Held across the removal and sent again once it is over, when no
+      // listener of the kit's is there yet: the run ends by it, saying
+      // nothing, as a run stopped before any work.
+      assert.equal(r.stderr, "", label);
+    } else {
+      assert.equal(r.signal, null, `${label}: held`);
+      assert.equal(r.status, status, `${label}: ${r.stderr}`);
+    }
+    if (words) {
+      const said = words(file);
+      const line = r.stderr.replace(/\n$/, "");
+      const prefix = `easybrandkit: --params-once ${asNamed(file)} `;
+      assert.ok(line.startsWith(prefix), `${label}: ${line}`);
+      if (said instanceof RegExp) assert.match(line.slice(prefix.length), said, label);
+      else assert.equal(line.slice(prefix.length), said, label);
+    } else if (status === 1) assert.equal(r.stderr, `easybrandkit: ${noChrome.slice(0, -1)}, and ${asNamed(file)} was removed.\n`, label);
+    // What the name holds after, and what is left aside.
+    const st = fs.lstatSync(file, { throwIfNoEntry: false });
+    const asides = fs.readdirSync(folder).filter((name) => name.startsWith(`.${path.basename(file)}.params-`));
+    if (["nothing", "aside", "aside-file", "aside-text"].includes(after)) assert.equal(st, undefined, `${label}: the name holds something`);
+    else if (after === "original") assert.deepEqual(JSON.parse(fs.readFileSync(file, "utf8")), object, label);
+    else if (after === "rename") assert.match(fs.readFileSync(file, "utf8"), /other\.example/, label);
+    else if (after === "recreate" || after === "rewritten" || after === "taken") assert.equal(fs.readFileSync(file, "utf8"), text, label);
+    else if (after === "fifo") assert.ok(st.isFIFO(), label);
+    else if (after === "link") assert.ok(st.isSymbolicLink(), label);
+    else if (after === "folder") assert.ok(st.isDirectory(), label);
+    else if (after === "kept") {
+      assert.deepEqual(JSON.parse(fs.readFileSync(file, "utf8")), object, label);
+      assert.deepEqual(JSON.parse(fs.readFileSync(other, "utf8")), object, label);
+    }
+    // Aside: a folder that takes no link, or a file whose name was taken
+    // again; else nothing is left at a private name.
+    assert.equal(asides.length, ["aside", "aside-file", "aside-text", "taken"].includes(after) ? 1 : 0, `${label}: ${asides.join(", ")}`);
+    if (after === "taken" || after === "aside-text") assert.equal(fs.readFileSync(path.join(folder, asides[0]), "utf8"), text, label);
+    if (after === "aside-file") assert.deepEqual(JSON.parse(fs.readFileSync(path.join(folder, asides[0]), "utf8")), object, label);
+  }
+  return n;
+}
+
+test("a --params-once file is removed only as it was read, whatever changes at its name or in it, at each moment of the run, on this disk: before the run moves it aside, what took the name is left and the run refused in true words, and a second name or a rewrite in place refuses it too; once it is aside, what is put at the free name is left alone and the file read removed; what cannot be put back is left aside under the private name the refusal gives; and two runs given one file remove it once", () => {
+  const folder = path.join(dir, "removals");
+  fs.mkdirSync(folder);
+  const n = removals(folder, new Set(["rename", "recreate", "fifo", "link", "folder", "hardlink", "rewrite", "remove", "take", "chmod", "fail", "signal"]));
+  assert.equal(n, REMOVAL.length);
+  // Two runs given one file, at once: one removes it, the other finds it
+  // gone, and nothing is left aside.
+  const both = path.join(folder, "both.json");
+  fs.writeFileSync(both, JSON.stringify({ url: "acme.com" }));
+  const runs = [0, 1].map(() => spawn(process.execPath, [CLI, "--params-once", both], { cwd: folder, env, stdio: ["ignore", "ignore", "pipe"] }));
+  return Promise.all(runs.map((child) => new Promise((resolve) => {
+    let stderr = "";
+    child.stderr.on("data", (d) => (stderr += d));
+    child.on("close", (status) => resolve({ status, stderr }));
+  }))).then((results) => {
+    assert.deepEqual(results.map((x) => x.status).sort(), [1, 2], JSON.stringify(results));
+    assert.equal(results.find((x) => x.status === 1).stderr, `easybrandkit: ${noChrome.slice(0, -1)}, and ${asNamed(both)} was removed.\n`);
+    const refused = results.find((x) => x.status === 2).stderr;
+    assert.ok([`easybrandkit: --params-once ${asNamed(both)} was taken away while it was read, so the run is refused\n`, `easybrandkit: Cannot read ${asNamed(both)}: no such file\n`].includes(refused), refused);
+    assert.ok(!fs.existsSync(both));
+    assert.deepEqual(fs.readdirSync(folder).filter((name) => name.startsWith(".both.json.params-")), []);
+  });
+});
+
+test("the private name a --params-once file is moved aside to is drawn again while a file has it, as rename() would replace that file, and where every draw meets one the run is refused and the file left", () => {
+  const random = path.join(FIXTURES, "random.js");
+  const hex = "ab".repeat(16);
+  for (const [times, status] of [[1, 1], [99, 2]]) {
+    const folder = path.join(dir, `drawn-${times}`);
+    fs.mkdirSync(folder);
+    const job = path.join(folder, "job.json");
+    fs.writeFileSync(job, JSON.stringify({ url: "acme.com" }));
+    // A file of someone's at the first name drawn.
+    const theirs = path.join(folder, `.job.json.params-${hex}`);
+    fs.writeFileSync(theirs, "theirs");
+    const r = kit(["--params-once", job], { cwd: folder, preload: [random], env: { RANDOM_HEX: hex, RANDOM_TIMES: String(times) } });
+    assert.equal(r.status, status, r.stderr);
+    assert.equal(fs.readFileSync(theirs, "utf8"), "theirs");
+    if (status === 1) {
+      assert.equal(r.stderr, `easybrandkit: ${noChrome.slice(0, -1)}, and ${asNamed(job)} was removed.\n`);
+      assert.ok(!fs.existsSync(job));
+    } else {
+      assert.equal(r.stderr, `easybrandkit: --params-once ${asNamed(job)} could not be moved aside to be removed, so the run is refused, and ${asNamed(job)} was left as it was\n`);
+      assert.ok(fs.existsSync(job));
+    }
+  }
+});
+
+test("the private name a --params-once file is moved aside to stays within every disk's bound of a name, the file's own name in it cut to 32 bytes of UTF-8 at a character: a name of 217 bytes and one of 253 are removed, and the private name of each, left aside where the name was taken again, holds the start of the name, 73 bytes at most", () => {
+  const folder = path.join(dir, "long-names");
+  fs.mkdirSync(folder);
+  const object = { url: "acme.com" };
+  const swap = path.join(FIXTURES, "swap.js");
+  // 53 and 62 clapper boards of 4 bytes each, and 20 characters of 3.
+  for (const [name, start] of [[`${"\u{1F3AC}".repeat(53)}.json`, "\u{1F3AC}".repeat(8)], [`${"\u{1F3AC}".repeat(62)}.json`, "\u{1F3AC}".repeat(8)], [`${"\u5b57".repeat(20)}.json`, "\u5b57".repeat(10)]]) {
+    const job = path.join(folder, name);
+    fs.writeFileSync(job, JSON.stringify(object));
+    const r = kit(["--params-once", job], { cwd: folder });
+    assert.equal(r.status, 1, `${Buffer.byteLength(name)} bytes: ${r.stderr}`);
+    assert.equal(r.stderr, `easybrandkit: ${noChrome.slice(0, -1)}, and ${asNamed(job)} was removed.\n`);
+    assert.deepEqual(fs.readdirSync(folder), []);
+    // Left aside, as where the name was taken again meanwhile.
+    fs.writeFileSync(job, JSON.stringify(object));
+    const kept = kit(["--params-once", job], { cwd: folder, preload: [swap], env: { SWAP_AT: "look", SWAP_HOW: "rewrite,take", SWAP_TO: job } });
+    assert.equal(kept.status, 2, kept.stderr);
+    const asides = fs.readdirSync(folder).filter((x) => x !== name);
+    assert.equal(asides.length, 1, asides.join(", "));
+    assert.match(asides[0], new RegExp(`^\\.${start}\\.params-[0-9a-f]{32}$`, "u"));
+    assert.ok(Buffer.byteLength(asides[0]) <= 73, asides[0]);
+    assert.ok(kept.stderr.includes(`under the name ${asides[0]} beside it, as the name was taken again meanwhile`), kept.stderr);
+    for (const x of fs.readdirSync(folder)) fs.rmSync(path.join(folder, x));
+  }
+});
+
+test("on an NTFS disk by ntfs-3g, which keeps a removed open file under a hidden name until it is closed, a --params-once file is removed as on any other, with nothing left behind once the run is over, and each change at each moment of the run is met as there", { skip: ["mkntfs", "ntfs-3g", "fusermount"].some((tool) => spawnSync("sh", ["-c", `command -v ${tool}`]).status !== 0) && "mkntfs, ntfs-3g or fusermount is not on this system" }, (t) => {
+  const image = path.join(dir, "ntfs.img");
+  const mount = path.join(dir, "ntfs");
+  fs.mkdirSync(mount);
+  fs.closeSync(fs.openSync(image, "w"));
+  fs.truncateSync(image, 24 * 1048576);
+  const formatted = spawnSync("mkntfs", ["-F", "-f", "-Q", image], { encoding: "utf8" });
+  assert.equal(formatted.status, 0, formatted.stderr);
+  const mounted = spawnSync("ntfs-3g", ["-o", `uid=${process.getuid()},gid=${process.getgid()}`, image, mount], { encoding: "utf8" });
+  if (mounted.status !== 0) {
+    t.skip(`ntfs-3g could not mount the image here: ${mounted.stderr.trim()}`);
+    return;
+  }
+  // Whether the image is mounted at `mount`, as the system's table says.
+  const isMounted = () => fs.readFileSync("/proc/self/mountinfo", "utf8").split("\n").some((line) => (line.split(" ")[4] || "").replace(/\\([0-7]{3})/g, (_, octal) => String.fromCharCode(parseInt(octal, 8))) === mount);
+  try {
+    // A plain run: the file removed, and no hidden name left after.
+    const job = path.join(mount, "job.json");
+    fs.writeFileSync(job, JSON.stringify({ url: "acme.com" }));
+    const r = kit(["--params-once", job], { cwd: mount });
+    assert.equal(r.status, 1, r.stderr);
+    assert.equal(r.stderr, `easybrandkit: ${noChrome.slice(0, -1)}, and ${asNamed(job)} was removed.\n`);
+    assert.deepEqual(fs.readdirSync(mount), []);
+    // Each change at each moment, of those this disk can make: ntfs-3g
+    // mounted without its permissions keeps no mode, so a chmod changes
+    // nothing there, and it may make no named pipe.
+    const can = new Set(["rename", "recreate", "link", "folder", "hardlink", "rewrite", "remove", "take", "fail", "signal"]);
+    const fifo = path.join(mount, "fifo-probe");
+    if (spawnSync("mkfifo", [fifo]).status === 0) {
+      can.add("fifo");
+      fs.rmSync(fifo);
+    }
+    const n = removals(mount, can);
+    assert.ok(n >= REMOVAL.length - 7, `${n} cases`);
+    assert.deepEqual(fs.readdirSync(mount).filter((name) => name.startsWith(".fuse_hidden")), []);
+    // A long name with the short DOS name Windows gives one, which ntfs-3g
+    // counts as a second name: refused in words true there, and left.
+    const python = spawnSync("python3", ["-c", "import os; os.setxattr"]).status === 0;
+    if (python) {
+      const long = path.join(mount, "jobparameters.json");
+      fs.writeFileSync(long, JSON.stringify({ url: "acme.com" }));
+      const dosNamed = spawnSync("python3", ["-c", "import os, sys; os.setxattr(sys.argv[1], 'system.ntfs_dos_name', b'JOBPAR~1.JSO', follow_symlinks=False)", long], { encoding: "utf8" });
+      assert.equal(dosNamed.status, 0, dosNamed.stderr);
+      const dos = kit(["--params-once", long], { cwd: mount });
+      assert.equal(dos.status, 2, dos.stderr);
+      assert.equal(dos.stderr, `easybrandkit: --params-once ${asNamed(long)} has another name too, a hard link or the short DOS name Windows gives a long name on NTFS, which would keep the parameters once this name went, so the run is refused, and ${asNamed(long)} was left as it was: write the parameters to a new file, or keep this one with --params\n`);
+      assert.ok(fs.existsSync(long));
+    } else t.diagnostic("no python3 with os.setxattr here: the short DOS name is not tried");
+  } finally {
+    const off = spawnSync("fusermount", ["-u", mount], { encoding: "utf8" });
+    // Unmounted, or the test fails saying so, as a mount left would hold
+    // the test's folder.
+    assert.ok(!isMounted(), `the NTFS image is still mounted at ${mount}: ${off.stderr.trim()}`);
+  }
+});
+
+// Whether this system makes a user namespace with other users mapped, in
+// which root may give a file to user 1, as the next test needs: a desktop
+// with ranges in /etc/subuid and /etc/subgid and GitHub's runners make one,
+// a container or a system that blocks such namespaces does not.
+function otherUserHere() {
+  if (process.platform !== "linux") return false;
+  const probe = path.join(dir, "userns-probe");
+  const r = spawnSync("unshare", ["--user", "--map-auto", "--map-root-user", process.execPath, "-e", `const fs = require("node:fs"); fs.writeFileSync(${JSON.stringify(probe)}, ""); fs.chownSync(${JSON.stringify(probe)}, 1, 1);`], { encoding: "utf8", timeout: 60000, killSignal: "SIGKILL" });
+  fs.rmSync(probe, { force: true });
+  return r.status === 0;
+}
+
+test("the rules a file of parameters keeps, a regular file of this user's of 64 MiB at most, hold for the file opened, not only the name looked at: a file of another user put at the name between the look and the open, which ext4 gives the inode number of the one removed, readable by all, is refused and left, in a user namespace where root inside may give a file to another user", { skip: !otherUserHere() && "no user namespace here in which a file can be given to another user" }, (t) => {
+  const folder = path.join(dir, "other-user");
+  fs.mkdirSync(folder);
+  const job = path.join(folder, "job.json");
+  fs.writeFileSync(job, JSON.stringify({ url: "acme.com" }));
+  // Before the run opens the name: the file removed and made again, until
+  // the new one has the number of the one removed, made readable by every
+  // user, 0644, whatever the umask, so the open succeeds and the rules of
+  // the file opened refuse it, and given to user 1.
+  const hook = path.join(folder, "hook.js");
+  const marks = path.join(folder, "reused");
+  fs.writeFileSync(hook, `"use strict";
+const fs = require("node:fs");
+const open = fs.openSync;
+let done = false;
+fs.openSync = function (name, ...rest) {
+  if (!done && String(name) === ${JSON.stringify(job)}) {
+    done = true;
+    const ino = fs.lstatSync(name).ino;
+    fs.unlinkSync(name);
+    for (let i = 0; i < 200; i++) {
+      fs.writeFileSync(name, '{"url": "theirs.example"}');
+      if (fs.lstatSync(name).ino === ino) {
+        fs.writeFileSync(${JSON.stringify(marks)}, "yes");
+        break;
+      }
+      fs.renameSync(name, name + "." + i);
+    }
+    fs.chmodSync(name, 0o644);
+    fs.chownSync(name, 1, 1);
+  }
+  return open.call(this, name, ...rest);
+};
+`);
+  const r = spawnSync("unshare", ["--user", "--map-auto", "--map-root-user", process.execPath, "--require", hook, CLI, "--params-once", job], { cwd: folder, encoding: "utf8", timeout: 60000, killSignal: "SIGKILL", env });
+  if (!fs.existsSync(marks)) {
+    t.skip("this disk gave the new file another inode number, as tmpfs can: the case is not reached");
+    return;
+  }
+  assert.equal(r.status, 2, r.stderr);
+  assert.equal(r.stderr, `easybrandkit: --params-once ${asNamed(job)} belongs to another user: easybrandkit reads parameters only from a file of the user it runs as, and ${asNamed(job)} was left as it was\n`);
+  assert.ok(fs.existsSync(job));
+});
+
+test("a read that fails is said in words, never in Node's own, a text that is not UTF-8 is refused before any removal, and the stats a file is tied by are bigints, so two file ids that differ past 2 ** 53 are told apart", { skip: process.platform !== "linux" && "reads /proc" }, () => {
+  // /proc's files, which the system will not read as files.
+  for (const [file, said] of [["/proc/self/mem", "it gave an input or output error"], ["/proc/self/pagemap", "it cannot be read as a file"]]) {
+    const r = kit(["--params", file]);
+    assert.equal(r.status, 2, r.stderr);
+    assert.equal(r.stderr, `easybrandkit: Cannot read ${file}: ${said}\n`);
+  }
+  // Latin-1, as a name typed on another system: no name read in its place.
+  const latin = path.join(dir, "latin.json");
+  fs.writeFileSync(latin, Buffer.from('{"url": "caf\xe9.example"}', "latin1"));
+  const r = kit(["--params-once", latin]);
+  assert.equal(r.status, 2, r.stderr);
+  assert.equal(r.stderr, `easybrandkit: --params-once ${asNamed(latin)} is not UTF-8 text: ${HOW}, and ${asNamed(latin)} was left as it was\n`);
+  assert.ok(fs.existsSync(latin));
+  const stdin = kit(["--params", "-"], { input: Buffer.from('{"url": "caf\xe9.example"}', "latin1") });
+  assert.equal(stdin.stderr, `easybrandkit: What --params - read on stdin is not UTF-8 text: ${HOW}\n`);
+  // File ids past 2 ** 53, as NTFS gives, that differ only in their low
+  // bits: one for the name looked at, the next for the file opened.
+  const lie = path.join(dir, "ino-lie.js");
+  const job = write("ino.json", { url: "acme.com" });
+  fs.writeFileSync(lie, `"use strict";
+const fs = require("node:fs");
+const { lstatSync, fstatSync, openSync } = fs;
+let fd = null;
+const big = (st, ino) => { st.ino = typeof st.ino === "bigint" ? ino : Number(ino); return st; };
+fs.openSync = function (name, ...rest) { const got = openSync.call(this, name, ...rest); if (String(name) === ${JSON.stringify(job)}) fd = got; return got; };
+fs.lstatSync = function (name, ...rest) { const st = lstatSync.call(this, name, ...rest); return String(name) === ${JSON.stringify(job)} && st ? big(st, 2n ** 60n + 1n) : st; };
+fs.fstatSync = function (of, ...rest) { const st = fstatSync.call(this, of, ...rest); return of === fd ? big(st, 2n ** 60n + 2n) : st; };
+`);
+  const told = kit(["--params-once", job], { preload: [lie] });
+  assert.equal(told.status, 2, told.stderr);
+  assert.equal(told.stderr, `easybrandkit: --params-once ${asNamed(job)} changed while it was opened, so it is not read, and ${asNamed(job)} was left as it was\n`);
+});
+
+test("a refusal or a run whose reader went away ends with the kit's own exit code and no trace of Node's, stdout's reader or stderr's, as into | true: a refusal of the parameters asked for as JSON, one after flags, the help, the version and a run that failed", async () => {
+  const job = write("pipe-gone.json", { json: true, url: "acme.com", wat: 1 });
+  const failing = write("pipe-gone-run.json", { json: true, url: "acme.com", out: path.join(dir, "pipe-gone-kit") });
+  const gone = (argv, closing) => new Promise((resolve) => {
+    const child = spawn(process.execPath, [CLI, ...argv], { cwd: dir, env, stdio: ["ignore", "pipe", "pipe"] });
+    let stderr = "";
+    if (closing === "stdout") {
+      child.stdout.destroy();
+      child.stderr.on("data", (d) => (stderr += d));
+    } else {
+      child.stderr.destroy();
+      child.stdout.on("data", () => {});
+    }
+    child.on("close", (status) => resolve({ status, stderr }));
+  });
+  for (const [argv, status] of [[["--params-once", job], 2], [["acme.com", "--wat", "--json"], 2], [["--help"], 0], [["--version"], 0], [["--params", failing], 1]]) {
+    for (const closing of ["stdout", "stderr"]) {
+      const r = await gone(argv, closing);
+      assert.equal(r.status, status, `${argv.join(" ")} with ${closing} gone: ${r.stderr}`);
+      assert.doesNotMatch(r.stderr, /Unhandled 'error' event|EPIPE|node:internal/, `${argv.join(" ")} with ${closing} gone`);
+    }
+  }
+});
+
+// Runs the program its arguments name with its stdout on a pipe of 4096
+// bytes, the least Linux gives one, that nobody reads, and prints its exit
+// code and the seconds it took.
+const NEVER_READ = `
+import fcntl, os, subprocess, sys, time
+r, w = os.pipe()
+fcntl.fcntl(w, 1031, 4096)
+began = time.monotonic()
+child = subprocess.Popen(sys.argv[1:], stdin=subprocess.PIPE, stdout=w, stderr=subprocess.DEVNULL)
+os.close(w)
+child.stdin.write(sys.stdin.buffer.read())
+child.stdin.close()
+code = child.wait()
+sys.stdout.write("%d %.1f" % (code, time.monotonic() - began))
+`;
+
+test("a run that ends by its exit code with words still held for a reader that takes none of them ends anyway once the reader has taken nothing for 10 s, as writeAll gives up, with its own exit code", { skip: process.platform !== "linux" && "a pipe's size is set so on Linux" }, (t) => {
+  if (spawnSync("python3", ["-c", "import fcntl"]).status !== 0) return t.skip("no python3 here to make a small pipe");
+  // A refusal of an address of 8 KB, asked for as JSON, into a pipe of
+  // 4 KB nobody reads.
+  const url = `ftp://${"a".repeat(8100)}`;
+  const r = spawnSync("python3", ["-c", NEVER_READ, process.execPath, CLI, "--params", "-"], { cwd: dir, encoding: "utf8", timeout: 60000, killSignal: "SIGKILL", env, input: JSON.stringify({ url, json: true }) });
+  const [status, seconds] = r.stdout.split(" ").map(Number);
+  assert.equal(status, 1, r.stdout + r.stderr);
+  assert.ok(seconds >= 9 && seconds < 30, `${seconds} s`);
+});
+
+test("a write to stdout that fails ends the run with its own exit code and no trace of Node's: a terminal gone (EIO), as a pty closed on its other side gives, for a refusal, the help and the version, and a full disk (ENOSPC), as /dev/full gives, for the same; the help and the version that could not be printed say so and exit 1, and a refusal keeps its 2", { skip: (process.platform !== "linux" && "/dev/full and a pty") || (spawnSync("python3", ["-c", "import os; os.openpty"]).status !== 0 && "no python3 to open a pty") }, () => {
+  const job = write("write-fails.json", { json: true, url: "acme.com", wat: 1 });
+  // A pty whose other side is closed before the kit starts: every write
+  // to it fails with EIO.
+  const GONE = "import os, subprocess, sys\nm, s = os.openpty()\nos.close(m)\np = subprocess.Popen(sys.argv[1:], stdin=subprocess.DEVNULL, stdout=s, stderr=subprocess.PIPE)\nos.close(s)\nerr = p.stderr.read()\nsys.stderr.buffer.write(err)\nsys.exit(p.wait() & 255)\n";
+  const cases = (code) => [[["--params", job], 2, "easybrandkit: Unknown option: --wat\n"], [["--help"], 1, `easybrandkit: The help could not be printed (${code}).\n`], [["--version"], 1, `easybrandkit: The version could not be printed (${code}).\n`]];
+  for (const [argv, status, said] of cases("EIO")) {
+    const r = spawnSync("python3", ["-c", GONE, process.execPath, CLI, ...argv], { cwd: dir, encoding: "utf8", timeout: 60000, env });
+    assert.equal(r.status, status, `${argv.join(" ")} on a terminal gone: ${r.stderr}`);
+    assert.equal(r.stderr, said, `${argv.join(" ")} on a terminal gone`);
+  }
+  // /dev/full, where every write fails with ENOSPC.
+  for (const [argv, status, said] of cases("ENOSPC")) {
+    const full = fs.openSync("/dev/full", "w");
+    try {
+      const r = spawnSync(process.execPath, [CLI, ...argv], { cwd: dir, encoding: "utf8", stdio: ["ignore", full, "pipe"], timeout: 60000, env });
+      assert.equal(r.status, status, `${argv.join(" ")} into /dev/full: ${r.stderr}`);
+      assert.equal(r.stderr, said, `${argv.join(" ")} into /dev/full`);
+    } finally {
+      fs.closeSync(full);
+    }
+  }
+});
+
+test("a close of the file of parameters that fails, as on a disk gone, never takes the place of the run's own words: a run with --params and with --params-once goes on, and a refusal keeps its words and what became of the file", () => {
+  const hook = path.join(dir, "close-fails.js");
+  fs.writeFileSync(hook, `"use strict";
+const fs = require("node:fs");
+const { openSync, closeSync } = fs;
+const held = new Set();
+fs.openSync = function (name, ...rest) {
+  const fd = openSync.call(this, name, ...rest);
+  if (/close-fails-[a-z-]+\\.json$/.test(String(name))) held.add(fd);
+  return fd;
+};
+fs.closeSync = function (fd) {
+  closeSync.call(this, fd);
+  if (held.delete(fd)) throw Object.assign(new Error("EIO: i/o error, close"), { code: "EIO", errno: -5, syscall: "close" });
+};
+`);
+  for (const flag of ["--params", "--params-once"]) {
+    const job = write(`close-fails-${flag.slice(2)}.json`, { url: "acme.com", out: path.join(dir, "close-fails-kit") });
+    const r = kit([flag, job], { preload: [hook] });
+    assert.equal(r.status, 1, `${flag}: ${r.stderr}`);
+    assert.equal(r.stderr, flag === "--params" ? `easybrandkit: ${noChrome}\n` : `easybrandkit: ${noChrome.slice(0, -1)}, and ${asNamed(job)} was removed.\n`, flag);
+    assert.equal(fs.existsSync(job), flag === "--params", flag);
+    const wat = write(`close-fails-wat-${flag.slice(2)}.json`, { url: "acme.com", wat: 1 });
+    const refused = kit([flag, wat], { preload: [hook] });
+    assert.equal(refused.status, 2, refused.stderr);
+    assert.equal(refused.stderr, `easybrandkit: Unknown option: --wat${flag === "--params-once" ? `, and ${asNamed(wat)} was left as it was` : ""}\n`);
+    assert.ok(fs.existsSync(wat));
+  }
+});
+
+test("a value cut() cut that ends a sentence keeps its dots, and the sentence its one period after the words of what became of a --params-once file: removed, and left as it was", async () => {
+  const { removedWords, takeParams, paramsForm } = require(PARAMS);
+  const form = { flag: "--params-once", value: "job.json" };
+  assert.equal(removedWords("Not taken: 999....", form), "Not taken: 999..., and job.json was removed.");
+  assert.equal(removedWords("Not taken: 999...", form), "Not taken: 999..., and job.json was removed");
+  assert.equal(removedWords("Not taken.", form), "Not taken, and job.json was removed.");
+  assert.equal(removedWords("Not taken", form), "Not taken, and job.json was removed");
+  const job = write("cut-period.json", { url: "acme.com" });
+  await assert.rejects(takeParams(paramsForm(["--params-once", job], new Set()), () => {
+    throw new Error(`Not taken: ${"9".repeat(100)}....`);
+  }), { message: `Not taken: ${"9".repeat(100)}..., and ${asNamed(job)} was left as it was.` });
+  assert.ok(fs.existsSync(job));
+});
+
+test("params.js says at its top what a kit gives it, (a) to (h), so another kit takes the file as it is but for KIT and HOW: notFile() is given a stat of bigints, spellingAt() keeps the usage from a refusal of the parameters, the kit's own signal listeners come once the parameters are taken, every write error is quiet, writeAll() cannot give up on a blocking descriptor, and main ends by its exit code, never by process.exit() after writing; easybrandkit's main gives and does each", () => {
+  const source = fs.readFileSync(PARAMS, "utf8");
+  const head = source.slice(0, source.indexOf('const fs = require("node:fs");'));
+  // The comment's lines as one text.
+  const flat = head.replace(/\s*\n\/\/\s*/g, " ");
+  for (const item of [
+    "(a) ./errors, exporting ArgumentError(message)",
+    "notFile(stat), what a file is that is no regular file or folder in words, for a stat of bigints (its methods, as isFIFO(), work on one; arithmetic on stat.mode throws)",
+    "(b) paramsForm(argv, valued)",
+    "spellingAt(argv, valued), which tells a run of the parameters even where paramsForm() threw, so its refusal comes without the usage of the flags.",
+    "(c) to takeParams(), a take() that is synchronous",
+    "(d) once takeParams() resolves",
+    "and the kit's own listeners for SIGINT, SIGTERM and SIGHUP, as takeParams() holds those signals across the removal and sends the first that came again once it is over",
+    "(e) every message printed with its control characters escaped",
+    "(f) first thing in main, before any write: listeners for 'error' on process.stdout and process.stderr that throw nothing, so a reader gone (EPIPE), a terminal gone (EIO) or a full disk (ENOSPC) ends the run with its own exit code and no trace of Node's;",
+    "writeAll() cannot give up on a descriptor that stays blocking: a terminal (one stopped by Ctrl-S holds it), a file and a pipe on Windows.",
+    "(g) none of the old API",
+    "(h) main ends by process.exitCode and return, never by process.exit() after writing, which cuts what a pipe has not taken yet (64 KiB);",
+  ]) assert.ok(flat.includes(item), item);
+  assert.ok(flat.indexOf("(g) ") < flat.indexOf("(h) "), "(g) before (h)");
+  // Nothing of easybrandkit's but its name and its example.
+  const rest = source.replace(/^const KIT = .*$/m, "").replace(/^const HOW = .*$/m, "");
+  assert.doesNotMatch(rest, /easybrandkit|brand|logo|acme|chrome|browser|url/i);
+  // (a) The kit's ./errors gives both, notFile() for a stat of bigints.
+  const { ArgumentError, notFile } = require("../skills/easybrandkit/scripts/lib/errors");
+  assert.equal(new ArgumentError("x").exitCode, 2);
+  assert.equal(notFile(fs.lstatSync(dir, { bigint: true })), null);
+  assert.equal(notFile(fs.lstatSync(PARAMS, { bigint: true })), null);
+  // (b), (c), (d), (f), (g) and (h) in main, in that order.
+  const cli = fs.readFileSync(CLI, "utf8");
+  const main = cli.slice(cli.indexOf("async function main() {"), cli.indexOf("\n}\n", cli.indexOf("async function main() {")));
+  const at = (text) => {
+    const i = main.indexOf(text);
+    assert.ok(i >= 0, text);
+    return i;
+  };
+  assert.ok(at('process.stdout.on("error"') < at('process.stderr.on("error"'));
+  assert.ok(at('process.stderr.on("error"') < at("process.stdout.write("));
+  assert.ok(at("spellingAt(argv, VALUED)") < at("paramsForm(argv, VALUED)"));
+  assert.ok(at("paramsForm(argv, VALUED)") < at("await takeParams(form, (object) => {"));
+  assert.ok(at("json = object.json === true;") < at("return build(readObject(object));"));
+  assert.ok(at("await takeParams(form, (object) => {") < at("refusedAddresses();"));
+  assert.ok(at("refusedAddresses();") < at("stopOnSignals(options.json, form);"));
+  assert.ok(at("stopOnSignals(options.json, form);") < at("await makeKit("));
+  assert.doesNotMatch(main, /readParams|fileFate|refusalWords|err\.form|err\.once|process\.exit\(/);
+  assert.ok(cli.includes("if (require.main === module) main().finally(() => endInTime());"));
+  // (h) The last words of a run stopped by a signal, which ends the process
+  // right after, go through writeAll().
+  assert.ok(cli.includes("function say(fd, text) {\n  try {\n    writeAll(fd, text);\n"), "say() writes through writeAll()");
+  // Every message from the removal on goes through removedWords().
+  assert.equal(main.match(/removedWords\(/g).length, 2);
+  assert.ok(cli.includes(").map((message) => oneLine(removedWords(message, form)));"));
+});
+
+test("anything but an object at the top of the parameters is refused at once, and the whole text holds at most 65,536 values, before JSON.parse: the verify's five shapes of 60 MB, a list of 20 million empty objects, an object holding 5.2 million members, one holding such a list, a list of 30 million numbers and an object holding one, and a string of 30 million escaped quotes, are each refused in words within 5 s of the thread's own time, room for a slow runner, and a heap of 256 MB, where they took up to 22 s and 1.9 GB", () => {
+  const { outOfBounds, VALUES } = require(PARAMS);
+  assert.equal(VALUES, 65536);
+  // The values JSON.parse makes: 65,536 are taken, one more is not.
+  assert.equal(outOfBounds(`{"a": [${Array(65534).fill(1).join(",")}]}`), null);
+  assert.equal(outOfBounds(`{"a": [${Array(65535).fill(1).join(",")}]}`), "values");
+  assert.equal(outOfBounds(`{"a": [${Array(32766).fill("{}").join(",")}]}`), null);
+  assert.equal(outOfBounds(`{"a": [${Array(32767).fill("[1]").join(",")}]}`), null);
+  assert.equal(outOfBounds(`{"a": [${Array(32768).fill("[1]").join(",")}]}`), "values");
+  // A comma or a bracket in a string is none.
+  assert.equal(outOfBounds(`{"a": "${",".repeat(70000)}", "b": "${"[{".repeat(40000)}"}`), null);
+  const used = path.join(FIXTURES, "used.js");
+  const log = path.join(dir, "shapes-used.json");
+  const stdin = "What --params - read on stdin";
+  const list = `holds a list, not one JSON object: ${HOW}`;
+  const values = "holds more than 65,536 values, more than any parameters have";
+  for (const [name, make, words] of [
+    ["a list of 20 million empty objects", () => `[${"{},".repeat(20e6 - 1)}{}]`, list],
+    ["an object holding 5.2 million members", () => `{"url": {${Array.from({ length: 5.2e6 }, (_, i) => `"${i.toString(36)}":1`).join(",")}}}`, values],
+    ["an object holding a list of 20 million empty objects", () => `{"url": [${"{},".repeat(20e6 - 1)}{}]}`, values],
+    ["a list of 30 million numbers", () => `[${"1,".repeat(30e6 - 1)}1]`, list],
+    ["an object holding a list of 30 million numbers", () => `{"out": [${"1,".repeat(30e6 - 1)}1]}`, values],
+  ]) {
+    fs.rmSync(log, { force: true });
+    const r = kit(["--params", "-"], { input: make(), node: ["--max-old-space-size=256"], preload: [used], env: { USED_LOG: log } });
+    assert.equal(r.signal, null, name);
+    assert.equal(r.status, 2, `${name}\n${r.stderr.slice(0, 600)}`);
+    assert.equal(r.stderr, `easybrandkit: ${stdin} ${words}\n`, name);
+    const { ms, rss } = JSON.parse(fs.readFileSync(log, "utf8"));
+    assert.ok(ms < SHAPE_MS, `${name}: ${ms} ms`);
+    assert.ok(rss < 512 * 1048576, `${name}: ${rss} bytes`);
+  }
+  // The pass itself over 30 million escaped quotes, in this process:
+  // within 2 s of the thread's own time, where it takes about a tenth of a
+  // second on a desktop of 2026.
+  const quotes = `{"url": "${'\\"'.repeat(30e6)}"}`;
+  const before = process.threadCpuUsage();
+  assert.equal(outOfBounds(quotes), null);
+  const spent = process.threadCpuUsage(before);
+  assert.ok((spent.user + spent.system) / 1000 < PASS_MS, `the pass: ${(spent.user + spent.system) / 1000} ms`);
+  // 30 million escaped quotes in a string: passed over within the bound,
+  // and the value then refused as the address it cannot be.
+  fs.rmSync(log, { force: true });
+  const r = kit(["--params", "-"], { input: quotes, node: ["--max-old-space-size=256"], preload: [used], env: { USED_LOG: log } });
+  assert.equal(r.status, 2, r.stderr.slice(0, 600));
+  assert.equal(first(r.stderr), `easybrandkit: The address given is 30000000 bytes, longer than the 8192 easybrandkit reads: ${'"'.repeat(100)}...`);
+  const { ms, rss } = JSON.parse(fs.readFileSync(log, "utf8"));
+  assert.ok(ms < SHAPE_MS, `escaped quotes: ${ms} ms`);
+  assert.ok(rss < 512 * 1048576, `escaped quotes: ${rss} bytes`);
+});
+
+test("what the system said of a file is told in words, never as a bare code, and a loop of links on a name's way is told from a link at the name", () => {
+  const { why } = require(PARAMS);
+  for (const [code, words] of [
+    ["ENOENT", "no such file"],
+    ["ENOTDIR", "no such file"],
+    ["ENAMETOOLONG", "its name is too long"],
+    ["EACCES", "permission denied"],
+    ["EPERM", "permission denied"],
+    ["EISDIR", "it is a folder"],
+    ["EROFS", "the disk is read-only"],
+    ["EBUSY", "it is in use"],
+    ["EIO", "it gave an input or output error"],
+    ["EMFILE", "too many files are open"],
+    ["ENOSPC", "no space is left on the disk"],
+    ["EXDEV", "the system refused it (EXDEV)"],
+  ]) assert.equal(why(Object.assign(new Error("x"), { code })), words, code);
+  assert.equal(why(Object.assign(new Error("x"), { code: "ELOOP" })), "it is a link");
+  assert.equal(why(Object.assign(new Error("x"), { code: "ELOOP" }), true), "its path goes round through links");
+});
+
+test("a refusal of the file of parameters or of its text, made before the object is read, goes to stderr only, json true or not", () => {
+  for (const text of [`{"json": true, "url": ${"[".repeat(9)}1${"]".repeat(9)}}`, `{"json": true, ${Array.from({ length: 65 }, (_, i) => `"m${i}": 1`).join(", ")}}`, '[{"json": true}]', '{"json": true,']) {
+    const r = runParams(text);
+    assert.equal(r.status, 2, r.stderr);
+    assert.equal(r.stdout, "", text.slice(0, 40));
+    assert.match(r.stderr, /^easybrandkit: What --params - read on stdin /);
+  }
+  // Once the object is read, json true sends a refusal to stdout too.
+  const after = runParams({ json: true, url: "acme.com", wat: 1 });
+  assert.deepEqual(JSON.parse(after.stdout), { ok: false, error: "Unknown option: --wat" });
 });
 
 test("each option's bounds and refusals give the same exit code and the same words through the parameters as through the flags, and a run they let through goes on as far", () => {
@@ -519,8 +1419,9 @@ test("a refusal's example run comes as the parameters' object after a run with t
   assert.throws(() => require("../skills/easybrandkit/scripts/lib/kit").normalizeUrl(" "), (err) => err.message === "Give a website address, for example: easybrandkit acme.com");
 });
 
-test("the address's form is checked with every other value, before any work and before the checks of the world, and refused as a run refuses it, with exit 1, makeKit's words and no usage: build refuses it, from either reader, and a setting that does not parse comes after it", () => {
+test("the address's form is checked with every other value, before any work and before the checks of the world, and refused as a run refuses it, with exit 1, makeKit's words and no usage: build refuses it, from either reader, a setting that does not parse comes after it, and a --params-once file that gives such an address is left as it was", () => {
   const { readArgv, readObject, build } = require(CLI);
+  let n = 0;
   for (const [url, said] of [["ftp://acme.com", "Not a web address: ftp://acme.com"], ["javascript:alert(1)", "Not a web address: javascript:alert(1)"], ["acme example.com", "Not a web address: acme example.com"], ["https://", "Not a web address: https://"], [" ", null]]) {
     for (const [from, r] of [["params", () => readObject({ url })], ["argv", () => readArgv([url])]]) {
       const words = said || `Give a website address, for example: ${from === "params" ? '{"url": "acme.com"}' : "easybrandkit acme.com"}`;
@@ -533,6 +1434,14 @@ test("the address's form is checked with every other value, before any work and 
       assert.equal(run.status, 1, run.stderr);
       assert.equal(run.stderr, `easybrandkit: ${said || `Give a website address, for example: ${input ? '{"url": "acme.com"}' : "easybrandkit acme.com"}`}\n`);
     }
+    // By --params-once: refused before the removal, as take() refuses it,
+    // and the file left as it was, as the refusal says.
+    const file = write(`form-${++n}.json`, { url });
+    const before = fs.readFileSync(file);
+    const once = kit(["--params-once", file], { env: { MAKERSMCP_REFUSE_ADDRESSES: "nope" } });
+    assert.equal(once.status, 1, once.stderr);
+    assert.equal(once.stderr, `easybrandkit: ${said || 'Give a website address, for example: {"url": "acme.com"}'}, and ${asNamed(file)} was left as it was\n`);
+    assert.ok(fs.readFileSync(file).equals(before), url);
   }
   // Help and the version are given whatever the address is.
   assert.equal(build(readArgv(["ftp://acme.com", "--help"])).help, true);
@@ -837,7 +1746,7 @@ test("the last line of a run that stopped is one line, whatever the address give
 const shownFolder = (folder) => folder.replace(/\n/g, " ").replace(/\u202e/g, "?");
 const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
-test("a run stopped by a signal names the folder whose earlier kit it left as it was on its one line, whatever the folder's name holds, on stderr and in its JSON", { skip: process.platform === "win32" && "no POSIX signals, and a shell script stands in for the browser" }, async () => {
+test("a run stopped by a signal names the folder whose earlier kit it left as it was on its one line, whatever the folder's name holds, on stderr and in its JSON, and says a --params-once file was removed", { skip: process.platform === "win32" && "no POSIX signals, and a shell script stands in for the browser" }, async () => {
   // A browser that never answers, so the run waits for it with its part
   // folder made.
   const browser = path.join(dir, "slow-browser");
@@ -845,14 +1754,17 @@ test("a run stopped by a signal names the folder whose earlier kit it left as it
   const out = path.join(dir, "stopped\nzqNEXT: kit\u202e");
   fs.mkdirSync(out);
   fs.writeFileSync(path.join(out, "brand.json"), JSON.stringify({ version: 1, logos: [], screenshots: [] }));
-  for (const json of [false, true]) {
-    const child = spawn(process.execPath, [CLI, "--params", "-"], { cwd: dir, env: { ...env, CHROME_PATH: browser }, stdio: ["pipe", "pipe", "pipe"] });
+  let n = 0;
+  for (const [json, removed] of [[false, false], [true, false], [false, true], [true, true]]) {
+    const object = { url: "http://127.0.0.1:9/", out, ...(json ? { json: true } : {}) };
+    const file = removed ? write(`stopped-${++n}.json`, object) : null;
+    const child = spawn(process.execPath, [CLI, ...(removed ? ["--params-once", file] : ["--params", "-"])], { cwd: dir, env: { ...env, CHROME_PATH: browser }, stdio: ["pipe", "pipe", "pipe"] });
     const closed = once(child, "close");
     let stdout = "";
     let stderr = "";
     child.stdout.on("data", (d) => (stdout += d));
     child.stderr.on("data", (d) => (stderr += d));
-    child.stdin.end(JSON.stringify({ url: "http://127.0.0.1:9/", out, ...(json ? { json: true } : {}) }));
+    child.stdin.end(removed ? "" : JSON.stringify(object));
     const part = () => fs.readdirSync(out).some((name) => name.startsWith(".easybrandkit-part-"));
     for (let waited = 0; waited < 60000 && !part(); waited += 50) await wait(50);
     assert.ok(part(), stderr);
@@ -860,12 +1772,13 @@ test("a run stopped by a signal names the folder whose earlier kit it left as it
     process.kill(child.pid, "SIGINT");
     const [, signal] = await closed;
     assert.equal(signal, "SIGINT", stderr);
-    const message = `stopped by SIGINT. The kit already in ${shownFolder(out)} is as it was.`;
+    const message = `stopped by SIGINT. The kit already in ${shownFolder(out)} is as it was${removed ? `, and ${asNamed(file)} was removed` : ""}.`;
     assert.equal(stderr.trim().split("\n").pop(), `easybrandkit: ${message}`);
     assert.ok(!stderr.split("\n").some((line) => line.startsWith("zqNEXT")), stderr);
     assert.equal(stdout, json ? `${JSON.stringify({ ok: false, error: message })}\n` : "");
     assert.doesNotMatch(stdout + stderr, RAW);
     assert.deepEqual(fs.readdirSync(out), ["brand.json"]);
+    if (removed) assert.ok(!fs.existsSync(file));
   }
 });
 
@@ -953,22 +1866,29 @@ sys.stdout.buffer.write(out)
 sys.exit(child.wait())
 `;
 
-test("a run ends by its exit code once all it printed is written, so a reader that is slow, on a pipe that takes less than the line at once, gets the whole of its JSON line: a refusal of an address of 8 KB, and a run that failed once it had started, whose last line names a CHROME_PATH of 4 KB", { skip: process.platform !== "linux" && "a pipe's size is set so on Linux" }, (t) => {
+test("a run ends by its exit code once all it printed is written, so a reader that is slow, on a pipe that takes less than the line at once, gets the whole of its JSON line: a refusal of an address of 8 KB, given on stdin and by a --params-once file it leaves, and a run that failed once it had started, whose last line names a CHROME_PATH of 4 KB and the --params-once file it removed", { skip: process.platform !== "linux" && "a pipe's size is set so on Linux" }, (t) => {
   if (spawnSync("python3", ["-c", "import fcntl"]).status !== 0) return t.skip("no python3 here to make a small pipe");
-  const slow = (params, more = {}) => spawnSync("python3", ["-c", SLOW_PIPE, process.execPath, CLI, "--params", "-"], { cwd: dir, encoding: "utf8", timeout: 120000, killSignal: "SIGKILL", env: { ...env, ...more }, input: JSON.stringify({ ...params, json: true }) });
+  const slow = (argv, input, more = {}) => spawnSync("python3", ["-c", SLOW_PIPE, process.execPath, CLI, ...argv], { cwd: dir, encoding: "utf8", timeout: 120000, killSignal: "SIGKILL", env: { ...env, ...more }, input });
   // Refused before any work.
   const url = `ftp://${"a".repeat(8100)}`;
-  const refused = slow({ url });
+  const refused = slow(["--params", "-"], JSON.stringify({ url, json: true }));
   assert.equal(refused.status, 1, refused.stderr);
   assert.ok(refused.stdout.length > 8000, `${refused.stdout.length} characters came through`);
   assert.deepEqual(JSON.parse(refused.stdout), { ok: false, error: `Not a web address: ${url}` });
+  const left = write("slow-left.json", { url, json: true });
+  const leftRun = slow(["--params-once", left], "");
+  assert.equal(leftRun.status, 1, leftRun.stderr);
+  assert.deepEqual(JSON.parse(leftRun.stdout), { ok: false, error: `Not a web address: ${url}, and ${asNamed(left)} was left as it was` });
+  assert.ok(fs.existsSync(left));
   // Failed once it had started: a browser named by a path of 4 KB, where
-  // there is nothing, which the last line names.
+  // there is nothing, which the last line names, with the file it removed.
   const chrome = path.join(dir, ...Array(16).fill("c".repeat(250)), "chrome");
-  const failed = slow({ url: "http://127.0.0.1:9/", out: path.join(dir, "slow-kit") }, { CHROME_PATH: chrome });
+  const removed = write("slow-removed.json", { url: "http://127.0.0.1:9/", out: path.join(dir, "slow-kit"), json: true });
+  const failed = slow(["--params-once", removed], "", { CHROME_PATH: chrome });
   assert.equal(failed.status, 1, failed.stderr);
   assert.ok(failed.stdout.length > 4096 + 100, `${failed.stdout.length} characters came through`);
-  assert.deepEqual(JSON.parse(failed.stdout), { ok: false, error: `No Chrome, Chromium, Edge or Brave found: CHROME_PATH is ${chrome}, and there is nothing there. Point CHROME_PATH at the program of a Chrome, Chromium, Edge or Brave that runs, or unset it.` });
+  assert.deepEqual(JSON.parse(failed.stdout), { ok: false, error: `No Chrome, Chromium, Edge or Brave found: CHROME_PATH is ${chrome}, and there is nothing there. Point CHROME_PATH at the program of a Chrome, Chromium, Edge or Brave that runs, or unset it, and ${asNamed(removed)} was removed.` });
+  assert.ok(!fs.existsSync(removed));
 });
 
 test("a refusal of an option on the command line shows the word cut and on one line, where it was printed as typed, escapes and line breaks and all", () => {

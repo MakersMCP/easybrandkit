@@ -22,7 +22,7 @@ const { discardRuns, savedRuns } = require("./lib/run");
 const { killBrowsers } = require("./lib/chrome");
 const { refusedAddresses } = require("./lib/address");
 const { noControls, oneLine, toJson } = require("./lib/text");
-const { spellingAt, paramsForm, readParams, cut, cutJson } = require("./lib/params");
+const { spellingAt, paramsForm, takeParams, removedWords, writeAll, endInTime, cut, cutJson } = require("./lib/params");
 const version = require("./lib/version");
 
 const USAGE = `Usage: easybrandkit <url> [options]
@@ -338,16 +338,22 @@ function summary({ dir: made, kit, facts }) {
 const SIGNALS = ["SIGINT", "SIGTERM", "SIGHUP", ...(process.platform === "win32" ? ["SIGBREAK"] : ["SIGQUIT"])];
 let stopping = false;
 
-// Written at once: a pipe can be asynchronous, and the process ends next.
+// Written whole at once, as a signal ends the process next: a pipe a
+// reader reads slowly refuses a write when it is full, and writeAll writes
+// on until all of it went (lib/params.js). An error but EAGAIN, as when
+// nobody reads any more, ends the writing.
 function say(fd, text) {
   try {
-    fs.writeSync(fd, text);
+    writeAll(fd, text);
   } catch {
     // Nobody is reading.
   }
 }
 
-function stopOnSignals(json) {
+// `form` is the spelling of the parameters the run was made with: a
+// --params-once file is gone by the time a signal is heard here, and the
+// last line says so.
+function stopOnSignals(json, form) {
   for (const signal of SIGNALS) {
     process.on(signal, () => {
       if (stopping) return;
@@ -361,9 +367,11 @@ function stopOnSignals(json) {
       // stdout, as when nobody reads it, so the message names its folder,
       // on the line's one line, whatever the folder's name holds.
       const after = !stopped.length && saved.length > 0;
-      const messages = stopped.length
-        ? stopped.map((run) => `stopped by ${signal}. ${run.earlier ? `The kit already in ${oneLine(run.dir)} is as it was.` : "No kit was saved."}`)
-        : [after ? `stopped by ${signal}, after the new kit was saved in ${oneLine(saved[saved.length - 1].dir)}.` : `stopped by ${signal}. No kit was saved.`];
+      const messages = (
+        stopped.length
+          ? stopped.map((run) => `stopped by ${signal}. ${run.earlier ? `The kit already in ${oneLine(run.dir)} is as it was.` : "No kit was saved."}`)
+          : [after ? `stopped by ${signal}, after the new kit was saved in ${oneLine(saved[saved.length - 1].dir)}.` : `stopped by ${signal}. No kit was saved.`]
+      ).map((message) => oneLine(removedWords(message, form)));
       for (const message of messages) {
         if (json && !after) say(1, JSON.stringify({ ok: false, error: message }) + "\n");
         say(2, `easybrandkit: ${message}\n`);
@@ -394,12 +402,20 @@ let printing = "the output";
 let savedIn = "";
 
 async function main() {
+  // First, before any write: when a write to stdout or stderr fails, the
+  // run goes on to its end and ends with its own exit code, instead of
+  // failing half way in Node's trace of an unhandled error. Touching both
+  // streams also makes a pipe's descriptor not wait, as writeAll() needs to
+  // give up on a reader that never reads (lib/params.js).
   // What is printed comes once the kit is in place: a reader that has gone,
-  // like a pipe into a command that reads none of it, does not turn a run
-  // that ended well into one that exits with an error. Output lost for
-  // another reason, like a full disk, makes the run exit 1 and say so.
+  // like a pipe into a command that reads none of it (EPIPE), does not turn
+  // a run that ended well into one that exits with an error. Output lost
+  // for another reason, like a full disk (ENOSPC) or a terminal gone (EIO),
+  // makes a run that would have ended well exit 1 and say so; a refusal or
+  // a run that failed has said what it came to on stderr, and keeps its
+  // exit code, 2 or 1.
   process.stdout.on("error", (err) => {
-    if (err.code === "EPIPE") return;
+    if (err.code === "EPIPE" || process.exitCode) return;
     process.exitCode = 1;
     const lost = `${printing} could not be printed (${err.code || err.message})`;
     say(2, `easybrandkit: ${savedIn ? `Saved the kit to ${oneLine(savedIn)}, but ${lost}` : lost.charAt(0).toUpperCase() + lost.slice(1)}.\n`);
@@ -414,15 +430,19 @@ async function main() {
   // assistant writes: its refusals come without the usage of the flags.
   const params = spellingAt(argv, VALUED) >= 0;
   let options;
+  let form = null;
   try {
-    // The parameters as one JSON object, read before any other work: a
-    // --params-once file is gone before the folder is looked at or the
-    // browser starts.
-    const form = paramsForm(argv, VALUED);
+    // The parameters as one JSON object, read and taken before any other
+    // work: a --params-once file goes once they are taken, their address's
+    // form among them, before the folder is looked at and before the
+    // browser starts, and stays where the kit refuses them (lib/params.js
+    // takeParams()).
+    form = paramsForm(argv, VALUED);
     if (form) {
-      const object = await readParams(form);
-      json = object.json === true;
-      options = build(readObject(object));
+      options = await takeParams(form, (object) => {
+        json = object.json === true;
+        return build(readObject(object));
+      });
     } else options = build(readArgv(argv));
   } catch (err) {
     // Asked for JSON, a caller reading stdout gets it for a wrong argument
@@ -443,18 +463,25 @@ async function main() {
   printing = options.help ? "the help" : options.version ? "the version" : options.json ? "brand.json" : "the summary";
   if (options.help) return void process.stdout.write(`${USAGE}\n`);
   if (options.version) return void process.stdout.write(`${version}\n`);
+  // From here on a --params-once file is gone, and every last line says so
+  // (removedWords). The checks of the world come now, as the setting below,
+  // the folder, the browser and the network.
   // A MAKERSMCP_REFUSE_ADDRESSES that does not parse is refused as an option
   // that does not is, before any work: no address could be judged by it.
   try {
     refusedAddresses();
   } catch (err) {
     // Its words quote the setting, which can hold what acts on a terminal.
-    if (options.json) process.stdout.write(toJson({ ok: false, error: err.message }) + "\n");
-    process.stderr.write(`easybrandkit: ${oneLine(err.message)}\n`);
+    const message = removedWords(err.message, form);
+    if (options.json) process.stdout.write(toJson({ ok: false, error: message }) + "\n");
+    process.stderr.write(`easybrandkit: ${oneLine(message)}\n`);
     process.exitCode = 2;
     return;
   }
-  stopOnSignals(options.json);
+  // The kit's own listeners of the signals come once the parameters are
+  // taken, as takeParams() holds SIGINT, SIGTERM and SIGHUP across the
+  // removal and sends the first that came again once it is over.
+  stopOnSignals(options.json, form);
   try {
     const result = await makeKit(options.url, {
       dir: options.out,
@@ -472,7 +499,7 @@ async function main() {
     // One line, as a value in it, an address given or a site's words, could
     // add a line that reads as the kit's own or turn the line around.
     const reason = oneLine(err.message).trim();
-    const message = err.earlierKit ? `${reason}${/[.!?]$/.test(reason) ? "" : "."} The kit already in ${oneLine(err.earlierKit)} is as it was.` : reason;
+    const message = oneLine(removedWords(err.earlierKit ? `${reason}${/[.!?]$/.test(reason) ? "" : "."} The kit already in ${oneLine(err.earlierKit)} is as it was.` : reason, form));
     if (options.json) process.stdout.write(JSON.stringify({ ok: false, error: message }) + "\n");
     process.stderr.write(`easybrandkit: ${message}\n`);
     // As above: a pipe read slowly gets the whole of it, an address of
@@ -483,7 +510,8 @@ async function main() {
 
 // Run as a program; required, it gives its readers of options and the check
 // that builds them, as makersmcp's and MakersMCP-Api's tests read them,
-// and the summary.
-if (require.main === module) main();
+// and the summary. The process ends once main's last words are written, or
+// 10 s after the reader last took any of them (lib/params.js endInTime()).
+if (require.main === module) main().finally(() => endInTime());
 
 module.exports = { readArgv, readObject, build, summary, USAGE };
