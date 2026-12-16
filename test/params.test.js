@@ -55,17 +55,12 @@ function kit(argv, { input, env: more = {}, preload = [], cwd = dir, cli = CLI, 
 const runParams = (object, options = {}) => kit(["--params", "-"], { ...options, input: typeof object === "string" ? object : JSON.stringify(object) });
 
 // What the run would have made its kit with, as made.js writes it down, and
-// the run as it ended: null where it ended before. The example a refusal
-// of no address would give, which a run made with the parameters hands
-// makeKit and one made with flags leaves to its default, is apart from the
-// call, as the address and the options are the same both ways.
+// the run as it ended: null where it ended before.
 let madeRuns = 0;
 function made(argv, options = {}) {
   const log = path.join(dir, `made-${++madeRuns}.json`);
   const r = kit(argv, { ...options, preload: [MADE, ...(options.preload || [])], env: { ...(options.env || {}), MADE_LOG: log } });
-  if (!fs.existsSync(log)) return { ...r, call: null };
-  const { example, ...call } = JSON.parse(fs.readFileSync(log, "utf8"));
-  return { ...r, call, example };
+  return { ...r, call: fs.existsSync(log) ? JSON.parse(fs.readFileSync(log, "utf8")) : null };
 }
 
 // A command line's words as the parameters give them: each option by its
@@ -124,9 +119,6 @@ test("the parameters in each of the three spellings run as the same flags do: --
   assert.equal(flags.stderr, `easybrandkit: ${MADE_SAID}\n`);
   const want = { url: "https://acme.com/pricing", dir: "brand/acme", stores: false, facts: true, namedBy: listing, timeLimit: 90000 };
   assert.deepEqual(flags.call, want);
-  // A run with flags leaves makeKit its own example for a refusal of no
-  // address, a command line; one with the parameters hands it the object.
-  assert.equal(flags.example, undefined);
   const params = { url: "https://acme.com/pricing", out: "brand/acme", facts: true, "no-stores": true, timeout: 90, "named-by": listing };
   // One line and a line feed, as makersmcp writes it.
   for (const argv of [["--params", "-"], ["--params=-"]]) {
@@ -134,7 +126,6 @@ test("the parameters in each of the three spellings run as the same flags do: --
     assert.equal(r.status, 1, r.stderr);
     assert.equal(r.stderr, `easybrandkit: ${MADE_SAID}\n`);
     assert.deepEqual(r.call, want);
-    assert.equal(r.example, '{"url": "acme.com"}');
   }
   for (const spelling of ["--params-once", "--params"]) {
     for (const eq of [false, true]) {
@@ -524,8 +515,27 @@ test("a refusal's example run comes as the parameters' object after a run with t
   const json = runParams({ url: "  ", json: true });
   assert.equal(json.status, 1, json.stderr);
   assert.deepEqual(JSON.parse(json.stdout), { ok: false, error: 'Give a website address, for example: {"url": "acme.com"}' });
-  // makeKit's own default, for code that calls it with no example.
+  // normalizeUrl's own default, for code that calls it with no example.
   assert.throws(() => require("../skills/easybrandkit/scripts/lib/kit").normalizeUrl(" "), (err) => err.message === "Give a website address, for example: easybrandkit acme.com");
+});
+
+test("the address's form is checked with every other value, before any work and before the checks of the world, and refused as a run refuses it, with exit 1, makeKit's words and no usage: build refuses it, from either reader, and a setting that does not parse comes after it", () => {
+  const { readArgv, readObject, build } = require(CLI);
+  for (const [url, said] of [["ftp://acme.com", "Not a web address: ftp://acme.com"], ["javascript:alert(1)", "Not a web address: javascript:alert(1)"], ["acme example.com", "Not a web address: acme example.com"], ["https://", "Not a web address: https://"], [" ", null]]) {
+    for (const [from, r] of [["params", () => readObject({ url })], ["argv", () => readArgv([url])]]) {
+      const words = said || `Give a website address, for example: ${from === "params" ? '{"url": "acme.com"}' : "easybrandkit acme.com"}`;
+      assert.throws(() => build(r()), (err) => err.message === words && err.exitCode === 1, `${from} ${url}`);
+    }
+    // On the command line and in the parameters, before a setting of
+    // MAKERSMCP_REFUSE_ADDRESSES that does not parse is read.
+    for (const [argv, input] of [[[url], undefined], [["--params", "-"], JSON.stringify({ url })]]) {
+      const run = kit(argv, { input, env: { MAKERSMCP_REFUSE_ADDRESSES: "nope" } });
+      assert.equal(run.status, 1, run.stderr);
+      assert.equal(run.stderr, `easybrandkit: ${said || `Give a website address, for example: ${input ? '{"url": "acme.com"}' : "easybrandkit acme.com"}`}\n`);
+    }
+  }
+  // Help and the version are given whatever the address is.
+  assert.equal(build(readArgv(["ftp://acme.com", "--help"])).help, true);
 });
 
 test("the parameters refuse with exit 2, in a flag's words and on one line, what no command line gives: no JSON, no object, a member no option has, help and version, a value of another type, a NUL, and with json true that error goes to stdout as JSON too", () => {

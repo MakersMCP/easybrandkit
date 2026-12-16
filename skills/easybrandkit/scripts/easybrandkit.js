@@ -259,15 +259,27 @@ function build(r) {
   if (!(options.timeout >= 30 && options.timeout <= 600)) throw new Error("--timeout takes 30 to 600 seconds");
   // An example run as the run itself came: a command line after flags, the
   // parameters' object after the parameters, which a reader writes to a
-  // file. An address of nothing but white space is the run's to refuse, as
-  // makeKit does with exit 1, from either reader (EXAMPLE gives it its
-  // example).
-  if (!options.help && !options.version && rest.length !== 1) throw new Error(`Give one website address, for example: ${r.from === "params" ? EXAMPLE : "easybrandkit acme.com"}`);
+  // file.
+  const example = r.from === "params" ? EXAMPLE : "easybrandkit acme.com";
+  if (!options.help && !options.version && rest.length !== 1) throw new Error(`Give one website address, for example: ${example}`);
   if (options.namedBy !== undefined) {
     try {
       normalizeUrl(options.namedBy);
     } catch {
       throw new Error(`--named-by takes the web address that named the site, as a store listing's: ${cut(options.namedBy)} is not one`);
+    }
+  }
+  // The address's form, which normalizeUrl tells from its text alone and
+  // opens nothing for, is checked here with every other value, before any
+  // work, and refused as a run refuses it: with exit 1 and makeKit's words,
+  // an address of nothing or of white space too. The checks of the world,
+  // of the folder, the setting's addresses, the browser and the network,
+  // come after.
+  if (!options.help && !options.version) {
+    try {
+      normalizeUrl(rest[0], { example });
+    } catch (err) {
+      throw Object.assign(err, { exitCode: 1 });
     }
   }
   return { ...options, url: rest[0] };
@@ -418,11 +430,14 @@ async function main() {
     // stderr after a run made with flags, for the person who typed them,
     // and not after one made with the parameters. The line is one line,
     // whatever the value it shows holds.
-    if (json) process.stdout.write(toJson({ ok: false, error: err.message }) + "\n");
-    process.stderr.write(params ? `easybrandkit: ${oneLine(err.message)}\n` : `easybrandkit: ${oneLine(err.message)}\n\n${USAGE}\n`);
+    // An address whose form is wrong is refused as a run that failed is,
+    // with exit 1 and its one line, no usage after it.
+    const failed = err.exitCode === 1;
+    if (json) process.stdout.write((failed ? JSON.stringify({ ok: false, error: oneLine(err.message).trim() }) : toJson({ ok: false, error: err.message })) + "\n");
+    process.stderr.write(params || failed ? `easybrandkit: ${oneLine(err.message).trim()}\n` : `easybrandkit: ${oneLine(err.message)}\n\n${USAGE}\n`);
     // Ended by its exit code once all of it is written, not by
     // process.exit, which drops what a pipe has not taken yet.
-    process.exitCode = 2;
+    process.exitCode = failed ? 1 : 2;
     return;
   }
   printing = options.help ? "the help" : options.version ? "the version" : options.json ? "brand.json" : "the summary";
@@ -448,9 +463,6 @@ async function main() {
       namedBy: options.namedBy || "",
       timeLimit: options.timeout * 1000,
       log: options.json ? () => {} : (line) => process.stderr.write(`${line}...\n`),
-      // A refusal of an address of nothing gives its example as the
-      // parameters' object after a run made with them.
-      ...(params ? { example: EXAMPLE } : {}),
     });
     savedIn = result.dir;
     process.stdout.write(options.json ? JSON.stringify(result.kit, null, 2) + "\n" : noControls(summary(result)) + "\n");

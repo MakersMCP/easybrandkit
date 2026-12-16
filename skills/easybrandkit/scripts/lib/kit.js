@@ -593,9 +593,7 @@ function readAsHttps(message, asked) {
 // there, it ends the run before anything is opened. The source is not
 // opened, so the run has no address of its own: every address it opens is
 // held to the rule, one on the source's scheme, host and port included.
-// example: the run a refusal of no address gives as an example (see
-// normalizeUrl).
-async function makeKit(rawUrl, { dir, stores = true, facts = false, timeLimit = 120_000, namedBy = "", log = () => {}, example } = {}) {
+async function makeKit(rawUrl, { dir, stores = true, facts = false, timeLimit = 120_000, namedBy = "", log = () => {} } = {}) {
   setTimeLimit(timeLimit);
   // MAKERSMCP_REFUSE_ADDRESSES, a value of which that does not parse ends
   // the run here, before any work.
@@ -608,7 +606,7 @@ async function makeKit(rawUrl, { dir, stores = true, facts = false, timeLimit = 
   if (unread) {
     throw new Error(`This machine's network interfaces could not be read: ${unread.words}. Without them easybrandkit cannot tell this machine's own addresses from those on the public internet, so no kit was made.${moreFiles(unread) || " Run it where the system lets a program read them: on Linux, a service needs AF_NETLINK among its RestrictAddressFamilies."}`);
   }
-  const asked = normalizeUrl(rawUrl, example === undefined ? {} : { example });
+  const asked = normalizeUrl(rawUrl);
   // Written with no scheme, which reads as https:// (see normalizeUrl).
   const bare = !/^[a-z][a-z0-9+.-]*:\/\//i.test(String(rawUrl || "").trim());
   // On this machine or a private network by its form, a name under .local
