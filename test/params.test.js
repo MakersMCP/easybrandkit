@@ -1134,23 +1134,51 @@ function canarySpawns() {
 // address that is not a web address (kit lessons 1.12).
 const HANDLER_NAMES = ["xdg-open", "xdg-email", "xdg-settings", "xdg-mime", "x-www-browser", "www-browser", "sensible-browser", "gio"];
 
-test("the canary of I9: runs given through --params -, --params-once and --params, as SKILL.md runs one, and as launch-film and makersmcp start the kit, with a canary in the address, the folder, --named-by and the page, whose frames go to mailto: and to a scheme of the canary's, put it in no process's command line or environment, and the browser starts no program for those addresses", { skip: (process.platform !== "linux" && "reads /proc") || noBrowser || partedTemp, timeout: 600000 }, async (t) => {
-  const canary = `zqC${process.pid}k${Date.now().toString(36)}`;
+// The programs a trace of execve shows the browser tried for a page's
+// addresses: each line that execs one of those names.
+const handlerTries = (trace) => trace.split("\n").filter((line) => /^\d+ execve\("[^"]*\/(xdg-open|xdg-email|xdg-settings|xdg-mime|x-www-browser|www-browser|sensible-browser|gio)"/.test(line));
+
+test("the canary of I9: runs given through --params -, --params-once and --params, as SKILL.md runs one, and as launch-film and makersmcp start the kit, with a canary in the address, the folder, --named-by and the page, and pages whose only address of no web page is mailto:, a scheme of the canary's or news:, put it in no process's command line or environment, and the browser starts no program for those addresses, xdg-settings included; the watcher of /proc sees a process that holds it", { skip: (process.platform !== "linux" && "reads /proc") || noBrowser || partedTemp, timeout: 600000 }, async (t) => {
+  // In small letters, as a scheme is once it is read: one of the canary's
+  // own is then the canary.
+  const canary = `zqc${process.pid}k${Date.now().toString(36)}`;
+  assert.equal(canary, canary.toLowerCase());
+  // The watcher of /proc sees a process that holds the canary, in an
+  // argument and in a variable, while it runs.
+  const control = watcher(canary);
+  const held = spawn(process.execPath, ["-e", "setTimeout(() => {}, 1000)", `x-${canary}`], { env: { ...process.env, CANARY_CONTROL: `x-${canary}` }, stdio: "ignore" });
+  await once(held, "close");
+  const controlled = control();
+  assert.ok(controlled.includes(`${held.pid} node: argument 3`), controlled.join("; "));
+  assert.ok(controlled.includes(`${held.pid} node: variable CANARY_CONTROL`), controlled.join("; "));
   // Every file in the test's folder, with its size and time, so each file
   // the runs wrote or changed there is read.
   const files = () => new Map(fs.readdirSync(dir, { recursive: true }).map((name) => [path.join(dir, name), fs.lstatSync(path.join(dir, name))]).filter(([, s]) => s.isFile()).map(([at, s]) => [at, `${s.size} ${s.mtimeMs}`]));
   const before = files();
-  const page = `<!doctype html><html><head><title>Acme ${canary}</title></head><body>
-  <header><a href="/"><svg xmlns="http://www.w3.org/2000/svg" width="120" height="30"><rect width="120" height="30" fill="rgb(255,0,0)"/></svg></a></header>
+  // A site of its own for each page, as a page past the home page is read
+  // from the home page: the kit's page, whose frame goes to mailto: and
+  // whose script would go there too, and a page whose frame goes to a
+  // scheme of the canary's, one to news:. Chrome 155 hands on the first
+  // such address a page asks for without a click, and before it, asks
+  // xdg-settings about the address's scheme.
+  const logo = '<header><a href="/"><svg xmlns="http://www.w3.org/2000/svg" width="120" height="30"><rect width="120" height="30" fill="rgb(255,0,0)"/></svg></a></header>';
+  const pages = {
+    mailto: `<!doctype html><html><head><title>Acme ${canary}</title></head><body>${logo}
   <main><h1>Acme ${canary} board</h1><a class="button" href="/start" style="background:rgb(0,0,255);color:#fff;padding:10px">Start ${canary}</a>
-  <iframe src="mailto:${canary}@acme.example?subject=${canary}" style="width:1px;height:1px;border:0"></iframe>
-  <iframe src="${canary}:x" style="width:1px;height:1px;border:0"></iframe></main>
+  <iframe src="mailto:${canary}@acme.example?subject=${canary}" style="width:1px;height:1px;border:0"></iframe></main>
   <script>setTimeout(() => (location.href = "mailto:top-${canary}@acme.example"), 300);</script>
-  </body></html>`;
-  const server = http.createServer((req, res) => (req.url === "/robots.txt" ? res.writeHead(404).end() : res.writeHead(200, { "content-type": "text/html" }).end(page))).listen(0, "127.0.0.1");
-  await new Promise((resolve) => server.once("listening", resolve));
-  t.after(() => server.close());
-  const site = `http://127.0.0.1:${server.address().port}/?q=${canary}`;
+  </body></html>`,
+    scheme: `<!doctype html><html><head><title>Acme</title></head><body>${logo}<main><h1>Acme</h1><iframe src="${canary}:x" style="width:1px;height:1px;border:0"></iframe></main></body></html>`,
+    news: `<!doctype html><html><head><title>Acme</title></head><body>${logo}<main><h1>Acme</h1><iframe src="news:${canary}" style="width:1px;height:1px;border:0"></iframe></main></body></html>`,
+  };
+  const sites = {};
+  for (const [name, page] of Object.entries(pages)) {
+    const server = http.createServer((req, res) => (req.url === "/robots.txt" ? res.writeHead(404).end() : res.writeHead(200, { "content-type": "text/html" }).end(page))).listen(0, "127.0.0.1");
+    await once(server, "listening");
+    t.after(() => server.close());
+    sites[name] = `http://127.0.0.1:${server.address().port}/?q=${canary}`;
+  }
+  const site = sites.mailto;
   // The test's own programs of those names, after the kit's stand-ins on the
   // browser's PATH: one that ran would note it.
   const handlers = path.join(dir, "canary-handlers");
@@ -1167,7 +1195,7 @@ test("the canary of I9: runs given through --params -, --params-once and --param
   const out = (name) => path.join(outs, `${name}-${canary}`);
   const project = path.join(dir, "canary-project");
   fs.mkdirSync(project);
-  const once = write("canary-once.json", { url: site, out: out("once"), "no-stores": true });
+  const onceFile = write("canary-once.json", { url: site, out: out("once"), "no-stores": true });
   const kept = write("canary-kept.json", { url: site, out: out("kept"), "no-stores": true, json: true });
   // As SKILL.md has an assistant run it: the parameters in a new file of the
   // assistant's, run from the user's project with --params-once.
@@ -1178,13 +1206,16 @@ test("the canary of I9: runs given through --params -, --params-once and --param
   // command line, which no 50 ms look at /proc is sure to see.
   const strace = spawnSync("strace", ["-V"], { encoding: "utf8" }).status === 0;
   if (!strace) t.diagnostic("no strace here: the browser's own starts are not traced");
-  const traced = path.join(dir, "canary-strace.txt");
+  const traced = (name) => path.join(dir, `canary-strace-${name}.txt`);
+  const tracing = (name) => (strace ? ["strace", "-f", "-qq", "-s", "4096", "-e", "trace=execve,execveat", "-e", "signal=none", "-o", traced(name)] : null);
   const stop = watcher(canary);
   let seen;
   const runs = {};
   try {
-    runs.stdin = await runAsync(["--params", "-"], { input: `${JSON.stringify({ url: site, out: out("stdin"), "no-stores": true })}\n`, env: runEnv, command: strace ? ["strace", "-f", "-qq", "-s", "4096", "-e", "trace=execve,execveat", "-e", "signal=none", "-o", traced] : null });
-    runs.once = await runAsync(["--params-once", once], { env: runEnv });
+    runs.stdin = await runAsync(["--params", "-"], { input: `${JSON.stringify({ url: site, out: out("stdin"), "no-stores": true })}\n`, env: runEnv, command: tracing("mailto") });
+    runs.scheme = await runAsync(["--params", "-"], { input: `${JSON.stringify({ url: sites.scheme, out: out("scheme"), "no-stores": true })}\n`, env: runEnv, command: tracing("scheme") });
+    runs.news = await runAsync(["--params", "-"], { input: `${JSON.stringify({ url: sites.news, out: out("news"), "no-stores": true })}\n`, env: runEnv, command: tracing("news") });
+    runs.once = await runAsync(["--params-once", onceFile], { env: runEnv });
     runs.kept = await runAsync(["--params", kept], { env: runEnv });
     runs.skill = await runAsync(["--params-once", skillFile], { env: runEnv, cwd: project, cli: path.join(SKILL, "scripts", "easybrandkit.js") });
     // launch-film 0.4.0 for a plan, with the listing that named the site: a
@@ -1195,27 +1226,37 @@ test("the canary of I9: runs given through --params -, --params-once and --param
   } finally {
     seen = stop();
   }
-  for (const name of ["stdin", "once", "kept", "skill", "makersmcp"]) assert.equal(runs[name].status, 0, `${name}: ${runs[name].stderr}`);
+  for (const name of ["stdin", "scheme", "news", "once", "kept", "skill", "makersmcp"]) assert.equal(runs[name].status, 0, `${name}: ${runs[name].stderr}`);
   assert.equal(runs.launchFilm.status, 1, runs.launchFilm.stderr);
-  assert.match(runs.launchFilm.stderr, /, named by https:\/\/apps\.apple\.com\/us\/app\/acme-zqC\w+\/id1234567890, is on port \d+, not 80 or 443, so no kit was made\.\n$/);
-  assert.ok(!fs.existsSync(once) && !fs.existsSync(skillFile) && fs.existsSync(kept));
+  assert.match(runs.launchFilm.stderr, /, named by https:\/\/apps\.apple\.com\/us\/app\/acme-zqc\w+\/id1234567890, is on port \d+, not 80 or 443, so no kit was made\.\n$/);
+  assert.ok(!fs.existsSync(onceFile) && !fs.existsSync(skillFile) && fs.existsSync(kept));
   assert.deepEqual(seen, []);
   // No program a node process of the runs started held it: the browser,
   // started with its switches.
   const started = fs.readFileSync(spawns, "utf8").split("\n").filter(Boolean).map((line) => JSON.parse(line));
-  assert.ok(started.length >= 5, `${started.length} programs started`);
+  assert.ok(started.length >= 7, `${started.length} programs started`);
   assert.deepEqual(started.filter((p) => p.argv || p.env), []);
   // The page's addresses reached the browser, which tried to hand them on,
   // and the kit's notes name them as not opened; no program of those names
   // ran, the test's own after the stand-ins neither.
   for (const name of ["stdin", "once", "skill", "makersmcp"]) assert.ok(runs[name].stdout.includes(`tried to open mailto:${canary}@acme.example?subject=${canary}, which is not a web address`), `${name}: ${runs[name].stdout}`);
+  assert.ok(runs.scheme.stdout.includes(`tried to open ${canary}:x, which is not a web address`), runs.scheme.stdout);
+  assert.ok(runs.news.stdout.includes(`tried to open news:${canary}, which is not a web address`), runs.news.stdout);
   assert.equal(fs.existsSync(handled), false, fs.existsSync(handled) ? fs.readFileSync(handled, "utf8") : "");
   if (strace) {
-    // Each exec the browser tried with the canary on its command line is the
-    // stand-in's, and failed as a link round a loop: no program started.
-    const tries = fs.readFileSync(traced, "utf8").split("\n").filter((line) => line.includes(canary));
-    assert.ok(tries.length >= 1, "the browser tried to hand mailto: on");
-    for (const line of tries) assert.match(line, /^\d+ execve\("[^"]*\/stand-ins\/(xdg-email|xdg-open)", \[.*\) = -1 ELOOP /, line.replaceAll(canary, "<canary>"));
+    for (const [name, asked] of [["mailto", /\/stand-ins\/xdg-email", \["xdg-email", "mailto:zqc/], ["scheme", /\/stand-ins\/xdg-settings", \["xdg-settings", "(check|get)", "default-url-scheme-handler", "zqc\w+"/], ["news", /\/stand-ins\/xdg-settings", \["xdg-settings", "(check|get)", "default-url-scheme-handler", "news"/]]) {
+      const trace = fs.readFileSync(traced(name), "utf8");
+      const tries = handlerTries(trace);
+      // The browser tried a program for the page's address, xdg-settings
+      // first for a scheme of the canary's and for news:.
+      assert.ok(tries.some((line) => asked.test(line)), `${name}: ${tries.join("\n").replaceAll(canary, "<canary>")}`);
+      if (name !== "mailto") assert.ok(tries.some((line) => /\/stand-ins\/xdg-settings", \["xdg-settings", "check"/.test(line)), name);
+      // Each was the stand-in's, and failed as a link round a loop: no
+      // program started, none past it on PATH tried.
+      for (const line of tries) assert.match(line, /^\d+ execve\("[^"]*\/stand-ins\/[a-z-]+", \[.*\) = -1 ELOOP /, `${name}: ${line.replaceAll(canary, "<canary>")}`);
+      // And no exec that held the canary was another.
+      for (const line of trace.split("\n").filter((one) => one.includes(canary))) assert.ok(tries.includes(line), `${name}: ${line.replaceAll(canary, "<canary>")}`);
+    }
   }
   // The outputs hold it only where the kit writes what it was given and
   // what the page holds, as data: the kits' text files.
@@ -1225,8 +1266,8 @@ test("the canary of I9: runs given through --params -, --params-once and --param
     if (before.get(at) === stamp) continue;
     if (fs.readFileSync(at).includes(canary)) holders.push(path.relative(dir, at));
   }
-  const ours = new Set(["canary-words.txt", "canary-kept.json", "canary-strace.txt"]);
+  const ours = new Set(["canary-words.txt", "canary-kept.json", "canary-strace-mailto.txt", "canary-strace-scheme.txt", "canary-strace-news.txt"]);
   assert.deepEqual(holders.filter((at) => !ours.has(at) && !(at.split(path.sep).some((part) => part.endsWith(canary)) && (words.has(path.basename(at)) || /[\\/]pages[\\/][^\\/]+\.md$/.test(at)))), []);
-  for (const name of ["stdin", "once", "kept", "makersmcp"]) assert.ok(holders.includes(path.join("canary-outs", `${name}-${canary}`, "BRAND.md")), holders.join(", "));
+  for (const name of ["stdin", "once", "kept", "makersmcp", "scheme", "news"]) assert.ok(holders.includes(path.join("canary-outs", `${name}-${canary}`, "BRAND.md")), holders.join(", "));
   assert.ok(holders.includes(path.join("canary-project", "brand", `acme-${canary}`, "BRAND.md")), holders.join(", "));
 });
