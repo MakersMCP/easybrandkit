@@ -55,11 +55,12 @@ Options:
 
 The options can come as one JSON object instead, alone on the command line:
 --params - reads it from stdin, --params-once <file> from a file it removes
-before any other work, and --params <file> from a file it keeps. Its
-members are url, the address, and each option by its flag's name without
-the two dashes, a switch as true or false and the seconds of timeout as a
-text or a number, so {"url": "acme.com", "out": "brand/acme", "facts": true}
-is acme.com --out brand/acme --facts. A member no option has, help, version
+once it takes them, before any other work, leaving a file it refuses as it
+was, and --params <file> from a file it keeps. Its members are url, the
+address, and each option by its flag's name without the two dashes, a
+switch as true or false and the seconds of timeout as a text or a number,
+so {"url": "acme.com", "out": "brand/acme", "facts": true} is
+acme.com --out brand/acme --facts. A member no option has, help, version
 and a value of another kind are refused with exit code 2. stdin is read to
 its end within 120 s and 64 MiB, and never from a terminal; a file only as a
 regular file of 64 MiB at most, not a link, owned by the user who runs

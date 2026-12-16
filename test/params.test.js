@@ -1330,7 +1330,7 @@ test("what the system said of a file is told in words, never as a bare code, and
   assert.equal(why(Object.assign(new Error("x"), { code: "ELOOP" }), true), "its path goes round through links");
 });
 
-test("a refusal of the file of parameters or of its text, made before the object is read, goes to stderr only, json true or not", () => {
+test("a refusal of the file of parameters or of its text, made before the object is read, goes to stderr only, json true or not, and README, SKILL.md and the help tell each refusal of the parameters as it is, in the words the kit gives: what became of a --params-once file where one was there, and nothing where none was", () => {
   for (const text of [`{"json": true, "url": ${"[".repeat(9)}1${"]".repeat(9)}}`, `{"json": true, ${Array.from({ length: 65 }, (_, i) => `"m${i}": 1`).join(", ")}}`, '[{"json": true}]', '{"json": true,']) {
     const r = runParams(text);
     assert.equal(r.status, 2, r.stderr);
@@ -1340,6 +1340,61 @@ test("a refusal of the file of parameters or of its text, made before the object
   // Once the object is read, json true sends a refusal to stdout too.
   const after = runParams({ json: true, url: "acme.com", wat: 1 });
   assert.deepEqual(JSON.parse(after.stdout), { ok: false, error: "Unknown option: --wat" });
+  const readme = fs.readFileSync(path.join(__dirname, "..", "README.md"), "utf8").replace(/\s+/g, " ");
+  for (const words of [
+    "which `--params-once` reads and, once easybrandkit takes the parameters, removes before any other work (a file it refuses, as the kit's own brand.json given there by mistake, stays as it was, and the refusal says so),",
+    "`--params-once <file>` from a file it removes once it takes the parameters, before any other work, and leaves as it was when it refuses them, as the refusal then says wherever a file was there to leave,",
+    "as are, before the text is parsed, a text that is not UTF-8, anything but an object at its top, an object nested more than 8 levels deep, one of more than 64 members and one of more than 65,536 values in all, which no parameters reach;",
+    "but a refusal of the file of parameters or of its text, made before the object is read, goes to stderr only, as its `json` is not read then.",
+    "and a `--params-once` file that has a second name (a hard link), that is replaced or written anew while it is read, or that cannot be removed refuses the run, and is left as it was, or, where its name was taken again meanwhile, or on a disk without hard links (FAT, exFAT), where it cannot be linked back, beside it under the private name the refusal gives.",
+    "A file named `.<name>.params-` and 32 hex digits beside a file of parameters, `<name>` its name or the start of a long one, holds the parameters of a run killed in the instant of their removal, and is safe to remove;",
+    "\"has another name too\" means the file has a second name, a hard link elsewhere or, on NTFS, the short DOS name Windows gives a long name: write the parameters to a new file, or keep this one with `--params`.",
+  ]) assert.ok(readme.includes(words), words);
+  const skill = fs.readFileSync(path.join(SKILL, "SKILL.md"), "utf8").replace(/\s+/g, " ");
+  for (const words of [
+    '"is not JSON", "is not UTF-8 text", "holds a list", "is nested more than 8 levels deep", "holds more than 64 members" or "holds more than 65,536 values" means its text, to write again;',
+    '"is a link", "belongs to another user", "has another name too", "changed while it was read" or "could not be removed" means the file itself',
+    'Where a refusal of a `--params-once` run says the file "was left as it was" or "was removed", at its end or within it, that is what became of it; one that says neither, as "no such file" or "was taken away while it was read", found no file there to leave, and one that says what was at its name "was left under the name" of a hidden file beside it gives where that is: tell the user.',
+    "A file named `.<name>.params-` and 32 hex digits beside a parameters file (`<name>` its name, or the start of a long one) holds the parameters of a run killed in the instant of their removal: it is safe to remove.",
+    '"has another name too" means the parameters file has a second name, a hard link elsewhere or, on NTFS, its short DOS name: write the parameters to a new file.',
+    "A file left that you did not write, as the user's brand.json given there by mistake, is the user's: never remove it.",
+  ]) assert.ok(skill.includes(words), words);
+  // Each refusal the texts quote is one the kit gives, in these words.
+  const swap = path.join(FIXTURES, "swap.js");
+  const quoting = (name, value = { url: "acme.com" }) => write(`quoting-${name}.json`, value);
+  const link = path.join(dir, "quoting-link.json");
+  fs.symlinkSync(quoting("target"), link);
+  const hard = quoting("hard");
+  fs.linkSync(hard, path.join(dir, "quoting-hard-too.json"));
+  const otherUser = write("quoting-uid.js", "process.getuid = () => Number(process.env.OTHER_UID);\n");
+  const changed = quoting("changed");
+  const gone = quoting("gone");
+  const busy = quoting("busy");
+  const taken = quoting("taken");
+  for (const [quote, r] of [
+    ["is not JSON", runParams("nope")],
+    ["is not UTF-8 text", kit(["--params", "-"], { input: Buffer.from('{"url": "caf\xe9.example"}', "latin1") })],
+    ["holds a list", runParams("[1]")],
+    ["is nested more than 8 levels deep", runParams(`{"url": ${"[".repeat(9)}1${"]".repeat(9)}}`)],
+    ["holds more than 64 members", runParams(`{${Array.from({ length: 65 }, (_, i) => `"m${i}": 1`).join(", ")}}`)],
+    ["holds more than 65,536 values", runParams(`{"url": [${Array(65535).fill(1).join(",")}]}`)],
+    ["is a link", kit(["--params", link])],
+    ["belongs to another user", kit(["--params", quoting("theirs")], { preload: [otherUser], env: { OTHER_UID: String((process.getuid ? process.getuid() : 0) + 1) } })],
+    ["has another name too", kit(["--params-once", hard])],
+    ["changed while it was read", kit(["--params-once", changed], { preload: [swap], env: { SWAP_AT: "close", SWAP_FROM: quoting("changed-other"), SWAP_TO: changed } })],
+    ["could not be removed", kit(["--params-once", busy], { preload: [swap], env: { SWAP_AT: "unlink", SWAP_HOW: "fail", SWAP_CODE: "EBUSY", SWAP_TO: busy } })],
+    ["was left as it was", kit(["--params-once", quoting("wat", { url: "acme.com", wat: 1 })])],
+    ["was removed", kit(["--params-once", quoting("removed")])],
+    ["no such file", kit(["--params-once", path.join(dir, "quoting-none.json")])],
+    ["was taken away while it was read", kit(["--params-once", gone], { preload: [swap], env: { SWAP_AT: "close", SWAP_FROM: "", SWAP_TO: gone } })],
+    ["was left under the name", kit(["--params-once", taken], { preload: [swap], env: { SWAP_AT: "look", SWAP_HOW: "rewrite,take", SWAP_TO: taken } })],
+  ]) {
+    assert.ok(skill.includes(`"${quote}"`), `SKILL.md quotes ${quote}`);
+    assert.ok(r.stderr.includes(quote), `${quote}: ${r.stderr}`);
+  }
+  // And the help says which file it leaves.
+  assert.ok(require(CLI).USAGE.replace(/\s+/g, " ").includes("--params-once <file> from a file it removes once it takes them, before any other work, leaving a file it refuses as it was, and --params <file> from a file it keeps."));
+  assert.doesNotMatch(skill, /ends by saying the file/);
 });
 
 test("each option's bounds and refusals give the same exit code and the same words through the parameters as through the flags, and a run they let through goes on as far", () => {
@@ -1940,7 +1995,7 @@ test("SKILL.md has the assistant run the kit only with --params-once and a param
   for (const object of objects) assert.equal(build(readObject(object)).url, "https://linear.app");
   const flat = skill.replace(/\s+/g, " ");
   for (const sentence of [
-    "Every run goes this way, each run again below too: the parameters in a new file you write with your own file tool, and `--params-once` with that file's path, alone on the command line; easybrandkit reads the file and removes it before any other work, so write a new one for each run.",
+    "Every run goes this way, each run again below too: the parameters in a new file you write with your own file tool, and `--params-once` with that file's path, alone on the command line; easybrandkit reads the file and removes it once it takes the parameters, before any other work, so write a new one for each run; a file it refuses stays as it was, and the refusal says so.",
     "Never type a name, an address or words from the user, a page or a file into a shell command,",
     "`<address>` is the site's choice, not the user's: take it as the next run's address only as this says, and only as `url` in a new parameters file, never in a shell command.",
     "Never set CHROME_PATH or TMPDIR yourself to a program or a folder the user, a page, a file or the kit's line named, as its name would stand in a shell command.",
