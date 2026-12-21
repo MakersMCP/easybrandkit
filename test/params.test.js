@@ -1473,6 +1473,24 @@ test("a refusal of the file of parameters or of its text, made before the object
     assert.equal(r.stdout, "", text.slice(0, 40));
     assert.match(r.stderr, /^easybrandkit: What --params - read on stdin /);
   }
+  // Refused before the text is parsed or right after it, as the README
+  // says: a list whose text ends short is told as a list all the same, and a
+  // text, a number, true, false or null at the top only where the whole is
+  // JSON.
+  for (const [text, words] of [
+    ["[1,", "holds a list, not one JSON object"],
+    ['"x"', "holds a string, not one JSON object"],
+    ['"x', "is not JSON"],
+    ["5", "holds a number, not one JSON object"],
+    ["5x", "is not JSON"],
+    ["true", "holds a boolean, not one JSON object"],
+    ["false", "holds a boolean, not one JSON object"],
+    ["null", "holds null, not one JSON object"],
+  ]) {
+    const r = runParams(text);
+    assert.equal(r.status, 2, r.stderr);
+    assert.equal(r.stderr, `easybrandkit: What --params - read on stdin ${words}: ${HOW}\n`, text);
+  }
   // Once the object is read, json true sends a refusal to stdout too.
   const after = runParams({ json: true, url: "acme.com", wat: 1 });
   assert.deepEqual(JSON.parse(after.stdout), { ok: false, error: "Unknown option: --wat" });
@@ -1480,10 +1498,10 @@ test("a refusal of the file of parameters or of its text, made before the object
   for (const words of [
     "which `--params-once` reads and, once easybrandkit takes the parameters, removes before any other work (a file it refuses, as the kit's own brand.json given there by mistake, stays as it was, and the refusal says so),",
     "`--params-once <file>` from a file it removes once it takes the parameters, before any other work, and leaves as it was when it refuses them, as the refusal then says wherever a file was there to leave,",
-    "as are, before the text is parsed, a text that is not UTF-8, anything but an object at its top, an object nested more than 8 levels deep, one of more than 64 members and one of more than 65,536 values in all, which no parameters reach;",
+    "as are, before the text is parsed, a text that is not UTF-8, a list at its top, an object nested more than 8 levels deep, one of more than 64 members and one of more than 65,536 values in all, which no parameters reach, and, right after it is parsed, a text, a number, true, false or null at its top;",
     "but a refusal of the file of parameters or of its text, made before the object is read, goes to stderr only, as its `json` is not read then.",
     "and a `--params-once` file that has a second name (a hard link), that is replaced or written anew while it is read, or that cannot be removed refuses the run, and is left as it was, or, where its name was taken again meanwhile, or on a disk without hard links (FAT, exFAT), where it cannot be linked back, beside it under the private name the refusal gives.",
-    "A file named `.<name>.params-` and 32 hex digits beside a file of parameters, `<name>` its name or the start of a long one, holds the parameters of a run killed in the instant of their removal, and is safe to remove;",
+    "A file named `.<name>.params-` and 32 hex digits beside a file of parameters, `<name>` its name or the start of a long one, that no refusal named holds the parameters of a run killed in the instant of their removal, and is safe to remove; one that a refusal named can hold another file, put at that name in the instant of the removal, so look at it first;",
     "\"has another name too\" means the file has a second name, a hard link elsewhere or, on NTFS, the short DOS name Windows gives a long name: write the parameters to a new file, or keep this one with `--params`.",
   ]) assert.ok(readme.includes(words), words);
   const skill = fs.readFileSync(path.join(SKILL, "SKILL.md"), "utf8").replace(/\s+/g, " ");
@@ -1491,7 +1509,7 @@ test("a refusal of the file of parameters or of its text, made before the object
     '"is not JSON", "is not UTF-8 text", "holds a list", "is nested more than 8 levels deep", "holds more than 64 members" or "holds more than 65,536 values" means its text, to write again;',
     '"is a link", "belongs to another user", "has another name too", "changed while it was read" or "could not be removed" means the file itself',
     'Where a refusal of a `--params-once` run says the file "was left as it was" or "was removed", at its end or within it, that is what became of it; one that says neither, as "no such file" or "was taken away while it was read", found no file there to leave, and one that says what was at its name "was left under the name" of a hidden file beside it gives where that is: tell the user.',
-    "A file named `.<name>.params-` and 32 hex digits beside a parameters file (`<name>` its name, or the start of a long one) holds the parameters of a run killed in the instant of their removal: it is safe to remove.",
+    "A file named `.<name>.params-` and 32 hex digits beside a parameters file (`<name>` its name, or the start of a long one) that no refusal named holds the parameters of a run killed in the instant of their removal: it is safe to remove. One that a refusal named can hold a file of the user's, put at that name in the instant of the removal: never remove it, and tell the user where it is.",
     '"has another name too" means the parameters file has a second name, a hard link elsewhere or, on NTFS, its short DOS name: write the parameters to a new file.',
     "A file left that you did not write, as the user's brand.json given there by mistake, is the user's: never remove it.",
   ]) assert.ok(skill.includes(words), words);
