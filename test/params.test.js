@@ -1551,6 +1551,35 @@ test("a refusal of the file of parameters or of its text, made before the object
   assert.doesNotMatch(skill, /ends by saying the file/);
 });
 
+test("an address that starts with the name of another kind of address and a colon is no web address, and is refused by its form, a --params-once file left as it was, where mailto:a@acme.com was read as the user mailto at acme.com; a host with its port, or a user and a password before a host, is read as before", () => {
+  const { normalizeUrl } = require("../skills/easybrandkit/scripts/lib/kit");
+  const { readObject, build } = require(CLI);
+  for (const url of ["mailto:a@acme.com", "MAILTO:a@acme.com?subject=x", "mailto:", "sip:alice@acme.com", "xmpp:a@acme.com", "file:/etc/passwd", "https:/acme.com", "http:/acme.com/x", "ws:/acme.com", "tel:+15551234", "news:comp.lang", "sms:112@acme.com", "data:text/html,x", "javascript:alert(1)", "view-source:https://acme.com"]) {
+    assert.throws(() => normalizeUrl(url), (err) => err.message === `Not a web address: ${url}`, url);
+    assert.throws(() => build(readObject({ url })), (err) => err.message === `Not a web address: ${url}` && err.exitCode === 1, url);
+    assert.throws(() => build(readObject({ url: "acme.com", "named-by": url })), (err) => err.message === `--named-by takes the web address that named the site, as a store listing's: ${url} is not one`, url);
+  }
+  const flags = kit(["mailto:a@acme.com"]);
+  assert.deepEqual([flags.status, flags.stderr], [1, "easybrandkit: Not a web address: mailto:a@acme.com\n"]);
+  const file = write("mailto.json", { url: "mailto:a@acme.com" });
+  const once = kit(["--params-once", file]);
+  assert.deepEqual([once.status, once.stderr], [1, `easybrandkit: Not a web address: mailto:a@acme.com, and ${asNamed(file)} was left as it was\n`]);
+  assert.ok(fs.existsSync(file));
+  for (const [url, read] of [
+    ["localhost:3000", "https://localhost:3000/"],
+    ["acme.com:8080/x?y=1#z", "https://acme.com:8080/x?y=1#z"],
+    ["news:3000", "https://news:3000/"],
+    ["data:8080/board", "https://data:8080/board"],
+    ["git:3000?x", "https://git:3000/?x"],
+    ["mailto.example", "https://mailto.example/"],
+    ["file", "https://file/"],
+    ["127.0.0.1:9", "https://127.0.0.1:9/"],
+    ["[::1]:9", "https://[::1]:9/"],
+    ["ada:secret@staging.acme.com", "https://ada:secret@staging.acme.com/"],
+    ["localhost:/x", "https://localhost/x"],
+  ]) assert.equal(normalizeUrl(url), read, url);
+});
+
 test("each option's bounds and refusals give the same exit code and the same words through the parameters as through the flags, and a run they let through goes on as far", () => {
   const notes = write("a-file.txt", "mine");
   const same = (args, options = {}) => {

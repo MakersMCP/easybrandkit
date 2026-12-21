@@ -54,6 +54,18 @@ const MAX_SOURCES = 6;
 // has one channel.
 const SOURCE_ORDER = ["appstore", "googleplay", "x", "youtube", "linkedin", "threads", "pinterest"];
 
+// The names an address of another kind starts with, and a web address typed
+// with a slash short: read as a host's or a user's name, "mailto:a@acme.com"
+// was the user mailto at acme.com, and "file:/x" and "https:/acme.com" pages
+// of hosts named file and https.
+const SCHEMES = new Set("about blob callto chrome cid data facetime facetime-audio feed file filesystem ftp ftps geo git http https im intent javascript magnet mailto maps market mid news nntp sftp sip sips skype sms smsto snews ssh tel urn vbscript view-source webcal whatsapp ws wss xmpp".split(" "));
+// Whether a text with no :// starts with one of them and a colon. With a
+// port right after the colon it is a host of that name, as news:3000 is.
+const otherKind = (text) => {
+  const [, name, port] = /^([a-z][a-z0-9+.-]*):(\d+(?:[/?#]|$))?/i.exec(text) || [];
+  return Boolean(name) && !port && SCHEMES.has(name.toLowerCase());
+};
+
 // "acme.com", "www.acme.com/pricing" and "https://acme.com" all mean a web
 // address; anything that is not http(s) is refused, and so is one the URL
 // parser here cannot read, as one whose host has a label of broken punycode
@@ -63,7 +75,8 @@ const SOURCE_ORDER = ["appstore", "googleplay", "x", "youtube", "linkedin", "thr
 function normalizeUrl(raw, { example = "easybrandkit acme.com" } = {}) {
   const text = String(raw || "").trim();
   if (!text) throw new Error(`Give a website address, for example: ${example}`);
-  const url = readUrl(/^[a-z][a-z0-9+.-]*:\/\//i.test(text) ? text : `https://${text}`);
+  const whole = /^[a-z][a-z0-9+.-]*:\/\//i.test(text);
+  const url = whole || !otherKind(text) ? readUrl(whole ? text : `https://${text}`) : null;
   if (!url || !/^https?:$/.test(url.protocol) || !url.hostname) throw new Error(`Not a web address: ${text}`);
   return url.href;
 }
