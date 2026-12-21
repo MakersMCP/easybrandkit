@@ -322,7 +322,14 @@ function held(options) {
 // A folder the summary names: a relative path after ./, as the folder the
 // run was started in has it, so a name such as -x or ~ reads as no option
 // and no home folder where a reader takes it up, and a whole path as it is.
-const fromHere = (dir) => (path.isAbsolute(dir) || /^\.\.?(?:[\\/]|$)/.test(dir) ? dir : `./${dir}`);
+// One that goes past a name and back, as nothing/../kit, is named by the path
+// the run read it as, by its text: another program asks the system for
+// nothing first, which need not be there or can be a link that leads
+// elsewhere, and finds no kit.
+function fromHere(given) {
+  const dir = given.includes("..") ? path.normalize(given) : given;
+  return path.isAbsolute(dir) || /^\.\.?(?:[\\/]|$)/.test(dir) ? dir : `./${dir}`;
+}
 
 function summary({ dir: made, kit, facts }) {
   // On the summary's own lines, whatever the folder's name holds.
