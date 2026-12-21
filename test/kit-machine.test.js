@@ -1484,6 +1484,34 @@ test("on Linux the browser plays a page's sound into nothing: it reaches no soun
   }
 });
 
+// The browser found on PATH, google-chrome among them, a script of Google's
+// that starts readlink, dirname, mkdir and cat by their names, with a
+// program of each of those names, and of the browsers', in the folder the
+// run starts in, as files downloaded there could be, and "." first on PATH:
+// each ran there, the kit's browser among them.
+test("a run started in a folder that holds programs of the names its browser is found and started by, with that folder on PATH as \".\", makes its kit with none of them started, under a TMPDIR of ./t, given from that folder, too", { skip: noBrowser || (process.platform !== "linux" && "the browser is found on PATH on Linux") }, async (t) => {
+  const site = await serve((req, res) => (req.url === "/robots.txt" ? res.writeHead(404).end() : res.writeHead(200, { "content-type": "text/html" }).end(brandPage("rgb(255,0,0)"))));
+  t.after(() => site.server.close());
+  const temp = ownTemp(t);
+  if (!temp) return t.skip("the temp folder is too deep for a browser");
+  const start = path.join(temp, "s");
+  fs.mkdirSync(path.join(start, "t"), { recursive: true });
+  if (roomlessIn(path.join(start, "t"))) return t.skip(roomlessIn(path.join(start, "t")));
+  const ran = path.join(temp, "ran.log");
+  for (const name of ["google-chrome", "google-chrome-stable", "chromium", "chromium-browser", "microsoft-edge", "brave-browser", "readlink", "dirname", "mkdir", "cat", "touch", "xdg-settings", "node"]) {
+    fs.writeFileSync(path.join(start, name), `#!/bin/sh\necho ${name} >> ${sh(ran)}\nexit 1\n`, { mode: 0o755 });
+  }
+  const env = { ...process.env, PATH: `.${path.delimiter}${process.env.PATH}`, TMPDIR: "./t" };
+  const run = await runCli([`${site.origin}/`, "--out", "kit", "--no-stores"], env, { cwd: start });
+  assert.equal(run.code, 0, run.stderr);
+  assert.match(run.stdout, /^Saved the Acme brand kit to \.\/kit\n/);
+  assert.equal(fs.existsSync(ran), false, fs.existsSync(ran) ? fs.readFileSync(ran, "utf8") : "");
+  assert.deepEqual(fs.readdirSync(path.join(start, "t")), [], "nothing left in the temp folder");
+  const kit = JSON.parse(fs.readFileSync(path.join(start, "kit", "brand.json"), "utf8"));
+  assert.deepEqual(kit.logos.map((logo) => logo.file), ["logo-01.png"]);
+  assert.equal(kit.card.file, "card.png");
+});
+
 // Also where this process's own temp folder has one, as the tests above
 // skip there.
 test("on Linux a temp folder whose path has a : in it, which parts the folders of PATH, is refused before anything is made in it", { skip: process.platform !== "linux" && "the stand-ins are given on Linux" }, async (t) => {

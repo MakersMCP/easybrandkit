@@ -106,9 +106,10 @@ function ownTemp(t) {
 }
 
 // The CLI's answer, and how long its process went on after it printed it.
-function runCli(args, env) {
+// cwd: the folder it starts in, this process's where none is given.
+function runCli(args, env, { cwd } = {}) {
   return new Promise((resolve) => {
-    const child = spawn(process.execPath, [CLI, ...args], { env, stdio: ["ignore", "pipe", "pipe"] });
+    const child = spawn(process.execPath, [CLI, ...args], { env, cwd, stdio: ["ignore", "pipe", "pipe"] });
     let stdout = "";
     let stderr = "";
     let printedAt = 0;

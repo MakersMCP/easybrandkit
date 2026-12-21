@@ -20,6 +20,7 @@ const crypto = require("crypto");
 const { spawn } = require("child_process");
 const { timeLeft, outOfTime, sleep, LONGEST_TIMER } = require("./time");
 const { browserPlace, couldNotStart, endedEarly, closedEarly, systemWords, moreFiles, ownSandbox } = require("./programs");
+const { wholePath } = require("./program");
 const { startProxy, keyOf, OWN_NAME } = require("./proxy");
 const { UNRESOLVED, REPORTS_HOST } = require("./address");
 
@@ -522,7 +523,14 @@ async function launch({ width, height }, { guard = null } = {}) {
   // into the user's own browser's folder (~/.config/google-chrome/Crash
   // Reports), where nothing removes them; Ctrl-\ asks for one from each of
   // its helpers. BREAKPAD_DUMP_LOCATION puts them in the throwaway profile.
-  const env = { ...process.env, TMPDIR: temp, BREAKPAD_DUMP_LOCATION: path.join(profile, "Crash Reports") };
+  //
+  // Its PATH holds only the folders this process's gives as whole paths (see
+  // program.js wholePath): google-chrome on Linux is a script that starts
+  // readlink, dirname, mkdir and cat by their names, and an empty entry, "."
+  // and any other folder named from the one a program starts in had it start
+  // those from the folder the run was started in, so a program of such a
+  // name put there ran.
+  const env = wholePath({ ...process.env, TMPDIR: temp, BREAKPAD_DUMP_LOCATION: path.join(profile, "Crash Reports") });
   // A site can send the browser to mailto:, news: or snews:, which Chrome
   // on Linux hands on without asking: over the session bus to the desktop's
   // portal, which starts the user's own mail program with the site's
@@ -532,7 +540,7 @@ async function launch({ width, height }, { guard = null } = {}) {
   // made (left unset, libdbus can look for the desktop's own bus in
   // XDG_RUNTIME_DIR), no display, which a headless browser does not use and
   // a program it starts could open a window on, and the stand-ins first on
-  // its PATH, the rest as it was. No display is DISPLAY unset and
+  // its PATH, before the whole folders above. No display is DISPLAY unset and
   // WAYLAND_DISPLAY another socket in its profile that is never made, which
   // libwayland, as the path starts with /, takes as the socket itself: left
   // unset, it looks for the desktop's own wayland-0 in XDG_RUNTIME_DIR. A
@@ -541,7 +549,7 @@ async function launch({ width, height }, { guard = null } = {}) {
   // page (openPage) is what holds there.
   if (STAND_INS) {
     try {
-      env.PATH = [standIns(profile), process.env.PATH || "/usr/local/bin:/usr/bin:/bin"].join(path.delimiter);
+      env.PATH = wholePath(process.env, { first: [standIns(profile)] }).PATH;
     } catch (err) {
       const full = room(err, path.join(profile, "stand-ins"));
       if (full) throw full;
@@ -583,7 +591,11 @@ async function launch({ width, height }, { guard = null } = {}) {
   }
   // --remote-debugging-pipe: the browser takes the DevTools protocol on its
   // file descriptors 3 and 4, which only this process holds, and opens no
-  // port for it.
+  // port for it. It starts in its profile, a folder of the run's own, and
+  // never in the folder the run was started in, which can hold files from
+  // anywhere, as a folder of downloads does. Each path the kit hands it is
+  // whole: its program, its profile and what is named from it, and its temp
+  // folder.
   let child;
   try {
     child = spawn(
@@ -791,7 +803,7 @@ async function launch({ width, height }, { guard = null } = {}) {
         ...(process.getuid && process.getuid() === 0 ? ["--no-sandbox"] : []),
         "about:blank",
       ],
-      { stdio: ["ignore", printing, printing, "pipe", "pipe"], env },
+      { cwd: profile, stdio: ["ignore", printing, printing, "pipe", "pipe"], env },
     );
   } catch (err) {
     // A program the system will not start in a way Node does not hand back

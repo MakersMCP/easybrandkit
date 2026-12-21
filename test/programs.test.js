@@ -183,6 +183,52 @@ test("a browser is looked for only in the folders PATH gives as whole paths and 
   }
 });
 
+// What the browser is handed is what it, and a script that starts it, look
+// a name up by: google-chrome on Linux is a script that starts readlink,
+// dirname, mkdir and cat by their names before Chrome.
+test("the browser starts in its profile, never in the folder the run was started in, with only the folders PATH gives as whole paths after its stand-ins, so what it starts by its name never comes from that folder, from a TMPDIR of ./tmp too, which it is handed whole", { skip }, (t) => {
+  const parent = place(t);
+  const at = (...names) => path.join(parent, ...names);
+  const ran = at("ran.log");
+  const seen = at("seen.log");
+  // A program the browser starts by its name, put in the folder the run
+  // starts in and in a folder there.
+  for (const folder of [at("start"), at("start", "there")]) {
+    fs.mkdirSync(folder, { recursive: true });
+    fs.writeFileSync(path.join(folder, "kitplanted"), `#!/bin/sh\necho "$0" >> ${sh(ran)}\n`, { mode: 0o755 });
+  }
+  fs.mkdirSync(at("start", "tmp"));
+  // A browser that writes down the folder it starts in, its profile, its
+  // temp folder and its PATH, and starts kitplanted by its name, as a shell
+  // looks it up and with env, which looks on PATH with execvp, as Chrome's
+  // own start of xdg-settings does, then ends.
+  const chrome = at("browser");
+  fs.writeFileSync(chrome, `#!/bin/sh\nfor arg; do case "$arg" in --user-data-dir=*) profile="\${arg#--user-data-dir=}";; esac; done\nprintf '%s\\n' "$(pwd -P)" "$(cd "$profile" && pwd -P)" "$TMPDIR" "$PATH" > ${sh(seen)}\nkitplanted >/dev/null 2>&1\nenv kitplanted >/dev/null 2>&1\nexit 3\n`, { mode: 0o755 });
+  const own = process.env.PATH;
+  const whole = own.split(path.delimiter).filter((dir) => path.isAbsolute(dir));
+  const ended = `browser did not start: CHROME_PATH is ${chrome}, which ended before it answered: it printed nothing and exited with 3. ${SET}`;
+  for (const [PATH, TMPDIR] of [[own, at("temp")], [`.:${own}`, at("temp")], [`:${own}`, at("temp")], [`there:${own}`, at("temp")], [`${own}:`, at("temp")], [`${own}::there`, at("temp")], [`there:.::${own}`, "./tmp"], [own, "tmp"]]) {
+    fs.rmSync(seen, { force: true });
+    stoppedBeforeAnyWork(run(parent, { CHROME_PATH: chrome, PATH, TMPDIR }, { cwd: at("start") }), ended);
+    const temp = path.resolve(at("start"), TMPDIR);
+    assert.deepEqual(fs.readdirSync(temp), []);
+    const [folder, profile, given, ...rest] = fs.readFileSync(seen, "utf8").split("\n");
+    assert.equal(folder, profile, PATH);
+    assert.equal(path.dirname(profile), fs.realpathSync(temp), PATH);
+    assert.match(path.basename(profile), /^easybrandkit-chrome-/, PATH);
+    assert.equal(given, temp, PATH);
+    const [standing, ...folders] = rest.join("\n").trim().split(path.delimiter);
+    assert.equal(standing, path.join(temp, path.basename(profile), "stand-ins"), PATH);
+    assert.deepEqual(folders, whole, PATH);
+  }
+  // With no whole folder on PATH, the system's own, as a shell with an empty
+  // PATH looks in the folder it starts in.
+  fs.rmSync(seen, { force: true });
+  stoppedBeforeAnyWork(run(parent, { CHROME_PATH: chrome, PATH: ".:there" }, { cwd: at("start") }), ended);
+  assert.deepEqual(fs.readFileSync(seen, "utf8").trim().split("\n").pop().split(path.delimiter).slice(1), ["/usr/bin", "/bin"]);
+  assert.equal(fs.existsSync(ran), false, fs.existsSync(ran) ? fs.readFileSync(ran, "utf8") : "");
+});
+
 test("a CHROME_PATH that is a path but not a whole one is refused as the run takes its parameters, before any work and with nothing started, in the kit's words and with exit code 1, from flags and from the parameters, and a --params-once file is left as it was; --help and --version are given whatever it is", { skip }, (t) => {
   const parent = place(t);
   const at = (...names) => path.join(parent, ...names);
