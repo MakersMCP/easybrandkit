@@ -219,9 +219,10 @@ function browserRefused() {
 // names the program in a message, as in "<subject> ended before it
 // answered"), or an error that says what is wrong, before the browser is
 // started. CHROME_PATH names it by its whole path, or by a name looked for
-// in PATH's whole folders, on Windows with each extension of PATHEXT too
-// (see program.js); else it is the first one this user may run of those
-// looked for.
+// in PATH's whole folders, on Windows with .com and .exe after it too (see
+// program.js); else it is the first one this user may run of those looked
+// for. A name that only a folder PATH does not give as a whole path holds is
+// one the user's shell finds, so the refusal says where it was looked for.
 function browserPlace() {
   const value = process.env.CHROME_PATH;
   if (value) {
@@ -230,10 +231,10 @@ function browserPlace() {
     if (isBare(value)) {
       const { file, seen } = lookOnPath(value);
       if (file) return { file, name: value, value, subject: `CHROME_PATH is ${value}, found on your PATH at ${file}, which` };
-      if (!seen.length) throw new Error(`${NONE}: CHROME_PATH is ${value}, which is not on your PATH. ${FIX_SET}`);
+      if (!seen.length) throw new Error(`${NONE}: CHROME_PATH is ${value}, which is in none of the folders your PATH gives as whole paths. ${FIX_SET}`);
       throw new Error(`${value} did not start: CHROME_PATH is ${value}, found on your PATH at ${seen[0].file}, ${seen[0].what}. ${FIX_SET}`);
     }
-    const file = path.resolve(programPath(value).file);
+    const { file } = programPath(value);
     const what = wrongWith(file);
     if (!what) return { file, name: path.basename(file), value, subject: `CHROME_PATH is ${value}, which` };
     if (what === "and there is nothing there") throw new Error(`${NONE}: CHROME_PATH is ${value}, ${what}. ${FIX_SET}`);

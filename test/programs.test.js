@@ -119,7 +119,7 @@ test("a CHROME_PATH the system cannot start is told by what is certain of its pa
   fs.chmodSync(at("locked"), 0o700);
   // A name that is not on PATH, and one whose only match there is a folder.
   fs.mkdirSync(at("bin", "no-such-browser"), { recursive: true });
-  stoppedBeforeAnyWork(run(parent, { CHROME_PATH: "no-such-browser-at-all" }), `No Chrome, Chromium, Edge or Brave found: CHROME_PATH is no-such-browser-at-all, which is not on your PATH. ${SET}`);
+  stoppedBeforeAnyWork(run(parent, { CHROME_PATH: "no-such-browser-at-all" }), `No Chrome, Chromium, Edge or Brave found: CHROME_PATH is no-such-browser-at-all, which is in none of the folders your PATH gives as whole paths. ${SET}`);
   stoppedBeforeAnyWork(run(parent, { CHROME_PATH: "no-such-browser", PATH: `${at("bin")}:${process.env.PATH}` }), `no-such-browser did not start: CHROME_PATH is no-such-browser, found on your PATH at ${at("bin", "no-such-browser")}, a folder, not a program. ${SET}`);
 });
 
@@ -178,9 +178,22 @@ test("a browser is looked for only in the folders PATH gives as whole paths and 
     }
     // Where no whole folder holds one, none is found.
     stoppedBeforeAnyWork(run(parent, { CHROME_PATH: "", PATH: before }, { cwd: at("start") }), "No Chrome, Chromium, Edge or Brave found. Install one, or point CHROME_PATH at its binary.");
-    stoppedBeforeAnyWork(run(parent, { CHROME_PATH: "google-chrome", PATH: before }, { cwd: at("start") }), `No Chrome, Chromium, Edge or Brave found: CHROME_PATH is google-chrome, which is not on your PATH. ${SET}`);
+    stoppedBeforeAnyWork(run(parent, { CHROME_PATH: "google-chrome", PATH: before }, { cwd: at("start") }), `No Chrome, Chromium, Edge or Brave found: CHROME_PATH is google-chrome, which is in none of the folders your PATH gives as whole paths. ${SET}`);
     assert.deepEqual(ran(), [], JSON.stringify(before));
   }
+});
+
+// A path is read as path.resolve leaves it, as up to 0.4.5: the system finds
+// no file at the first four of these, and one can be what a script put
+// together.
+test("a CHROME_PATH with a slash or /. at its end, with two slashes in it or through a folder that is not there and back starts the browser it names, by its plain path", { skip }, (t) => {
+  const parent = place(t);
+  const chrome = path.join(parent, "browser");
+  const log = path.join(parent, "ran.log");
+  fs.writeFileSync(chrome, `#!/bin/sh\necho "$0" >> ${sh(log)}\nexit 3\n`, { mode: 0o755 });
+  const given = [`${chrome}/`, `${chrome}/.`, `${chrome}//`, path.join(parent, "x").replace(/x$/, "none/../browser"), `/${chrome}`, `${parent}//browser`, `${parent}/./browser`];
+  for (const value of given) stoppedBeforeAnyWork(run(parent, { CHROME_PATH: value }), `browser did not start: CHROME_PATH is ${value}, which ended before it answered: it printed nothing and exited with 3. ${SET}`);
+  assert.deepEqual(fs.readFileSync(log, "utf8").trim().split("\n"), given.map(() => chrome));
 });
 
 // What the browser is handed is what it, and a script that starts it, look
@@ -544,12 +557,12 @@ test("a browser whose pipe closes a moment before it ends is told by how it ende
   stoppedBeforeAnyWork(run(parent, { CHROME_PATH: handed }), `not-handed did not start: CHROME_PATH is ${handed}, which ended before it answered: it printed "${notOpen}" and exited with 13. ${handOn}`);
 });
 
-test("a name in CHROME_PATH is looked for on Windows with each extension of PATHEXT after it, in folders written in quotes too, as Windows looks for it", (t) => {
+test("a name in CHROME_PATH is looked for on Windows with .com and .exe after it, in folders written in quotes too, as Windows looks for a program Node.js starts", (t) => {
   const parent = fs.mkdtempSync(path.join(path.resolve(os.tmpdir()), "ebk-names-"));
   t.after(() => fs.rmSync(parent, { recursive: true, force: true }));
   const bin = path.join(parent, "bin");
   fs.mkdirSync(bin);
-  for (const name of ["chrome.exe", "msedge.com", "msedge.exe", "brave"]) fs.writeFileSync(path.join(bin, name), "", { mode: 0o755 });
+  for (const name of ["chrome.cmd", "chrome.exe", "msedge.com", "msedge.exe", "brave", "opera.bat"]) fs.writeFileSync(path.join(bin, name), "", { mode: 0o755 });
   // As the kit looks for one there, with the platform stubbed as Windows.
   const found = (name, Path) => findProgram(name, { env: { Path }, platform: "win32" });
   const folders = `${path.join(parent, "none")};${bin}`;
@@ -557,8 +570,10 @@ test("a name in CHROME_PATH is looked for on Windows with each extension of PATH
   assert.equal(found("chrome.exe", folders), path.join(bin, "chrome.exe"));
   assert.equal(found("msedge", folders), path.join(bin, "msedge.com"));
   // A name with no extension is not taken as it is there, as Windows does
-  // not start such a file by that name.
+  // not start such a file by that name, and nor is a .bat or a .cmd, which
+  // it starts only through a shell.
   assert.equal(found("brave", folders), null);
+  assert.equal(found("opera", folders), null);
   // A folder in quotes, as one with a space or a ; in its name can be
   // written in PATH, is taken without them, as libuv takes it for Node's
   // spawn there: a ; inside the quotes is part of the folder's name, and a
