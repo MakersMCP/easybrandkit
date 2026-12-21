@@ -11,7 +11,7 @@ const fs = require("fs");
 const path = require("path");
 const { FACT_FILES } = require("./facts");
 const { listingOf } = require("./stores");
-const { OUT_ROOM, OUT_MOST, PART, KEPT, COMING, isRunName, swapping, shownFrom } = require("./run");
+const { OUT_ROOM, OUT_MOST, OWN_ROOM, PART, KEPT, COMING, isRunName, swapping, shownFrom } = require("./run");
 const { PATH_MOST, NAME_MOST, bytes, longName } = require("./paths");
 const { cut } = require("./params");
 
@@ -169,8 +169,8 @@ function look(at, dir) {
     return fs.lstatSync(at, { throwIfNoEntry: false });
   } catch (err) {
     // Below a file, or below a link that leads nowhere: checkDir finds which
-    // one on its way up the path. A name too long for its disk: checkDir
-    // asks for each name that is not there yet.
+    // one on its way up the path. A path or a name too long: checkDir asks
+    // which, once it is at a folder that is there (hasRoom()).
     if (["ENOTDIR", "ELOOP", "ENAMETOOLONG"].includes(err.code)) return undefined;
     if (err.code !== "EACCES" && err.code !== "EPERM") throw err;
     let shut = path.dirname(at);
@@ -187,21 +187,42 @@ function look(at, dir) {
   }
 }
 
-// Throws where the disk that holds the folder at would not take a new name in
-// it, asked by a look for that name there: how long a name may be is the
-// disk's own to say, 255 bytes on ext4 and 255 letters of UTF-16 on NTFS, on
-// Linux too, so a name is told as too long only by the disk it would go on.
-// A look at the whole path stops at the first folder that is not there, and
-// says nothing of the names after it: each is asked for by itself. Until
-// 0.5.0 such a name ended the run in Node's words, or only once the site was
-// read.
-function taken(name, at, dir) {
+// Whether the system says that a path, or a name in it, is too long, asked by
+// a look at it, which makes nothing.
+function tooLong(at) {
   try {
-    fs.lstatSync(path.join(at, name), { throwIfNoEntry: false });
+    fs.lstatSync(at, { throwIfNoEntry: false });
+    return false;
   } catch (err) {
-    if (err.code !== "ENAMETOOLONG") return;
-    throw new Error(`The name ${cut(name)}, of ${bytes(name)} bytes, is longer than the disk that holds ${shownFrom(dir, at)} takes in one name. Pick another folder with --out.`);
+    return err.code === "ENAMETOOLONG";
   }
+}
+
+// Throws where the system or the disk would not take the folder target, a
+// whole path, with what a run makes in it: at is the last folder up that path
+// that is there, target itself where it is, and coming the names after it.
+// Until 0.5.0 such a folder ended the run in Node's words, some only once the
+// site was read.
+//
+// The whole path first, as the system answers the same for a path longer
+// than it takes, 1023 bytes on macOS, as for a name longer than its disk
+// takes: one as long as target with OWN_ROOM, but of names of one letter, so
+// a long path is never blamed on a name in it. A path past PATH_MOST by its
+// text was refused before (folderRefused()); a link in at can lead deeper
+// than that text says, and another system can take less.
+//
+// Then each name still to be made, right in at: how long a name may be is
+// the disk's own to say, 255 bytes on ext4 and 255 letters of UTF-16 on NTFS,
+// on Linux too. A look at the whole path stops at the first folder that is
+// not there, and says nothing of the names after it.
+function hasRoom(at, target, coming, dir) {
+  const size = bytes(target);
+  const rest = size + OWN_ROOM - bytes(at);
+  if (tooLong(`${at}${`${path.sep}a`.repeat(rest >> 1)}${"a".repeat(rest % 2)}`)) {
+    throw new Error(`${cut(dir)} is ${size} bytes as a whole path, ${size + OWN_ROOM} with what easybrandkit makes in it, longer than the system takes. Pick a folder with a shorter path with --out.`);
+  }
+  const name = coming.find((each) => tooLong(path.join(at, each)));
+  if (name !== undefined) throw new Error(`The name ${cut(name)}, of ${bytes(name)} bytes, is longer than the disk that holds ${shownFrom(dir, at)} takes in one name. Pick another folder with --out.`);
 }
 
 // What the kit's folder holds, read before a run and again as its files go
@@ -210,11 +231,11 @@ function taken(name, at, dir) {
 // lists, by name only, and the fixed names a kit writes. A folder that holds
 // anything else is refused, so a run never mixes into or overwrites
 // someone's own files, and so is a path that is not a folder or below a
-// file, and one with a name still to be made that the disk it would go on
-// does not take; the refusal of a folder whose earlier kit a run left in
-// pieces says where its brand.json and its page texts are, and which files
-// that run brought in. A link to a folder counts as that folder, and a link
-// to nothing is refused. The part folders and the lock of runs do not count,
+// file, and one the system or its disk does not take (hasRoom()); the refusal
+// of a folder whose earlier kit a run left in pieces says where its
+// brand.json and its page texts are, and which files that run brought in. A
+// link to a folder counts as that folder, and a link to nothing is refused.
+// The part folders and the lock of runs do not count,
 // and nothing is changed. With facts, a pages there that is not a folder is
 // refused, since the kit does not write through it. A folder whose
 // brand.json is away while another run puts its kit in counts as a kit
@@ -238,11 +259,9 @@ function checkDir(dir, { facts = false, saving = false } = {}) {
         }
       }
       if (!real.isDirectory()) throw new Error(`${shownFrom(dir, at)} is a file, not a folder. Pick a folder with --out.`);
+      hasRoom(at, target, coming, dir);
       // A folder up the path: the run makes the rest, on its disk.
-      if (at !== target) {
-        for (const name of coming) taken(name, at, dir);
-        return null;
-      }
+      if (at !== target) return null;
       break;
     }
     if (path.dirname(at) === at) return null;

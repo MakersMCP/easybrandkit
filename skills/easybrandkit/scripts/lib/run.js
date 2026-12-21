@@ -47,6 +47,11 @@ const OUT_ROOM = "/.easybrandkit-part-".length + PID_MOST + "-01234567".length +
 // Linux. A program that hands easybrandkit a folder of its own, as
 // launch-film does the brand/ of a plan, keeps it within this one constant.
 const OUT_MOST = PATH_MOST - OUT_ROOM;
+// The room the kit's own files need there, with no longer name of an earlier
+// kit's: 73 bytes. It is what the system is asked for once the parameters are
+// taken (folder.js hasRoom()), as where it takes less than PATH_MOST a folder
+// is refused only for what every run makes in it.
+const OWN_ROOM = OUT_ROOM - NAME_MOST + "googleplay-shot-01.webp".length;
 // A run killed outright (kill -9, a power cut) cannot remove its part
 // folder. A later run that ends well next to it removes it once its process
 // is gone and nothing in it has changed for this long.
@@ -693,4 +698,4 @@ function sweep(folder) {
   }
 }
 
-module.exports = { OUT_ROOM, OUT_MOST, PART, KEPT, LOCK, COMING, STALE, LOCK_STALE, SaveError, isRunName, swapping, shownFrom, toldPlainly, removedFrom, startRun, discardRun, discardRuns, savedRuns, saveRun, sweep };
+module.exports = { OUT_ROOM, OWN_ROOM, OUT_MOST, PART, KEPT, LOCK, COMING, STALE, LOCK_STALE, SaveError, isRunName, swapping, shownFrom, toldPlainly, removedFrom, startRun, discardRun, discardRuns, savedRuns, saveRun, sweep };
