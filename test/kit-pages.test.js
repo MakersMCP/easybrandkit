@@ -350,31 +350,23 @@ test("a page built to keep the read of its snapshot busy holds neither the threa
       ...many(40000, (i) => ({ name: "IMG", parent: 2, attrs: { alt: label + i, title: label, "aria-label": label } })),
     ]);
     setTimeLimit(1500);
-    // The time the main thread itself works between two turns of a timer,
-    // and the time the process works, its threads together, so that a
-    // machine busy with other work, which only makes the turns come late,
-    // does not count (kit lesson 8.17). Node 22 before 22.19 tells only the
-    // time that passed for the thread.
-    const ms = ({ user, system }) => (user + system) / 1000;
-    const threadSpent = process.threadCpuUsage ? () => ms(process.threadCpuUsage()) : () => Date.now();
-    const spent = () => ms(process.cpuUsage());
-    let last = threadSpent();
-    let longest = 0;
-    const beat = setInterval(() => {
-      const now = threadSpent();
-      longest = Math.max(longest, now - last);
-      last = now;
-    }, 20);
+    // What holds the main thread between two turns of its loop, waits
+    // inside a turn included, and the time the process works, its threads
+    // together, so that a machine busy with other work, which only makes
+    // the turns come late, does not count (kit lesson 8.17).
+    const { watchHeld } = require(${JSON.stringify(path.join(__dirname, "fixtures", "held.js"))});
+    const spent = () => { const { user, system } = process.cpuUsage(); return (user + system) / 1000; };
+    const watch = watchHeld();
     const started = spent();
     readOf(snap).then(
       () => { throw new Error("read to its end in " + Math.round(spent() - started) + " ms of CPU time"); },
       (err) => {
-        clearInterval(beat);
+        const held = watch.stop();
         const took = spent() - started;
         if (err.message !== "The run's time ran out while the kit read https://acme.test/, so no kit was made. Try again, or give it more time with --timeout.") throw err;
         if (!err.outOfTime || err.pageFailed !== "took too long to read") throw new Error(JSON.stringify(err));
         if (took > 8000) throw new Error("ended after " + Math.round(took) + " ms of CPU time");
-        if (longest > 3000) throw new Error("the thread was held for " + Math.round(longest) + " ms");
+        if (held > 3000) throw new Error("the thread was held for " + Math.round(held) + " ms");
       },
     );
   `);

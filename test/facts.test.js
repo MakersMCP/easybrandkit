@@ -25,6 +25,7 @@ const dialLib = require("../skills/easybrandkit/scripts/lib/dial");
 const { noBrowserHere } = require("./temp-skip");
 const { withoutBusyNotes } = require("./busy-notes");
 const { endsInTime } = require("./ends-in-time");
+const { watchHeld } = require("./fixtures/held");
 
 const noBrowser = noBrowserHere();
 const CLI = path.resolve(__dirname, "../skills/easybrandkit/scripts/easybrandkit.js");
@@ -504,16 +505,17 @@ test("the files: page text stays data, fenced and quoted, never Markdown of its 
   assert.deepEqual(FACT_FILES, ["FACTS.md", "facts.json", "pages/home.md", "pages/given.md", "pages/pricing.md", "pages/customers.md", "pages/security.md", "pages/integrations.md", "pages/about.md"]);
 });
 
-// The longest the main thread may go between two turns of its loop while
-// the rules go through a page built to keep them busy, in the thread's own
-// time (kit lessons 8.17), which a loaded machine does not stretch, where
-// the clock's longest gap between two beats reached 5.6 s at a load above
-// 100 and failed the bound of 4 s it was held to. Measured 2026-12-16 on
-// an AMD EPYC 7453 at a load of 13: the thread's longest stretch 0.21 s to
-// 0.24 s and all of writeFacts 0.25 s to 0.29 s of it, while the rules,
-// on a thread of their own, take 107 s of theirs for this page, all of
-// which the main thread would be held for were they on it.
-const HELD_MS = 2_000;
+// The longest the main thread may go without a turn of its loop while the
+// rules go through a page built to keep them busy, its own time and its
+// waits inside a turn alike but for those for a processor (fixtures/held.js,
+// kit lessons 8.17): less than the 5 s the rules are given here, which a run
+// that waited for them would be held for, and far less than the 107 s of
+// work this page is to them, which it would be held for were they on it.
+// Measured 2026-12-22 on an AMD EPYC 7453: 0.24 s to 0.31 s at a load of 40,
+// and 0.25 s to 0.27 s beside 60 spinning processes more, where the clock's
+// longest gap between two beats was 3.3 s; at a load above 100 that gap had
+// reached 5.6 s. The room past that is for a disk busy with other work.
+const HELD_MS = 4_000;
 
 test("a page built to keep the rules busy costs its claims, and the run stays free to answer Ctrl-C and to end on time", async (t) => {
   const dir = fs.mkdtempSync(path.join(path.resolve(os.tmpdir()), "easybrandkit-facts-"));
@@ -524,25 +526,12 @@ test("a page built to keep the rules busy costs its claims, and the run stays fr
   setTimeLimit(1_000);
   const quotes = Array.from({ length: 20000 }, (_, i) => el("div", {}, el("blockquote", {}, `“A quote number ${i} that is long enough to count as one.”`)));
   const busy = model("https://acme.test/", [el("main", {}, ...quotes)]);
-  // A beat every 20 ms notes the main thread's own time since the last
-  // beat: the longest is the longest it went without a turn of its loop.
-  const used = () => {
-    const { user, system } = process.threadCpuUsage();
-    return (user + system) / 1000;
-  };
-  let last = used();
-  let longest = 0;
-  const beat = setInterval(() => {
-    const now = used();
-    longest = Math.max(longest, now - last);
-    last = now;
-  }, 20);
+  const watch = watchHeld();
   const started = Date.now();
   const facts = await writeFacts(dir, { name: "Acme", site: "https://acme.test/", generator: "easybrandkit 0.0.0", pages: [page("home", busy)] });
-  clearInterval(beat);
-  longest = Math.max(longest, used() - last);
+  const held = watch.stop();
   assert.ok(Date.now() - started < 20_000, `took ${Date.now() - started} ms`);
-  assert.ok(longest < HELD_MS, `the main thread was held for ${Math.round(longest)} ms of its own time`);
+  assert.ok(held < HELD_MS, `the main thread was held for ${Math.round(held)} ms`);
   // The page was read: what did not finish is told as that, not as a page not read.
   assert.deepEqual(facts.skipped, []);
   assert.equal(facts.claimsError, "the rules took too long");
