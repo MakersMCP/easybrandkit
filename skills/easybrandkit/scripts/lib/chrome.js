@@ -21,6 +21,8 @@ const { spawn } = require("child_process");
 const { timeLeft, outOfTime, sleep, LONGEST_TIMER } = require("./time");
 const { browserPlace, couldNotStart, endedEarly, closedEarly, systemWords, moreFiles, ownSandbox } = require("./programs");
 const { wholePath } = require("./program");
+const { PATH_MOST, NAME_MOST, bytes, longName, wholeOf } = require("./paths");
+const { cut } = require("./params");
 const { startProxy, keyOf, OWN_NAME } = require("./proxy");
 const { UNRESOLVED, REPORTS_HOST } = require("./address");
 
@@ -45,6 +47,36 @@ const HANDLERS = ["xdg-open", "xdg-email", "xdg-settings", "xdg-mime", "x-www-br
 // Linux, and on the other systems whose Chrome hands such addresses on
 // through PATH or the session bus, not macOS or Windows.
 const STAND_INS = process.platform !== "win32" && process.platform !== "darwin";
+
+// The room the kit needs in the temp folder, in bytes past that folder's own
+// path, for the longest path it makes there: the browser's profile,
+// easybrandkit-chrome- and mkdtemp's 6 characters, and in it a stand-in,
+// stand-ins/sensible-browser (standIns()): 54 in all. The links to the
+// entries of the user's config folder are left out where their names do not
+// fit (downloadsIn()). The browser needs a far shorter temp folder on Linux,
+// for its socket, which a run says once the browser could not start for it
+// (socketTooLong()).
+const TEMP_ROOM = "/easybrandkit-chrome-".length + 6 + "/stand-ins/".length + Math.max(...HANDLERS.map((name) => name.length));
+const TEMP_MOST = PATH_MOST - TEMP_ROOM;
+// The setting that names the temp folder.
+const TEMP = process.platform === "win32" ? "TEMP" : "TMPDIR";
+
+// The refusal of a temp folder by its path's form alone, or null, held as a
+// run takes its parameters (easybrandkit.js held()): a whole path that
+// leaves no room for the browser's profile, or a name in the setting that no
+// disk takes. Until 0.5.0 the run ended in Node's words, "ENAMETOOLONG: name
+// too long, mkdtemp '...'", as it made the profile.
+function tempRefused() {
+  const temp = os.tmpdir();
+  const long = bytes(wholeOf(temp) ?? temp);
+  const name = longName(temp);
+  if (long <= TEMP_MOST && name === undefined) return null;
+  const said =
+    long > TEMP_MOST
+      ? `The temp folder, ${cut(temp)}, is ${long} bytes as a whole path, and easybrandkit takes one of at most ${TEMP_MOST}, as the browser's profile it makes there takes paths up to ${TEMP_ROOM} bytes longer and the system takes none past ${PATH_MOST}. Set ${TEMP} to a folder with a shorter path.`
+      : `The temp folder's path holds a name of ${name.length} characters, ${cut(name)}, longer than the ${NAME_MOST} any disk takes in one name. Set ${TEMP} to another folder.`;
+  return Object.assign(new Error(said), { exitCode: 1 });
+}
 
 // A path as a D-Bus address writes it: each byte but a letter, a digit and
 // -_/.\* as %xx.
@@ -399,7 +431,16 @@ async function launch({ width, height }, { guard = null } = {}) {
     throw new Error(`${place.name} was not started: the path of the temp folder, ${temp}, has a ${path.delimiter} in it, which parts the folders of PATH, so the stand-ins that keep a site from starting a program of this machine could not come first on the browser's PATH. Set TMPDIR to a folder whose path has none.`);
   }
   const before = tempNames(temp);
-  const profile = fs.mkdtempSync(path.join(temp, "easybrandkit-chrome-"));
+  let profile;
+  try {
+    profile = fs.mkdtempSync(path.join(temp, "easybrandkit-chrome-"));
+  } catch (err) {
+    // A temp folder that is not there, that is no folder or that this user
+    // may not write in, as a TMPDIR can name one. No room on its disk is
+    // told as that (see run.js toldPlainly).
+    if (NO_ROOM.has(err.code)) throw err;
+    throw new Error(`${place.name} was not started: easybrandkit could not make the browser's profile in the temp folder, ${temp}: ${systemWords(err)}.${moreFiles(err) || ` Set ${TEMP} to a folder this user may write in.`}`);
+  }
   // The links made in its config folder (see downloadsIn).
   const linked = [];
   // What is made in the profile before the browser starts: on a disk with
@@ -2536,4 +2577,4 @@ async function inOwnWorld(cdp, use) {
   }
 }
 
-module.exports = { findChrome, launch, killBrowsers, removeTemps, crashHandlerOf, pipeOf, browserWait, openPage, navigate, triedSoFar, triedNotes, refusedNotes, proxyNotes, lostSheets, sheetLostUnder, lostSheetNotes, sheetLostFailure, lostPictures, pictureLostUnder, lostPictureNotes, pictureLostFailure, lostScripts, lostScriptNotes, lostForFacts, markRead, keptOut, takeMove, holdDocuments, inOwnWorld, pageFailed, noKit, busPath, HANDLERS, STAND_INS };
+module.exports = { TEMP_ROOM, TEMP_MOST, tempRefused, findChrome, launch, killBrowsers, removeTemps, crashHandlerOf, pipeOf, browserWait, openPage, navigate, triedSoFar, triedNotes, refusedNotes, proxyNotes, lostSheets, sheetLostUnder, lostSheetNotes, sheetLostFailure, lostPictures, pictureLostUnder, lostPictureNotes, pictureLostFailure, lostScripts, lostScriptNotes, lostForFacts, markRead, keptOut, takeMove, holdDocuments, inOwnWorld, pageFailed, noKit, busPath, HANDLERS, STAND_INS };

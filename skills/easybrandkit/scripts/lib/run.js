@@ -18,6 +18,7 @@ const fs = require("fs");
 const os = require("os");
 const path = require("path");
 const { sleep, timeLeft } = require("./time");
+const { PATH_MOST, NAME_MOST, PID_MOST } = require("./paths");
 
 const PART = /^\.easybrandkit-part-(\d+)-[0-9a-f]{8}$/;
 // The folder that keeps an earlier kit's files that a move that failed could
@@ -33,6 +34,19 @@ const TAKEOVER = `${LOCK}-takeover`;
 const COMING = ".coming";
 // The names a run makes in a kit's folder and removes again.
 const isRunName = (name) => PART.test(name) || name === LOCK || name === TAKEOVER;
+// The room a run needs in the kit's folder, in bytes past the folder's own
+// path, for the longest path it makes there: its part folder,
+// .easybrandkit-part-<pid>-<8 hex digits>, its process's id counted at the
+// most digits one has, and in it .replaced/ with a file of an earlier kit
+// that was there, moved aside (swap), whose name, as that kit's brand.json
+// gives it (folder.js kitFiles), a disk holds to 255 bytes: 305 in all. The
+// kit's own files have names of 23 bytes at most, googleplay-shot-01.webp,
+// and the lock and a folder easybrandkit-kept- are shorter paths too.
+const OUT_ROOM = "/.easybrandkit-part-".length + PID_MOST + "-01234567".length + "/.replaced/".length + NAME_MOST;
+// The longest whole path of a folder a run saves in, in bytes: 3790 on
+// Linux. A program that hands easybrandkit a folder of its own, as
+// launch-film does the brand/ of a plan, keeps it within this one constant.
+const OUT_MOST = PATH_MOST - OUT_ROOM;
 // A run killed outright (kill -9, a power cut) cannot remove its part
 // folder. A later run that ends well next to it removes it once its process
 // is gone and nothing in it has changed for this long.
@@ -679,4 +693,4 @@ function sweep(folder) {
   }
 }
 
-module.exports = { PART, KEPT, LOCK, COMING, STALE, LOCK_STALE, SaveError, isRunName, swapping, shownFrom, toldPlainly, removedFrom, startRun, discardRun, discardRuns, savedRuns, saveRun, sweep };
+module.exports = { OUT_ROOM, OUT_MOST, PART, KEPT, LOCK, COMING, STALE, LOCK_STALE, SaveError, isRunName, swapping, shownFrom, toldPlainly, removedFrom, startRun, discardRun, discardRuns, savedRuns, saveRun, sweep };

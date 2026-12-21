@@ -34,10 +34,11 @@ const { findLogos, captureLogos, readWords } = require("./logos");
 const { renderCard } = require("./card");
 const { brandYml } = require("./brandyml");
 const { readFactPages, writeFacts } = require("./facts");
-const { classify, readSource } = require("./stores");
+const { classify, listingOf, readSource } = require("./stores");
 const { setTimeLimit, timeLeft, outOfTime, sleep } = require("./time");
 const { SaveError, toldPlainly, removedFrom, startRun, discardRun, saveRun } = require("./run");
-const { checkDir } = require("./folder");
+const { checkDir, defaultFolder, folderRefused } = require("./folder");
+const { wholeOf } = require("./paths");
 const { guardFor, refusedAddresses, readUrl, notPublicByForm, interfacesUnread } = require("./address");
 const { moreFiles } = require("./programs");
 const { plainText, md, mdAddress, mdLine, fenceFor } = require("./text");
@@ -615,8 +616,8 @@ async function makeKit(rawUrl, { dir, stores = true, facts = false, timeLimit = 
   const local = notPublicByForm(new URL(asked));
   const source = namedBy ? normalizeUrl(namedBy) : "";
   const host = new URL(asked).hostname.toLowerCase();
-  const listing = PLATFORM_HOST.test(host) ? classify(asked) : null;
-  if (PLATFORM_HOST.test(host) && !(listing && (listing.type === "appstore" || listing.type === "googleplay"))) {
+  const listing = listingOf(asked);
+  if (PLATFORM_HOST.test(host) && !listing) {
     throw new Error(`${asked} is a page on ${host.replace(/^(www|m|mobile)\./, "")}, not the brand's own site. Give the brand's website, or its App Store or Google Play listing.`);
   }
   // The rule for every address the run opens. The address given is opened
@@ -630,12 +631,11 @@ async function makeKit(rawUrl, { dir, stores = true, facts = false, timeLimit = 
     if (why) throw new Error(notThroughProxy(`${asked}${source ? `, named by ${source},` : ""} ${why}, so no kit was made.`, UNREACHED.test(why) && !local));
   }
   const notes = [];
-  // The folder by default is named from the host without its www., with a
-  // hyphen for each character but a to z, 0 to 9, a dot and a hyphen, as
-  // makersmcp and launch-film name theirs: the summary prints it, and a host
-  // can hold what a shell would act on, as x$(id).localhost does, which is
-  // this machine's.
-  const target = dir || (listing ? `easybrandkit-${listing.type}-${listing.id}` : `easybrandkit-${host.replace(/^www\./, "").replace(/[^a-z0-9.-]/g, "-")}`);
+  // The folder, refused by its path's form as easybrandkit.js refuses it as
+  // a run takes its parameters, for code that calls this module.
+  const target = dir || defaultFolder(asked);
+  const past = folderRefused(target, { byDefault: !dir, whole: wholeOf(target) });
+  if (past) throw past;
   // The files are made in the run's part folder, work, and go in place only
   // once everything has been read and written.
   const earlier = checkDir(target, { facts });

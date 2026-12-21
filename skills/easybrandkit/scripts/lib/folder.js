@@ -1,15 +1,19 @@
 "use strict";
 
-// What a kit's folder holds, and whether a run may put a kit there: read
-// before a run starts and again as its files go in, without changing
-// anything. A folder that holds someone else's files is refused, and so is
-// one that a run killed outright left without the earlier kit's brand.json,
-// with what to do about it.
+// The kit's folder: its name where none is given, what its path may be, and
+// what it holds, so whether a run may put a kit there, read before a run
+// starts and again as its files go in, without changing anything. A folder
+// that holds someone else's files is refused, and so is one that a run
+// killed outright left without the earlier kit's brand.json, with what to do
+// about it.
 
 const fs = require("fs");
 const path = require("path");
 const { FACT_FILES } = require("./facts");
-const { PART, KEPT, COMING, isRunName, swapping, shownFrom } = require("./run");
+const { listingOf } = require("./stores");
+const { OUT_ROOM, OUT_MOST, PART, KEPT, COMING, isRunName, swapping, shownFrom } = require("./run");
+const { PATH_MOST, NAME_MOST, bytes, longName } = require("./paths");
+const { cut } = require("./params");
 
 // The files an earlier kit lists, by name only: a brand.json someone edited
 // cannot point a new kit's move outside the folder, or at a hidden file.
@@ -115,6 +119,49 @@ const listed = (names) => (names.length < 2 ? names.join("") : `${names.slice(0,
 
 const mayNotOpen = (dir, at, code) => new Error(`This user may not open ${shownFrom(dir, at)} (${code}). Pick a folder you can write in with --out.`);
 
+// The folder a run saves in where none is given, from an address kit.js
+// normalizeUrl() gave: named from the listing's store and id, or from the
+// host without its www., with a hyphen for each character but a to z, 0 to
+// 9, a dot and a hyphen, as makersmcp and launch-film name theirs: the
+// summary prints it, and a host can hold what a shell would act on, as
+// x$(id).localhost does, which is this machine's. In the folder the run was
+// started in, and ASCII alone, so a letter of it is a byte. By the address's
+// text alone, so that build() in easybrandkit.js judges the name before any
+// work: a host of 243 characters or more, as a name of the network can
+// have, or a listing's long id gives one no disk takes.
+function defaultFolder(address) {
+  const listing = listingOf(address);
+  if (listing) return `easybrandkit-${listing.type}-${listing.id}`;
+  return `easybrandkit-${new URL(address).hostname.toLowerCase().replace(/^www\./, "").replace(/[^a-z0-9.-]/g, "-")}`;
+}
+
+// The refusal of a folder to save in by its path's form alone, or null: a
+// path past OUT_MOST bytes, which leaves no room for the longest one a run
+// makes in it (run.js), or a name in it that no disk takes (paths.js). dir:
+// the folder as given, or, byDefault, the one defaultFolder() names;
+// whole: its whole path, where the folder the run was started in is known,
+// as build() looks at none. Until 0.5.0 a folder of 4077 bytes or more that
+// was there, or any of 4096, ended the run in Node's words, "ENAMETOOLONG:
+// name too long, lstat '...'", and into a new one of 4071 to 4095 the run
+// saved files that no program could open.
+function folderRefused(dir, { byDefault = false, whole = null } = {}) {
+  const long = bytes(whole === null ? dir : whole);
+  const which = byDefault ? "The folder by default," : "--out";
+  const comma = byDefault ? "," : "";
+  let said = "";
+  if (long > OUT_MOST) {
+    said = `${which} ${cut(dir)}${comma} is ${long} bytes${whole === null ? "" : " as a whole path"}, and easybrandkit takes a folder of at most ${OUT_MOST}, as it makes paths up to ${OUT_ROOM} bytes longer in it and the system takes none past ${PATH_MOST}. Pick a folder with a shorter path${byDefault ? " with --out" : ""}.`;
+  } else {
+    const name = longName(dir);
+    if (name === undefined) return null;
+    said = `${byDefault ? `${which} ${cut(dir)}, would have a name of ${name.length} characters` : `--out holds a name of ${name.length} characters, ${cut(name)}`}, longer than the ${NAME_MOST} any disk takes in one name. Pick ${byDefault ? "a" : "another"} folder with --out.`;
+  }
+  // A folder given is an argument, whose refusal exits with 2 as any other's
+  // does; the one by default comes of the address, refused with 1 as an
+  // address is.
+  return Object.assign(new Error(said), byDefault ? { exitCode: 1 } : {});
+}
+
 // lstat, with a folder this user may not look into told plainly: the first
 // one up the path whose own entry this user can see.
 function look(at, dir) {
@@ -122,8 +169,9 @@ function look(at, dir) {
     return fs.lstatSync(at, { throwIfNoEntry: false });
   } catch (err) {
     // Below a file, or below a link that leads nowhere: checkDir finds which
-    // one on its way up the path.
-    if (err.code === "ENOTDIR" || err.code === "ELOOP") return undefined;
+    // one on its way up the path. A name too long for its disk: checkDir
+    // asks for each name that is not there yet.
+    if (["ENOTDIR", "ELOOP", "ENAMETOOLONG"].includes(err.code)) return undefined;
     if (err.code !== "EACCES" && err.code !== "EPERM") throw err;
     let shut = path.dirname(at);
     for (;;) {
@@ -139,16 +187,34 @@ function look(at, dir) {
   }
 }
 
+// Throws where the disk that holds the folder at would not take a new name in
+// it, asked by a look for that name there: how long a name may be is the
+// disk's own to say, 255 bytes on ext4 and 255 letters of UTF-16 on NTFS, on
+// Linux too, so a name is told as too long only by the disk it would go on.
+// A look at the whole path stops at the first folder that is not there, and
+// says nothing of the names after it: each is asked for by itself. Until
+// 0.5.0 such a name ended the run in Node's words, or only once the site was
+// read.
+function taken(name, at, dir) {
+  try {
+    fs.lstatSync(path.join(at, name), { throwIfNoEntry: false });
+  } catch (err) {
+    if (err.code !== "ENAMETOOLONG") return;
+    throw new Error(`The name ${cut(name)}, of ${bytes(name)} bytes, is longer than the disk that holds ${shownFrom(dir, at)} takes in one name. Pick another folder with --out.`);
+  }
+}
+
 // What the kit's folder holds, read before a run and again as its files go
 // in: nothing (null), when it is not there or empty, or an earlier
 // easybrandkit kit, whose file names come back: the files its brand.json
 // lists, by name only, and the fixed names a kit writes. A folder that holds
 // anything else is refused, so a run never mixes into or overwrites
 // someone's own files, and so is a path that is not a folder or below a
-// file; the refusal of a folder whose earlier kit a run left in pieces says
-// where its brand.json and its page texts are, and which files that run
-// brought in. A link to a folder counts as that folder, and a link to
-// nothing is refused. The part folders and the lock of runs do not count,
+// file, and one with a name still to be made that the disk it would go on
+// does not take; the refusal of a folder whose earlier kit a run left in
+// pieces says where its brand.json and its page texts are, and which files
+// that run brought in. A link to a folder counts as that folder, and a link
+// to nothing is refused. The part folders and the lock of runs do not count,
 // and nothing is changed. With facts, a pages there that is not a folder is
 // refused, since the kit does not write through it. A folder whose
 // brand.json is away while another run puts its kit in counts as a kit
@@ -156,6 +222,8 @@ function look(at, dir) {
 // run's own lock).
 function checkDir(dir, { facts = false, saving = false } = {}) {
   const target = path.resolve(dir);
+  // The names of the path that are not there yet, the kit's folder's last.
+  const coming = [];
   for (let at = target; ; at = path.dirname(at)) {
     const stat = look(at, dir);
     if (stat) {
@@ -170,11 +238,15 @@ function checkDir(dir, { facts = false, saving = false } = {}) {
         }
       }
       if (!real.isDirectory()) throw new Error(`${shownFrom(dir, at)} is a file, not a folder. Pick a folder with --out.`);
-      // A folder up the path: the run makes the rest.
-      if (at !== target) return null;
+      // A folder up the path: the run makes the rest, on its disk.
+      if (at !== target) {
+        for (const name of coming) taken(name, at, dir);
+        return null;
+      }
       break;
     }
     if (path.dirname(at) === at) return null;
+    coming.unshift(path.basename(at));
   }
   // A folder this user may list but not open: nothing in it can be read or
   // moved. Windows has no such folder.
@@ -233,4 +305,4 @@ function checkDir(dir, { facts = false, saving = false } = {}) {
   return [...new Set([...kitFiles(old), ...KIT_NAMES])];
 }
 
-module.exports = { checkDir };
+module.exports = { checkDir, defaultFolder, folderRefused };

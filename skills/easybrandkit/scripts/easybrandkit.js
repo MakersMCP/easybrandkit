@@ -18,9 +18,11 @@ const os = require("os");
 const path = require("path");
 const { makeKit, normalizeUrl } = require("./lib/kit");
 const { factsNotes } = require("./lib/facts");
-const { discardRuns, savedRuns } = require("./lib/run");
-const { killBrowsers } = require("./lib/chrome");
-const { relativeBrowser } = require("./lib/programs");
+const { OUT_ROOM, OUT_MOST, discardRuns, savedRuns } = require("./lib/run");
+const { defaultFolder, folderRefused } = require("./lib/folder");
+const { killBrowsers, tempRefused } = require("./lib/chrome");
+const { browserRefused } = require("./lib/programs");
+const { PATH_MOST, NAME_MOST, wholeOf } = require("./lib/paths");
 const { refusedAddresses } = require("./lib/address");
 const { noControls, oneLine, toJson } = require("./lib/text");
 const { spellingAt, paramsForm, takeParams, removedWords, writeAll, endInTime, cut, cutJson } = require("./lib/params");
@@ -65,8 +67,15 @@ acme.com --out brand/acme --facts. A member no option has, help, version
 and a value of another kind are refused with exit code 2. stdin is read to
 its end within 120 s and 64 MiB, and never from a terminal; a file only as a
 regular file of 64 MiB at most, not a link, owned by the user who runs
-easybrandkit. An address of more than 8192 bytes and a folder's path of more
-than 4096 are refused, from the parameters and the command line alike.
+easybrandkit.
+
+An address of more than 8192 bytes is refused before any work, from the
+parameters and the command line alike, and so is a folder, given or by
+default, whose whole path is longer than ${OUT_MOST} bytes, as easybrandkit makes
+paths up to ${OUT_ROOM} bytes longer in it and the system takes none past ${PATH_MOST},
+or that holds a name of more than ${NAME_MOST} characters. A shorter name can still
+be too long for a disk, as one of more than 255 bytes is on ext4: the disk
+is asked before the browser starts.
 
 An address that answers with an HTTP error (400 or above), also after a
 redirect, or that moves on to a page that cannot be opened or to a blank
@@ -155,17 +164,16 @@ const VALUED_NAMES = ["out", "timeout", "named-by"];
 const SWITCH_NAMES = ["facts", "no-stores", "json"];
 const VALUED = new Set(VALUED_NAMES.map((name) => `--${name}`));
 // The longest address read, in bytes, as launch-film keeps a page's address
-// to 8192 characters (its src/plan.js ADDRESS_MOST), and the longest path:
-// no folder's path is longer. Both are held before any address is parsed,
-// as the parameters can hold 64 MiB where the command line held 128 KiB a
-// value, and the address is parsed several times: Node's URL took seconds
-// for a host of megabytes. The seconds of --timeout need none: one
-// Number() reads them, in 0.1 s for 64 MiB, and no message shows them.
+// to 8192 characters (its src/plan.js ADDRESS_MOST). It and the folder's
+// path (lib/run.js OUT_MOST) are held before any address is parsed, as the
+// parameters can hold 64 MiB where the command line held 128 KiB a value,
+// and the address is parsed several times: Node's URL took seconds for a
+// host of megabytes. The seconds of --timeout need none: one Number() reads
+// them, in 0.1 s for 64 MiB, and no message shows them.
 const ADDRESS_MOST = 8192;
 // The example run of a refusal that wants an address, after a run made with
 // the parameters: the object, which a reader writes to a file.
 const EXAMPLE = '{"url": "acme.com"}';
-const PATH_MOST = 4096;
 
 // The two readers of options, the command line's words (readArgv) and the
 // parameters' JSON object (readObject), fill one record: the raw values by
@@ -254,7 +262,10 @@ function build(r) {
   const bytes = (value) => Buffer.byteLength(String(value));
   for (const input of rest) if (bytes(input) > ADDRESS_MOST) throw new Error(`The address given is ${bytes(input)} bytes, longer than the ${ADDRESS_MOST} easybrandkit reads: ${cut(input)}`);
   if (raw["named-by"] !== undefined && bytes(raw["named-by"]) > ADDRESS_MOST) throw new Error(`--named-by takes a web address, and was given ${bytes(raw["named-by"])} bytes, longer than the ${ADDRESS_MOST} easybrandkit reads: ${cut(raw["named-by"])}`);
-  if (raw.out !== undefined && bytes(raw.out) > PATH_MOST) throw new Error(`--out takes a folder's path, and was given ${bytes(raw.out)} bytes, longer than any path: ${cut(raw.out)}`);
+  // By the text of the path alone, as build() looks at no folder, that the
+  // run was started in among them: held() judges the whole path.
+  const long = raw.out === undefined ? null : folderRefused(raw.out);
+  if (long) throw long;
   if (raw.out !== undefined) options.out = raw.out;
   if (raw["named-by"] !== undefined) options.namedBy = raw["named-by"];
   if (raw.timeout !== undefined) options.timeout = Number(raw.timeout);
@@ -275,27 +286,35 @@ function build(r) {
   // The address's form, which normalizeUrl tells from its text alone and
   // opens nothing for, is checked here with every other value, before any
   // work, and refused as a run refuses it: with exit 1 and makeKit's words,
-  // an address of nothing or of white space too. The checks of the world,
-  // of the folder, the setting's addresses, the browser and the network,
-  // come after.
+  // an address of nothing or of white space too. So is the folder it gives
+  // by default, where none is given, by its name alone (lib/folder.js
+  // defaultFolder()). The checks of the world, of the folder, the setting's
+  // addresses, the browser and the network, come after.
   if (!options.help && !options.version) {
+    let address;
     try {
-      normalizeUrl(rest[0], { example });
+      address = normalizeUrl(rest[0], { example });
     } catch (err) {
       throw Object.assign(err, { exitCode: 1 });
     }
+    const unnamed = options.out === undefined ? folderRefused(defaultFolder(address), { byDefault: true }) : null;
+    if (unnamed) throw unnamed;
   }
   return { ...options, url: rest[0] };
 }
 
 // What a run refuses with its values, as it takes them and before any work,
 // so a --params-once file is left as it was, and build() does not judge, as
-// it reads no environment: a CHROME_PATH that is a path but not a whole one
-// (see lib/programs.js relativeBrowser). Its form alone: nothing on the
-// disk is looked at yet. Gives the options back.
+// it reads neither the environment nor the folder the run was started in:
+// the whole path of the folder it saves in, given or by default, that is
+// longer than a run can use, and a CHROME_PATH or a temp folder no run can
+// use, each by its form alone (lib/folder.js folderRefused(),
+// lib/programs.js browserRefused(), lib/chrome.js tempRefused()): nothing on
+// the disk is looked at yet. Gives the options back.
 function held(options) {
   if (options.help || options.version) return options;
-  const refused = relativeBrowser();
+  const dir = options.out ?? defaultFolder(normalizeUrl(options.url));
+  const refused = folderRefused(dir, { byDefault: options.out === undefined, whole: wholeOf(dir) }) || browserRefused() || tempRefused();
   if (refused) throw refused;
   return options;
 }
@@ -465,9 +484,9 @@ async function main() {
     // stderr after a run made with flags, for the person who typed them,
     // and not after one made with the parameters. The line is one line,
     // whatever the value it shows holds.
-    // An address whose form is wrong, and a CHROME_PATH that is no whole
-    // path, are refused as a run that failed is, with exit 1 and its one
-    // line, no usage after it.
+    // An address whose form is wrong, the folder it gives by default and a
+    // setting no run can use (held()) are refused as a run that failed is,
+    // with exit 1 and its one line, no usage after it.
     const failed = err.exitCode === 1;
     if (json) process.stdout.write((failed ? JSON.stringify({ ok: false, error: oneLine(err.message).trim() }) : toJson({ ok: false, error: err.message })) + "\n");
     process.stderr.write(params || failed ? `easybrandkit: ${oneLine(err.message).trim()}\n` : `easybrandkit: ${oneLine(err.message)}\n\n${USAGE}\n`);
@@ -525,9 +544,10 @@ async function main() {
 }
 
 // Run as a program; required, it gives its readers of options and the check
-// that builds them, as makersmcp's and MakersMCP-Api's tests read them,
-// and the summary. The process ends once main's last words are written, or
+// that builds them, as makersmcp's and MakersMCP-Api's tests read them, the
+// summary, and the longest folder it takes, for a program that hands it one
+// of its own. The process ends once main's last words are written, or
 // 10 s after the reader last took any of them (lib/params.js endInTime()).
 if (require.main === module) main().finally(() => endInTime());
 
-module.exports = { readArgv, readObject, build, summary, USAGE };
+module.exports = { readArgv, readObject, build, summary, USAGE, OUT_MOST };

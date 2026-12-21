@@ -1641,14 +1641,13 @@ test("the parameters refuse with exit 2, in a flag's words and on one line, what
   }
 });
 
-test("an address and --named-by are held to 8192 bytes and --out to 4096, from the parameters and the command line alike, and refused with exit 2 before any address is read", () => {
+test("an address and --named-by are held to 8192 bytes, from the parameters and the command line alike, and refused with exit 2 before any address is read, as an --out past its bound is (paths.test.js)", () => {
   const long = (n) => `https://acme.com/${"a".repeat(n - "https://acme.com/".length)}`;
   for (const [params, said] of [
     [{ url: long(8193) }, `The address given is 8193 bytes, longer than the 8192 easybrandkit reads: ${long(8193).slice(0, 100)}...`],
     [{ url: "x".repeat(1048576) }, `The address given is 1048576 bytes, longer than the 8192 easybrandkit reads: ${"x".repeat(100)}...`],
     [{ url: "\u00e9".repeat(4097) }, `The address given is 8194 bytes, longer than the 8192 easybrandkit reads: ${"\u00e9".repeat(100)}...`],
     [{ url: "acme.com", "named-by": long(8193) }, `--named-by takes a web address, and was given 8193 bytes, longer than the 8192 easybrandkit reads: ${long(8193).slice(0, 100)}...`],
-    [{ url: "acme.com", out: "o".repeat(4097) }, `--out takes a folder's path, and was given 4097 bytes, longer than any path: ${"o".repeat(100)}...`],
   ]) {
     const r = made(["--params", "-"], { input: JSON.stringify(params) });
     assert.equal(r.status, 2, r.stderr);
@@ -1662,9 +1661,9 @@ test("an address and --named-by are held to 8192 bytes and --out to 4096, from t
     }
   }
   // At the bounds they are taken.
-  const at = made(["--params", "-"], { input: JSON.stringify({ url: long(8192), "named-by": long(8192), out: "o".repeat(4096) }) });
+  const at = made(["--params", "-"], { input: JSON.stringify({ url: long(8192), "named-by": long(8192) }) });
   assert.equal(at.status, 1, at.stderr);
-  assert.deepEqual([at.call.url, at.call.namedBy, at.call.dir], [long(8192), long(8192), "o".repeat(4096)]);
+  assert.deepEqual([at.call.url, at.call.namedBy], [long(8192), long(8192)]);
 });
 
 test("a value of 60 MB that a refusal shows is cut before it is split into characters: an address, a member's name, a folder given as a list and an address given by --named-by are each refused with exit 2 and their head within a heap of 256 MB", () => {
@@ -1707,11 +1706,11 @@ test("the bin, required as makersmcp's and MakersMCP-Api's tests require it for 
   const r = spawnSync(process.execPath, ["-e", `const kit = require(${JSON.stringify(CLI)}); console.log(JSON.stringify([Object.keys(kit), process.env.UV_THREADPOOL_SIZE === undefined]))`, "acme.com", "--wat"], { cwd: dir, encoding: "utf8", timeout: 60000, env: without });
   assert.equal(r.status, 0, r.stderr);
   assert.equal(r.stderr, "");
-  assert.deepEqual(JSON.parse(r.stdout), [["readArgv", "readObject", "build", "summary", "USAGE"], true]);
+  assert.deepEqual(JSON.parse(r.stdout), [["readArgv", "readObject", "build", "summary", "USAGE", "OUT_MOST"], true]);
 });
 
 test("a refusal writes only the head of the value it shows: no list of all its characters, no JSON text of all of it, and no member of a list or an object read past what the message shows", () => {
-  const { readObject, build } = require(CLI);
+  const { readObject, build, OUT_MOST } = require(CLI);
   const { cut, cutJson } = require(PARAMS);
   const big = "a".repeat(4 * 1048576);
   // The longest list Array.from made and the longest text JSON.stringify
@@ -1736,7 +1735,7 @@ test("a refusal writes only the head of the value it shows: no list of all its c
       [{ url: "acme.com", out: ["kit", { x: big }] }, `--out takes a text, not ["kit",{"x":"${"a".repeat(47)}...`],
       [{ url: { [big]: 1 } }, `url takes the website's address as a text, not {"${"a".repeat(58)}...`],
       [{ url: "acme.com", "named-by": "ftp://" + big.slice(0, 8000) }, `--named-by takes the web address that named the site, as a store listing's: ftp://${"a".repeat(94)}... is not one`],
-      [{ url: "acme.com", out: big }, `--out takes a folder's path, and was given 4194304 bytes, longer than any path: ${"a".repeat(100)}...`],
+      [{ url: "acme.com", out: big }, `--out ${"a".repeat(100)}... is 4194304 bytes, and easybrandkit takes a folder of at most ${OUT_MOST}, as it makes paths up to 305 bytes longer in it and the system takes none past ${OUT_MOST + 305}. Pick a folder with a shorter path.`],
     ]) {
       assert.throws(() => build(readObject(object)), (err) => err.message === said, said);
     }

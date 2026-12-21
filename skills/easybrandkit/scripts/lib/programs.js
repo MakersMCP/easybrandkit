@@ -13,6 +13,8 @@ const fs = require("fs");
 const path = require("path");
 const util = require("util");
 const { findProgram, programPath, placesOf, isBare } = require("./program");
+const { PATH_MOST, NAME_MOST, bytes, longName } = require("./paths");
+const { cut } = require("./params");
 
 const WINDOWS = process.platform === "win32";
 
@@ -41,7 +43,7 @@ const FIX_FOUND = "Install Chrome, Chromium, Edge or Brave, or point CHROME_PATH
 const FIX_PIPE = "A program that starts the browser has to hand it the kit's pipe, its file descriptors 3 and 4: point CHROME_PATH at the browser's own program.";
 
 // What is said of a CHROME_PATH that is a path but not a whole one, as
-// ./chrome or bin/chrome, which is refused (see relativeBrowser).
+// ./chrome or bin/chrome, which is refused (see browserRefused).
 const RELATIVE = "a path that is not whole, which would be read from whatever folder the browser starts in: give its whole path, or a name on your PATH";
 
 // The mount point of the disk mounted noexec that the file at `at`, a real
@@ -140,6 +142,7 @@ function wrongWith(at) {
       const end = leadsTo(at);
       return end ? `a link to ${end}, which is not there` : "and there is nothing there";
     }
+    if (err.code === "ENAMETOOLONG") return "a path that holds a name longer than its disk takes";
     return `a path the system cannot look at (${err.code || err.message})`;
   }
   if (stat.isDirectory()) return "a folder, not a program";
@@ -187,16 +190,23 @@ function lookOnPath(name, options = {}) {
   return { file, seen };
 }
 
-// The refusal of a CHROME_PATH that is a path but not a whole one, or null:
-// it would be read from the folder the browser starts in, which is not the
-// one the run was started in, and there it could name a file that came from
-// anywhere, as a download did. Its form alone, nothing on the disk, so a run
-// refuses it as it takes its parameters, before any work (main in
-// easybrandkit.js), with exit code 1, as one whose browser does not start.
-function relativeBrowser() {
+// The refusal of a CHROME_PATH by its form alone, or null, held as a run
+// takes its parameters, before any work and with no look at the disk
+// (easybrandkit.js held()), with exit code 1, as one whose browser does not
+// start. One that is a path but not a whole one would be read from the
+// folder the browser starts in, which is not the one the run was started
+// in, and there it could name a file that came from anywhere, as a download
+// did. One longer than the system takes, or with a name in it that no disk
+// takes (paths.js), names nothing.
+function browserRefused() {
   const value = process.env.CHROME_PATH;
-  if (!value || isBare(value) || path.isAbsolute(value)) return null;
-  return Object.assign(new Error(`${NONE}: CHROME_PATH is ${value}, ${RELATIVE}. ${FIX_SET}`), { exitCode: 1 });
+  if (!value || isBare(value)) return null;
+  const name = longName(value);
+  let what = "";
+  if (!path.isAbsolute(value)) what = RELATIVE;
+  else if (bytes(value) > PATH_MOST) what = `a path of ${bytes(value)} bytes, longer than the ${PATH_MOST} the system takes`;
+  else if (name !== undefined) what = `a path that holds a name of ${name.length} characters, longer than the ${NAME_MOST} any disk takes in one name`;
+  return what ? Object.assign(new Error(`${NONE}: CHROME_PATH is ${cut(value)}, ${what}. ${FIX_SET}`), { exitCode: 1 }) : null;
 }
 
 // The browser a run starts: { file, name, value, subject } (file is its
@@ -210,8 +220,8 @@ function relativeBrowser() {
 function browserPlace() {
   const value = process.env.CHROME_PATH;
   if (value) {
-    const relative = relativeBrowser();
-    if (relative) throw relative;
+    const refused = browserRefused();
+    if (refused) throw refused;
     if (isBare(value)) {
       const { file, seen } = lookOnPath(value);
       if (file) return { file, name: value, value, subject: `CHROME_PATH is ${value}, found on your PATH at ${file}, which` };
@@ -391,4 +401,4 @@ function ownSandbox(file) {
   return [...linksFrom(file), realOf(file, file)].some((at) => at === "/usr/bin/snap" || at === snap || at.startsWith("/snap/") || /\/flatpak\/(exports|app)\//.test(at));
 }
 
-module.exports = { browserPlace, relativeBrowser, wrongWith, lookOnPath, noexecMount, couldNotStart, endedEarly, closedEarly, firstLine, systemWords, moreFiles, ownSandbox, NONE };
+module.exports = { browserPlace, browserRefused, wrongWith, lookOnPath, noexecMount, couldNotStart, endedEarly, closedEarly, firstLine, systemWords, moreFiles, ownSandbox, NONE };
