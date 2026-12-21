@@ -18,6 +18,7 @@ const { storeAnswers } = require("./store-answers");
 const { partedTemp } = require("./temp-skip");
 
 const CLI = path.resolve(__dirname, "../skills/easybrandkit/scripts/easybrandkit.js");
+const PLAYED = path.join(__dirname, "fixtures", "platform.js");
 const linux = process.platform === "linux";
 const root = process.getuid && process.getuid() === 0;
 const skip = (!linux && "the cases are built for Linux") || (root && "root may run and read any file") || partedTemp;
@@ -57,9 +58,9 @@ function walk(dir) {
 // The CLI run with a browser that cannot be started: what it said, and what
 // it left. env adds to the test's own environment, and cwd is the folder the
 // run starts in, the test's own where none is given.
-function run(parent, env, { cwd, argv = null } = {}) {
+function run(parent, env, { cwd, argv = null, preload = [] } = {}) {
   const out = path.join(parent, "kit");
-  const cli = spawnSync(process.execPath, [CLI, ...(argv || ["http://127.0.0.1:9/", "--no-stores", "--out", out])], { cwd, encoding: "utf8", timeout: 60_000, env: { ...process.env, TMPDIR: path.join(parent, "temp"), ...env } });
+  const cli = spawnSync(process.execPath, [...preload.flatMap((file) => ["--require", file]), CLI, ...(argv || ["http://127.0.0.1:9/", "--no-stores", "--out", out])], { cwd, encoding: "utf8", timeout: 60_000, env: { ...process.env, TMPDIR: path.join(parent, "temp"), ...env } });
   return { status: cli.status, stderr: cli.stderr, stdout: cli.stdout, out: fs.existsSync(out), temp: fs.readdirSync(path.join(parent, "temp")) };
 }
 
@@ -196,6 +197,12 @@ test("a CHROME_PATH with a slash or /. at its end, with two slashes in it or thr
   assert.deepEqual(fs.readFileSync(log, "utf8").trim().split("\n"), given.map(() => chrome));
 });
 
+// A browser that writes down in seen the folder it starts in, its profile,
+// its temp folder and its PATH, and starts kitplanted by its name, as a shell
+// looks it up and with env, which looks on PATH with execvp, as Chrome's own
+// start of xdg-settings does, then ends.
+const noting = (seen) => `#!/bin/sh\nfor arg; do case "$arg" in --user-data-dir=*) profile="\${arg#--user-data-dir=}";; esac; done\nprintf '%s\\n' "$(pwd -P)" "$(cd "$profile" && pwd -P)" "$TMPDIR" "$PATH" > ${sh(seen)}\nkitplanted >/dev/null 2>&1\n/usr/bin/env kitplanted >/dev/null 2>&1\nexit 3\n`;
+
 // What the browser is handed is what it, and a script that starts it, look
 // a name up by: google-chrome on Linux is a script that starts readlink,
 // dirname, mkdir and cat by their names before Chrome.
@@ -211,12 +218,8 @@ test("the browser starts in its profile, never in the folder the run was started
     fs.writeFileSync(path.join(folder, "kitplanted"), `#!/bin/sh\necho "$0" >> ${sh(ran)}\n`, { mode: 0o755 });
   }
   fs.mkdirSync(at("start", "tmp"));
-  // A browser that writes down the folder it starts in, its profile, its
-  // temp folder and its PATH, and starts kitplanted by its name, as a shell
-  // looks it up and with env, which looks on PATH with execvp, as Chrome's
-  // own start of xdg-settings does, then ends.
   const chrome = at("browser");
-  fs.writeFileSync(chrome, `#!/bin/sh\nfor arg; do case "$arg" in --user-data-dir=*) profile="\${arg#--user-data-dir=}";; esac; done\nprintf '%s\\n' "$(pwd -P)" "$(cd "$profile" && pwd -P)" "$TMPDIR" "$PATH" > ${sh(seen)}\nkitplanted >/dev/null 2>&1\nenv kitplanted >/dev/null 2>&1\nexit 3\n`, { mode: 0o755 });
+  fs.writeFileSync(chrome, noting(seen), { mode: 0o755 });
   const own = process.env.PATH;
   const whole = own.split(path.delimiter).filter((dir) => path.isAbsolute(dir));
   const ended = `browser did not start: CHROME_PATH is ${chrome}, which ended before it answered: it printed nothing and exited with 3. ${SET}`;
@@ -239,6 +242,35 @@ test("the browser starts in its profile, never in the folder the run was started
   fs.rmSync(seen, { force: true });
   stoppedBeforeAnyWork(run(parent, { CHROME_PATH: chrome, PATH: ".:there" }, { cwd: at("start") }), ended);
   assert.deepEqual(fs.readFileSync(seen, "utf8").trim().split("\n").pop().split(path.delimiter).slice(1), ["/usr/bin", "/bin"]);
+  assert.equal(fs.existsSync(ran), false, fs.existsSync(ran) ? fs.readFileSync(ran, "utf8") : "");
+});
+
+// The stand-ins are Linux's alone, and with them the line that puts them
+// first on that PATH: the PATH before them is whole on every system.
+test("on macOS and on Windows, both played here, the browser starts in its profile too, with only the folders PATH gives as whole paths on its PATH, so what it starts by its name never comes from the folder the run was started in", { skip }, (t) => {
+  const parent = place(t);
+  const at = (...names) => path.join(parent, ...names);
+  const ran = at("ran.log");
+  const seen = at("seen.log");
+  for (const folder of [at("start"), at("start", "there")]) {
+    fs.mkdirSync(folder, { recursive: true });
+    fs.writeFileSync(path.join(folder, "kitplanted"), `#!/bin/sh\necho "$0" >> ${sh(ran)}\n`, { mode: 0o755 });
+  }
+  const chrome = at("browser");
+  fs.writeFileSync(chrome, noting(seen), { mode: 0o755 });
+  const ended = `browser did not start: CHROME_PATH is ${chrome}, which ended before it answered: it printed nothing and exited with 3. ${SET}`;
+  // With no whole folder on PATH, macOS's shells would look in their own,
+  // which can end with "."; Windows looks in none.
+  for (const [platform, none] of [["darwin", "/usr/bin:/bin"], ["win32", ""]]) {
+    for (const [PATH, whole] of [[".:/usr/bin:there:/bin", "/usr/bin:/bin"], [":/usr/bin", "/usr/bin"], ["/usr/bin:", "/usr/bin"], [".:there", none]]) {
+      fs.rmSync(seen, { force: true });
+      stoppedBeforeAnyWork(run(parent, { CHROME_PATH: chrome, PATH, TEMP: at("temp"), PLAY_PLATFORM: platform }, { cwd: at("start"), preload: [PLAYED] }), ended);
+      const [folder, profile, , given] = fs.readFileSync(seen, "utf8").split("\n");
+      assert.equal(folder, profile, `${platform} ${PATH}`);
+      assert.match(path.basename(profile), /^easybrandkit-chrome-/, `${platform} ${PATH}`);
+      assert.equal(given, whole, `${platform} ${PATH}`);
+    }
+  }
   assert.equal(fs.existsSync(ran), false, fs.existsSync(ran) ? fs.readFileSync(ran, "utf8") : "");
 });
 
