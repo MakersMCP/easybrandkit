@@ -19,12 +19,12 @@ const dgram = require("dgram");
 const crypto = require("crypto");
 const { spawn } = require("child_process");
 const { timeLeft, outOfTime, sleep, LONGEST_TIMER } = require("./time");
-const { browserPlace, couldNotStart, endedEarly, closedEarly, systemWords, moreFiles, ownSandbox } = require("./program");
+const { browserPlace, couldNotStart, endedEarly, closedEarly, systemWords, moreFiles, ownSandbox } = require("./programs");
 const { startProxy, keyOf, OWN_NAME } = require("./proxy");
 const { UNRESOLVED, REPORTS_HOST } = require("./address");
 
 // The browser this run would start, or "" when none is found or what is
-// found cannot be started (browserPlace in program.js says why).
+// found cannot be started (browserPlace in programs.js says why).
 function findChrome() {
   try {
     return browserPlace().file;

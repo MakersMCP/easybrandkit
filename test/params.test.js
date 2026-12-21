@@ -1325,7 +1325,7 @@ test("params.js says at its top what a kit gives it, (a) to (h), so another kit 
   assert.ok(at('process.stderr.on("error"') < at("process.stdout.write("));
   assert.ok(at("spellingAt(argv, VALUED)") < at("paramsForm(argv, VALUED)"));
   assert.ok(at("paramsForm(argv, VALUED)") < at("await takeParams(form, (object) => {"));
-  assert.ok(at("json = object.json === true;") < at("return build(readObject(object));"));
+  assert.ok(at("json = object.json === true;") < at("return held(build(readObject(object)));"));
   assert.ok(at("await takeParams(form, (object) => {") < at("refusedAddresses();"));
   assert.ok(at("refusedAddresses();") < at("stopOnSignals(options.json, form);"));
   assert.ok(at("stopOnSignals(options.json, form);") < at("await makeKit("));

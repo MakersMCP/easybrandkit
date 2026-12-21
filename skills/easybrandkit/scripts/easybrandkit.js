@@ -20,6 +20,7 @@ const { makeKit, normalizeUrl } = require("./lib/kit");
 const { factsNotes } = require("./lib/facts");
 const { discardRuns, savedRuns } = require("./lib/run");
 const { killBrowsers } = require("./lib/chrome");
+const { relativeBrowser } = require("./lib/programs");
 const { refusedAddresses } = require("./lib/address");
 const { noControls, oneLine, toJson } = require("./lib/text");
 const { spellingAt, paramsForm, takeParams, removedWords, writeAll, endInTime, cut, cutJson } = require("./lib/params");
@@ -142,10 +143,11 @@ and the browser's profile and its own folders in the temp folder; the
 README says what is left and what removes it.
 
 Needs Node 22 or newer and Chrome, Chromium, Edge or Brave. Set CHROME_PATH
-to pick the browser, by its path or a name on PATH; a program it names that
-starts the browser has to hand it file descriptors 3 and 4, its pipe to
-easybrandkit. One that cannot be started stops the run before any work and
-says why.`;
+to pick the browser, by its whole path or a name on PATH; a path that is not
+whole, as ./chrome, is refused. On PATH, only the folders it gives as whole
+paths are looked in. A program CHROME_PATH names that starts the browser has
+to hand it file descriptors 3 and 4, its pipe to easybrandkit. One that
+cannot be started stops the run before any work and says why.`;
 
 // Each option by its flag's name without the two dashes, as the parameters
 // of --params name it too (see lib/params.js).
@@ -284,6 +286,18 @@ function build(r) {
     }
   }
   return { ...options, url: rest[0] };
+}
+
+// What a run refuses with its values, as it takes them and before any work,
+// so a --params-once file is left as it was, and build() does not judge, as
+// it reads no environment: a CHROME_PATH that is a path but not a whole one
+// (see lib/programs.js relativeBrowser). Its form alone: nothing on the
+// disk is looked at yet. Gives the options back.
+function held(options) {
+  if (options.help || options.version) return options;
+  const refused = relativeBrowser();
+  if (refused) throw refused;
+  return options;
 }
 
 // A folder the summary names: a relative path after ./, as the folder the
@@ -442,17 +456,18 @@ async function main() {
     if (form) {
       options = await takeParams(form, (object) => {
         json = object.json === true;
-        return build(readObject(object));
+        return held(build(readObject(object)));
       });
-    } else options = build(readArgv(argv));
+    } else options = held(build(readArgv(argv)));
   } catch (err) {
     // Asked for JSON, a caller reading stdout gets it for a wrong argument
     // too, as for any other failure. The usage of the flags follows on
     // stderr after a run made with flags, for the person who typed them,
     // and not after one made with the parameters. The line is one line,
     // whatever the value it shows holds.
-    // An address whose form is wrong is refused as a run that failed is,
-    // with exit 1 and its one line, no usage after it.
+    // An address whose form is wrong, and a CHROME_PATH that is no whole
+    // path, are refused as a run that failed is, with exit 1 and its one
+    // line, no usage after it.
     const failed = err.exitCode === 1;
     if (json) process.stdout.write((failed ? JSON.stringify({ ok: false, error: oneLine(err.message).trim() }) : toJson({ ok: false, error: err.message })) + "\n");
     process.stderr.write(params || failed ? `easybrandkit: ${oneLine(err.message).trim()}\n` : `easybrandkit: ${oneLine(err.message)}\n\n${USAGE}\n`);

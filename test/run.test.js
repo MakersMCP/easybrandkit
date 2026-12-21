@@ -1257,7 +1257,7 @@ test("the CLI says what a failed run leaves, on the error's own line, and --help
   assert.match(help.stdout, /\n  --named-by <url> the site was named by the page at this address, as a\n/);
   assert.match(help.stdout, /\nWith --named-by, the site given is such an address too\./);
   assert.match(help.stdout, /\nA page's own move to an address that is not a web address, such as mailto:,\nis cancelled before the browser hands it to a program of this machine\. On\nLinux the browser also starts with no display and a session bus where\nnothing listens: DISPLAY is unset, and WAYLAND_DISPLAY and the bus's address\nname sockets in its throwaway profile that are never made\. Stand-ins come\nfirst on its PATH for the programs it hands such an address to\. The README\nsays what holds on macOS and Windows\.\n/);
-  assert.match(help.stdout, /\nto pick the browser, by its path or a name on PATH; a program it names that\nstarts the browser has to hand it file descriptors 3 and 4, its pipe to\neasybrandkit\. One that cannot be started stops the run before any work and\nsays why\.\n/);
+  assert.match(help.stdout, /\nto pick the browser, by its whole path or a name on PATH; a path that is not\nwhole, as \.\/chrome, is refused\. On PATH, only the folders it gives as whole\npaths are looked in\. A program CHROME_PATH names that starts the browser has\nto hand it file descriptors 3 and 4, its pipe to easybrandkit\. One that\ncannot be started stops the run before any work and says why\.\n/);
 });
 
 test("output that cannot be written makes the CLI exit 1 and say so, while a reader that has gone does not", { skip: !fs.existsSync("/dev/full") && "no /dev/full" }, async (t) => {

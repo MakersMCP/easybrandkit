@@ -39,7 +39,7 @@ const { setTimeLimit, timeLeft, outOfTime, sleep } = require("./time");
 const { SaveError, toldPlainly, removedFrom, startRun, discardRun, saveRun } = require("./run");
 const { checkDir } = require("./folder");
 const { guardFor, refusedAddresses, readUrl, notPublicByForm, interfacesUnread } = require("./address");
-const { moreFiles } = require("./program");
+const { moreFiles } = require("./programs");
 const { plainText, md, mdAddress, mdLine, fenceFor } = require("./text");
 const version = require("./version");
 

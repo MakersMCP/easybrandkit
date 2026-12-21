@@ -1,451 +1,213 @@
 "use strict";
-
-// A browser that cannot be started: told before any work by what is certain
-// of its path, and, once started, by what it printed and how it ended. Each
-// case runs the real CLI, which must stop before it reads anything, exit 1,
-// leave no folder for the kit and nothing in the temp folder.
-
-const assert = require("node:assert/strict");
-const fs = require("node:fs");
-const os = require("node:os");
-const path = require("node:path");
-const { spawnSync } = require("node:child_process");
+// lib/program.js, the finder of a program a kit starts by a bare name: in
+// PATH's absolute folders only, once a run, started by the whole path found;
+// a setting that names one taken as a whole path, a bare name in it looked
+// up the same way, and a relative path in it refused. A program of that name
+// put in the folder the program starts in, which an empty entry of PATH, "."
+// and every other relative entry stand for, and which Windows looks in
+// first, is never the one found.
 const test = require("node:test");
-const { wrongWith, lookOnPath, noexecMount, firstLine, browserPlace, ownSandbox } = require("../skills/easybrandkit/scripts/lib/program");
-const { storeAnswers } = require("./store-answers");
+const assert = require("node:assert/strict");
+const fs = require("fs");
+const os = require("os");
+const path = require("path");
+const { spawnSync } = require("child_process");
+const { findProgram, programPath, placesOf, folders, wholePath, namesOf, isBare, forgetPrograms } = require("../skills/easybrandkit/scripts/lib/program");
 const { partedTemp } = require("./temp-skip");
 
-const CLI = path.resolve(__dirname, "../skills/easybrandkit/scripts/easybrandkit.js");
-const linux = process.platform === "linux";
-const root = process.getuid && process.getuid() === 0;
-const skip = (!linux && "the cases are built for Linux") || (root && "root may run and read any file") || partedTemp;
-
-// A folder of the test's own, and a temp folder in it for the run, short
-// enough for Chrome's socket.
-function place(t) {
-  const parent = fs.mkdtempSync(path.join(path.resolve(os.tmpdir()), "ebk-start-"));
-  t.after(() => {
-    for (const at of [parent, ...walk(parent)]) {
-      try {
-        if (!fs.lstatSync(at).isSymbolicLink()) fs.chmodSync(at, 0o700);
-      } catch {
-        // Gone, or a link.
-      }
-    }
-    fs.rmSync(parent, { recursive: true, force: true });
-  });
-  fs.mkdirSync(path.join(parent, "temp"));
-  return parent;
+// A folder of a test's own, inside one that goes once the file's tests have
+// run.
+const root = fs.mkdtempSync(path.join(path.resolve(os.tmpdir()), "ebk-resolver-"));
+test.after(() => fs.rmSync(root, { recursive: true, force: true }));
+let made = 0;
+function tmp() {
+  const dir = path.join(root, String(made++));
+  fs.mkdirSync(dir);
+  return dir;
 }
 
-function walk(dir) {
-  const found = [];
-  try {
-    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
-      const at = path.join(dir, entry.name);
-      found.push(at);
-      if (entry.isDirectory()) found.push(...walk(at));
-    }
-  } catch {
-    // Locked.
-  }
-  return found;
+const posix = (process.platform === "win32" && "the programs here are shell scripts") || partedTemp;
+
+// A program `name` in `dir` that notes in `log` that it ran, and where from.
+function program(dir, name, log) {
+  const file = path.join(dir, name);
+  fs.writeFileSync(file, `#!/bin/sh\necho "${file}" >> '${log}'\n`, { mode: 0o755 });
+  return file;
 }
 
-// The CLI run with a browser that cannot be started: what it said, and what
-// it left. env adds to the test's own environment.
-function run(parent, env) {
-  const out = path.join(parent, "kit");
-  const cli = spawnSync(process.execPath, [CLI, "http://127.0.0.1:9/", "--no-stores", "--out", out], { encoding: "utf8", timeout: 60_000, env: { ...process.env, TMPDIR: path.join(parent, "temp"), ...env } });
-  return { status: cli.status, stderr: cli.stderr, stdout: cli.stdout, out: fs.existsSync(out), temp: fs.readdirSync(path.join(parent, "temp")) };
-}
-
-// What every case has in common: the run stops at once with one line that
-// starts with what makersmcp's playbooks know, having made nothing.
-function stoppedBeforeAnyWork(result, line) {
-  assert.equal(result.status, 1, result.stderr);
-  assert.equal(result.stderr, `easybrandkit: ${line}\n`);
-  assert.equal(result.stdout, "");
-  assert.equal(result.out, false, "no folder for the kit");
-  assert.deepEqual(result.temp, [], "nothing in the temp folder");
-}
-
-// Text as a regular expression that matches it as it is.
-const escape = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-
-// A value written into a shell script as one word, whatever it holds, as a
-// temp folder's path with a space, a quote or a $ in it: in single quotes,
-// each quote in it closed, escaped and opened again.
-const sh = (value) => `'${String(value).replace(/'/g, "'\\''")}'`;
-
-const SET = "Point CHROME_PATH at the program of a Chrome, Chromium, Edge or Brave that runs, or unset it.";
-const FOUND = "Install Chrome, Chromium, Edge or Brave, or point CHROME_PATH at one that runs.";
-
-test("a CHROME_PATH the system cannot start is told by what is certain of its path, before any work", { skip }, (t) => {
-  const parent = place(t);
-  const at = (...names) => path.join(parent, ...names);
-  const write = (name, body, mode = 0o755) => {
-    fs.writeFileSync(at(name), body);
-    fs.chmodSync(at(name), mode);
-    return at(name);
-  };
-  // Nothing there, a folder, a link to a folder, a link to nothing, a loop
-  // of links and a path through a file.
-  stoppedBeforeAnyWork(run(parent, { CHROME_PATH: at("nothing") }), `No Chrome, Chromium, Edge or Brave found: CHROME_PATH is ${at("nothing")}, and there is nothing there. ${SET}`);
-  fs.mkdirSync(at("Chrome.app"));
-  stoppedBeforeAnyWork(run(parent, { CHROME_PATH: at("Chrome.app") }), `Chrome.app did not start: CHROME_PATH is ${at("Chrome.app")}, a folder, not a program. ${SET}`);
-  fs.symlinkSync(at("Chrome.app"), at("to-folder"));
-  stoppedBeforeAnyWork(run(parent, { CHROME_PATH: at("to-folder") }), `to-folder did not start: CHROME_PATH is ${at("to-folder")}, a folder, not a program. ${SET}`);
-  fs.symlinkSync(at("gone", "chrome"), at("dangling"));
-  stoppedBeforeAnyWork(run(parent, { CHROME_PATH: at("dangling") }), `dangling did not start: CHROME_PATH is ${at("dangling")}, a link to ${at("gone", "chrome")}, which is not there. ${SET}`);
-  fs.symlinkSync(at("loop-b"), at("loop-a"));
-  fs.symlinkSync(at("loop-a"), at("loop-b"));
-  stoppedBeforeAnyWork(run(parent, { CHROME_PATH: at("loop-a") }), `loop-a did not start: CHROME_PATH is ${at("loop-a")}, a link that leads round in a loop. ${SET}`);
-  write("afile", "x");
-  stoppedBeforeAnyWork(run(parent, { CHROME_PATH: at("afile", "chrome") }), `chrome did not start: CHROME_PATH is ${at("afile", "chrome")}, a path through ${at("afile")}, which is a file, not a folder. ${SET}`);
-  // A file without the execute bit, one whose execute bits are not this
-  // user's, and one inside a folder this user may not enter.
-  write("plain", "#!/bin/sh\nexit 0\n", 0o644);
-  stoppedBeforeAnyWork(run(parent, { CHROME_PATH: at("plain") }), `plain did not start: CHROME_PATH is ${at("plain")}, a file this user may not run. ${SET}`);
-  write("others", "#!/bin/sh\nexit 0\n", 0o055);
-  stoppedBeforeAnyWork(run(parent, { CHROME_PATH: at("others") }), `others did not start: CHROME_PATH is ${at("others")}, a file this user may not run. ${SET}`);
-  fs.mkdirSync(at("locked"));
-  write(path.join("locked", "chrome"), "#!/bin/sh\nexit 0\n");
-  fs.chmodSync(at("locked"), 0o000);
-  stoppedBeforeAnyWork(run(parent, { CHROME_PATH: at("locked", "chrome") }), `chrome did not start: CHROME_PATH is ${at("locked", "chrome")}, inside ${at("locked")}, which this user may not enter. ${SET}`);
-  fs.chmodSync(at("locked"), 0o700);
-  // A name that is not on PATH, and one whose only match there is a folder.
-  fs.mkdirSync(at("bin", "no-such-browser"), { recursive: true });
-  stoppedBeforeAnyWork(run(parent, { CHROME_PATH: "no-such-browser-at-all" }), `No Chrome, Chromium, Edge or Brave found: CHROME_PATH is no-such-browser-at-all, which is not on your PATH. ${SET}`);
-  stoppedBeforeAnyWork(run(parent, { CHROME_PATH: "no-such-browser", PATH: `${at("bin")}:${process.env.PATH}` }), `no-such-browser did not start: CHROME_PATH is no-such-browser, found on your PATH at ${at("bin", "no-such-browser")}, a folder, not a program. ${SET}`);
-});
-
-test("a browser looked up on PATH is the first one this user may run, as the system finds it, and one that cannot be is named", { skip }, (t) => {
-  const parent = place(t);
-  const at = (...names) => path.join(parent, ...names);
-  // A folder by a browser's name first on PATH is passed over, as the
-  // system passes over it, and the program after it is the one started.
-  fs.mkdirSync(at("first", "google-chrome"), { recursive: true });
-  fs.mkdirSync(at("second"));
-  fs.writeFileSync(at("second", "google-chrome"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
-  const { file, seen } = lookOnPath("google-chrome", `${at("first")}:${at("second")}`);
-  assert.equal(file, at("second", "google-chrome"));
-  assert.deepEqual(seen, [{ file: at("first", "google-chrome"), what: "a folder, not a program" }]);
-  // With no CHROME_PATH and no browser this user may run, the first match
-  // that cannot be run is named; with none at all, the words of before.
-  stoppedBeforeAnyWork(run(parent, { CHROME_PATH: "", PATH: at("first") }), `google-chrome did not start: the google-chrome on your PATH, ${at("first", "google-chrome")}, is a folder, not a program. ${FOUND}`);
-  fs.mkdirSync(at("empty"));
-  stoppedBeforeAnyWork(run(parent, { CHROME_PATH: "", PATH: at("empty") }), "No Chrome, Chromium, Edge or Brave found. Install one, or point CHROME_PATH at its binary.");
-});
-
-test("a CHROME_PATH that the system starts and that ends before it answers is told by its first line and how it ended", { skip }, (t) => {
-  const parent = place(t);
-  const at = (...names) => path.join(parent, ...names);
-  const write = (name, body, mode = 0o755) => {
-    fs.writeFileSync(at(name), body);
-    fs.chmodSync(at(name), mode);
-    return at(name);
-  };
-  const said = (file, what) => `${path.basename(file)} did not start: CHROME_PATH is ${file}, which ended before it answered: ${what}. ${SET}`;
-  // A script that says why it stops, its first line quoted as it printed it,
-  // a blank line before it skipped, and its control characters written out.
-  const script = write("wrapper", `#!/bin/sh\necho\necho "  the wrapper could not find \\033[1mchrome\\033[0m  " >&2\necho "second line"\nexit 3\n`);
-  stoppedBeforeAnyWork(run(parent, { CHROME_PATH: script }), said(script, `it printed "the wrapper could not find \\x1b[1mchrome\\x1b[0m" and exited with 3`));
-  // An empty file, which the system runs with /bin/sh, does nothing and
-  // exits 0, and a text file with no #! line, which the shell reads.
-  const empty = write("empty", "");
-  stoppedBeforeAnyWork(run(parent, { CHROME_PATH: empty }), said(empty, "it printed nothing and exited with 0"));
-  // The shell's own words for it, dash's or bash's.
-  const text = write("text", "not a program\n");
-  const read = run(parent, { CHROME_PATH: text });
-  const [before, after] = said(text, "WORDS").split("WORDS");
-  assert.match(read.stderr, new RegExp(`^easybrandkit: ${escape(before)}it printed "${escape(text)}: (line )?1: not: (command )?not found" and exited with 127${escape(after)}\n$`));
-  stoppedBeforeAnyWork(read, read.stderr.slice("easybrandkit: ".length, -1));
-  // One stopped by a signal, with nothing printed.
-  const killed = write("killed", "#!/bin/sh\nkill -SEGV $$\n");
-  stoppedBeforeAnyWork(run(parent, { CHROME_PATH: killed }), said(killed, "it was stopped by SIGSEGV"));
-  // A script whose #! line names a program that is not there: the system
-  // cannot start it at all, and says so in its own words.
-  const missing = write("missing-interpreter", "#!/no/such/shell\nexit 0\n");
-  stoppedBeforeAnyWork(run(parent, { CHROME_PATH: missing }), `missing-interpreter did not start: CHROME_PATH is ${missing}, which could not be started: no such file or directory (ENOENT). ${SET}`);
-  // A long first line is cut.
-  const long = write("long", `#!/bin/sh\necho ${"x".repeat(300)}\nexit 1\n`);
-  stoppedBeforeAnyWork(run(parent, { CHROME_PATH: long }), said(long, `it printed "${"x".repeat(200)}..." and exited with 1`));
-});
-
-test("a program for another machine, or one whose loader or library is missing, is told by what the system and the program said", { skip }, (t) => {
-  const parent = place(t);
-  const at = (...names) => path.join(parent, ...names);
-  const real = fs.readFileSync(fs.realpathSync("/bin/true"));
-  const swap = (from, to) => {
-    const i = real.indexOf(from);
-    if (i < 0 || from.length !== to.length) return null;
-    const out = Buffer.from(real);
-    out.write(to, i, "latin1");
-    return out;
-  };
-  const put = (name, bytes) => {
-    fs.writeFileSync(at(name), bytes, { mode: 0o755 });
-    return at(name);
-  };
-  const said = (file, what) => `${path.basename(file)} did not start: CHROME_PATH is ${file}, which ended before it answered: ${what}. ${SET}`;
-  // A printed line is quoted cut to 200 characters, as the kit cuts it,
-  // which a long temp folder's path in it can pass.
-  const cut = (line) => (line.length > 200 ? `${line.slice(0, 200)}...` : line);
-  // An ARM program on this machine, which the system hands to /bin/sh.
-  const arm = Buffer.from(real);
-  arm.writeUInt16LE(arm.readUInt16LE(0x12) === 0xb7 ? 0x3e : 0xb7, 0x12);
-  const foreign = run(parent, { CHROME_PATH: put("arm", arm) });
-  assert.match(foreign.stderr, new RegExp(`^easybrandkit: arm did not start: CHROME_PATH is ${escape(at("arm"))}, which ended before it answered: it printed "${escape(at("arm"))}: (line )?\\d+: .+" and exited with \\d+\\. `));
-  stoppedBeforeAnyWork(foreign, foreign.stderr.slice("easybrandkit: ".length, -1));
-  // A program whose loader is not there: the system cannot start it.
-  const loader = swap("/lib64/ld-linux-x86-64.so.2", "/lib64/ld-linux-x86-64.so.9") || swap("/lib/ld-linux-aarch64.so.1", "/lib/ld-linux-aarch64.so.9");
-  if (loader) stoppedBeforeAnyWork(run(parent, { CHROME_PATH: put("noloader", loader) }), `noloader did not start: CHROME_PATH is ${at("noloader")}, which could not be started: no such file or directory (ENOENT). ${SET}`);
-  // One that needs a library that is not there: the loader says which.
-  const library = swap("libc.so.6", "libq.so.6");
-  if (library) {
-    const file = put("nolibrary", library);
-    stoppedBeforeAnyWork(run(parent, { CHROME_PATH: file }), said(file, `it printed "${cut(`${file}: error while loading shared libraries: libq.so.6: cannot open shared object file: No such file or directory`)}" and exited with 127`));
-  }
-});
-
-test("a run with no file left to open to start the browser says so, and to raise the limit", { skip }, (t) => {
-  const parent = place(t);
-  const env = { ...process.env, TMPDIR: path.join(parent, "temp"), CHROME_PATH: "/bin/true" };
-  const limited = (limit, ...args) => spawnSync("sh", ["-c", `ulimit -n ${limit} && exec "$0" "$@"`, process.execPath, CLI, ...args], { encoding: "utf8", timeout: 60_000, env });
-  // Below some limit Node.js itself runs out of files before the kit runs,
-  // as it reads its own files and the kit's: 20 for Node.js 22 here and 22
-  // for Node.js 24, and more on a busy machine. Such a run ends in Node's
-  // own words, from its loader, or by a signal with no word of the kit's,
-  // and is no run of the kit's.
-  const nodeOwn = (cli) => !cli.stderr.includes("easybrandkit:") && (Boolean(cli.signal) || /\(node:internal\/modules\/|Cannot load externalized builtin/.test(cli.stderr));
-  // Each limit that is low enough for the browser's start, and not for
-  // Node's own: one of them leaves the kit's start short of files, and none
-  // ends in a crash or leaves anything, in the temp folder or as a part
-  // folder beside the kit's folder.
-  const said = "true did not start: easybrandkit could not start /bin/true, as this process has as many files open as it may (too many open files). Raise that limit, as ulimit -n does, and run it again.";
-  let told = 0;
-  let ran = 0;
-  for (let limit = 16; limit <= 40; limit++) {
-    for (let run = 1; run <= 3; run++) {
-      const cli = limited(limit, "http://127.0.0.1:9/", "--no-stores", "--out", path.join(parent, "kit"));
-      assert.deepEqual(fs.readdirSync(path.join(parent, "temp")), [], `limit ${limit}`);
-      assert.deepEqual(fs.readdirSync(parent).filter((name) => name !== "temp"), [], `limit ${limit}, run ${run}`);
-      if (nodeOwn(cli)) continue;
-      ran++;
-      assert.doesNotMatch(cli.stderr, /Unhandled|TypeError|at .*\.js:\d+/, `limit ${limit}`);
-      if (cli.stderr === `easybrandkit: ${said}\n`) told++;
-    }
-  }
-  assert.ok(ran > 0, "Node.js ran the kit at no limit");
-  assert.ok(told > 0, "no limit left the browser's start short of files");
-});
-
-test("a file on a disk mounted noexec is told as that", { skip: skip || (spawnSync("unshare", ["-rm", "true"]).status !== 0 && "no user and mount namespace here") }, (t) => {
-  const parent = place(t);
-  const disk = path.join(parent, "disk");
-  fs.mkdirSync(disk);
-  // In a mount namespace of its own, a tmpfs mounted noexec, with a program
-  // on it that would run anywhere else.
-  const script = `mount -t tmpfs -o noexec tmpfs "$1" && printf '#!/bin/sh\\nexit 0\\n' > "$1/chrome" && chmod 755 "$1/chrome" && CHROME_PATH="$1/chrome" exec "$2" "$3" http://127.0.0.1:9/ --no-stores --out "$4"`;
-  const cli = spawnSync("unshare", ["-rm", "sh", "-c", script, "sh", disk, process.execPath, CLI, path.join(parent, "kit")], { encoding: "utf8", timeout: 60_000, env: { ...process.env, TMPDIR: path.join(parent, "temp") } });
-  stoppedBeforeAnyWork({ status: cli.status, stderr: cli.stderr, stdout: cli.stdout, out: fs.existsSync(path.join(parent, "kit")), temp: fs.readdirSync(path.join(parent, "temp")) }, `chrome did not start: CHROME_PATH is ${path.join(disk, "chrome")}, a file on ${disk}, a disk mounted noexec, from which no program may be run. ${SET}`);
-});
-
-test("a browser that cannot be started stops a run before anything is fetched, a store listing too", async (t) => {
-  const { makeKit } = require("../skills/easybrandkit/scripts/lib/kit");
-  const parent = place(t);
-  const saved = process.env.CHROME_PATH;
-  process.env.CHROME_PATH = path.join(parent, "nothing");
-  t.after(() => {
-    if (saved === undefined) delete process.env.CHROME_PATH;
-    else process.env.CHROME_PATH = saved;
-  });
-  // The listing would be read first if the browser were started only once a
-  // page needs it: nothing at all is asked of the network.
-  const fetched = storeAnswers(t, () => {
-    throw new Error("no network in this test");
-  });
-  const kit = path.join(parent, "kit");
-  await assert.rejects(makeKit("https://apps.apple.com/us/app/acme/id1234567890", { dir: kit }), (err) => err.message === `No Chrome, Chromium, Edge or Brave found: CHROME_PATH is ${path.join(parent, "nothing")}, and there is nothing there. ${SET}`);
-  assert.deepEqual(fetched, []);
-  assert.equal(fs.existsSync(kit), false);
-  assert.deepEqual(fs.readdirSync(parent).sort(), ["temp"]);
-});
-
-test("the certain checks, and the first line, by themselves", { skip: !linux && "Linux paths" }, () => {
-  assert.equal(wrongWith(process.execPath), "");
-  assert.equal(wrongWith("/"), "a folder, not a program");
-  assert.equal(wrongWith("/dev/null"), "not a file, so not a program");
-  assert.equal(noexecMount("/proc/self/status"), "/proc");
-  assert.equal(noexecMount(fs.realpathSync(process.execPath)), "");
-  assert.equal(firstLine("\n\n  \t first  \n second"), "first");
-  assert.equal(firstLine(""), "");
-  assert.equal(firstLine("a\x00b\x7fc\x9b"), "a\\x00b\\x7fc\\x9b");
-  const saved = process.env.CHROME_PATH;
-  try {
-    process.env.CHROME_PATH = process.execPath;
-    assert.deepEqual(browserPlace(), { file: process.execPath, name: path.basename(process.execPath), value: process.execPath, subject: `CHROME_PATH is ${process.execPath}, which` });
-  } finally {
-    if (saved === undefined) delete process.env.CHROME_PATH;
-    else process.env.CHROME_PATH = saved;
-  }
-});
-
-test("a browser installed as a snap or a Flatpak is told from its path", (t) => {
-  assert.equal(ownSandbox("/snap/bin/chromium"), true);
-  assert.equal(ownSandbox("/snap/chromium/3235/usr/lib/chromium-browser/chrome"), true);
-  assert.equal(ownSandbox("/usr/bin/snap"), true);
-  assert.equal(ownSandbox("/var/lib/flatpak/exports/bin/org.chromium.Chromium"), true);
-  assert.equal(ownSandbox("/home/someone/.local/share/flatpak/exports/bin/com.google.Chrome"), true);
-  assert.equal(ownSandbox("/usr/bin/google-chrome-stable-not-there"), false);
-  assert.equal(ownSandbox(process.execPath), false);
-  if (process.platform === "win32") return;
-  // Through links outside /snap, as one in ~/.local/bin or /usr/local/bin
-  // to /snap/bin/chromium is: each link on the way counts, read from the
-  // real folder of the one before it, as the system reads it, whether or not
-  // a snap is installed here.
-  const parent = fs.mkdtempSync(path.join(path.resolve(os.tmpdir()), "ebk-snap-"));
-  t.after(() => fs.rmSync(parent, { recursive: true, force: true }));
-  const link = (name, to) => {
-    const at = path.join(parent, name);
-    fs.mkdirSync(path.dirname(at), { recursive: true });
-    fs.symlinkSync(to, at);
-    return at;
-  };
-  assert.equal(ownSandbox(link("chromium", link("bin/chromium", "/snap/bin/chromium"))), true, "a link to a link into /snap/bin");
-  assert.equal(ownSandbox(link("snap-run", "/usr/bin/snap")), true, "a link to snap's own program");
-  const real = path.join(parent, "real");
+test("a bare name is found only in PATH's absolute folders, past an empty entry, . and a relative folder, so a program of that name put in the folder it starts in never runs", { skip: posix }, () => {
+  forgetPrograms();
+  const dir = tmp();
+  const start = path.join(dir, "start");
+  const real = path.join(dir, "real");
+  fs.mkdirSync(start);
   fs.mkdirSync(real);
-  fs.symlinkSync(path.relative(fs.realpathSync(real), "/snap/bin/chromium"), path.join(real, "chromium"));
-  assert.equal(ownSandbox(path.join(link("deeper/still/apps", real), "chromium")), true, "a link that climbs from the real folder it is in");
-  assert.equal(ownSandbox(link("node", link("bin/node", process.execPath))), false);
-  // Where snap's own program is a link too, as on Ubuntu 26.04, a link to
-  // where it leads.
-  if (fs.existsSync("/usr/bin/snap")) assert.equal(ownSandbox(link("snapd", fs.realpathSync("/usr/bin/snap"))), true, "a link to where /usr/bin/snap leads");
-});
-
-test("a browser that ends before it answers is told by the line that says why, past the lines Chrome prints on every start", { skip }, (t) => {
-  const parent = place(t);
-  const at = (...names) => path.join(parent, ...names);
-  const write = (name, body) => {
-    fs.writeFileSync(at(name), body, { mode: 0o755 });
-    return at(name);
-  };
-  const said = (file, what, fix = SET) => `${path.basename(file)} did not start: CHROME_PATH is ${file}, which ended before it answered: ${what}. ${fix}`;
-  // Where it finds no session bus, as the kit starts it on Linux, Chrome
-  // prints its D-Bus lines first, its crash handler and its version their
-  // own: none of them says why it ended.
-  const bus = `[1:2:1111/071329.445107:ERROR:dbus/bus.cc:405] Failed to connect to the bus: Could not parse server address: Unknown address type (examples of valid types are "tcp" and on UNIX "unix")`;
-  // Older versions name the file a line comes from by its name alone.
-  const noise = [
-    bus,
-    "[1:1:1111/071329.445200:ERROR:dbus/object_proxy.cc:572] Failed to call method: org.freedesktop.DBus.NameHasOwner: object_path= /org/freedesktop/DBus: unknown error type: ",
-    "[1111/071329.411681:ERROR:third_party/crashpad/crashpad/util/file/file_io_posix.cc:145] open /sys/devices/system/cpu/cpu0/cpufreq/scaling_cur_freq: No such file or directory (2)",
-    "[1:1:1111/071329.400000:WARNING:chrome/app/chrome_main_linux.cc:84] Read channel stable from /opt/google/chrome/CHROME_VERSION_EXTRA",
-    "[1:2:0101/000000.000000:ERROR:bus.cc(407)] Failed to connect to the bus: Failed to connect to socket /run/dbus/system_bus_socket: No such file or directory",
-    "[0101/000000.000000:ERROR:file_io_posix.cc(144)] open /sys/devices/system/cpu/cpu0/cpufreq/scaling_cur_freq: No such file or directory (2)",
-  ];
-  const printing = (lines, end) => `#!/bin/sh\ncat >&2 <<'LINES'\n${lines.join("\n")}\nLINES\n${end}\n`;
-  const cause = "[1:3:1111/071329.445300:ERROR:components/viz/service/main/viz_main_impl.cc:189] Exiting GPU process due to errors during initialization";
-  const plain = write("plain-cause", printing([...noise, cause], "exit 4"));
-  stoppedBeforeAnyWork(run(parent, { CHROME_PATH: plain }), said(plain, `it printed "${cause}" and exited with 4`));
-  // A browser with as many files open as it may says so, and so does the
-  // run, with what to do instead of another browser.
-  const files = "[1:4:1111/071357.377137:ERROR:base/memory/platform_shared_memory_region_posix.cc:335] Creating shared memory in /dev/shm/.com.google.Chrome.gBBtMi failed: Too many open files (24)";
-  const short = write("short-of-files", printing([...noise, "[1:5:1111/071357.377777:ERROR:device/udev_linux/udev_watcher.cc:51] Failed to initialize a udev monitor.", files], "kill -ABRT $$"));
-  stoppedBeforeAnyWork(run(parent, { CHROME_PATH: short }), said(short, `it printed "${files}" and was stopped by SIGABRT`, "The browser had as many files open as it may: raise that limit, as ulimit -n does, and run it again."));
-  const table = "[1:4:1111/071357.377137:ERROR:base/files/file_util_posix.cc:12] open /proc/self/status: Too many open files in system (23)";
-  const full = write("system-full", printing([bus, table], "exit 1"));
-  stoppedBeforeAnyWork(run(parent, { CHROME_PATH: full }), said(full, `it printed "${table}" and exited with 1`, "The system had as many files open as it may: close some programs and run it again."));
-  // One whose sandbox could not start, as in a container that does not let
-  // it: another browser would not start either.
-  const sandbox = "Failed to move to new namespace: PID namespaces supported, Network namespace supported, but failed: errno = Operation not permitted";
-  const boxed = write("no-sandbox", printing([bus, sandbox, "[1:1:1111/044331.800000:FATAL:content/browser/zygote_host/zygote_host_impl_linux.cc:202] Check failed: . : Invalid argument (22)"], "kill -TRAP $$"));
-  stoppedBeforeAnyWork(run(parent, { CHROME_PATH: boxed }), said(boxed, `it printed "${sandbox}" and was stopped by SIGTRAP`, "Its sandbox could not start: on Linux a browser's own package sets the sandbox up, and a container has to let it start, as Docker does with --security-opt seccomp=unconfined."));
-  // Nothing but those lines, as a browser that crashes or is killed as it
-  // starts prints: none of them is quoted, as none says why it ended.
-  const only = write("only-noise", printing([bus], "exit 5"));
-  stoppedBeforeAnyWork(run(parent, { CHROME_PATH: only }), said(only, "it printed only the lines Chrome prints on every start and exited with 5"));
-  const crashed = write("crashed", printing(noise.slice(0, 3), "kill -SEGV $$"));
-  stoppedBeforeAnyWork(run(parent, { CHROME_PATH: crashed }), said(crashed, "it was stopped by SIGSEGV"));
-  // Unless one of them says that there were too many files open, as the
-  // D-Bus line of a browser that had no file left to open for its socket
-  // does.
-  const busFiles = "[1:2:1111/071329.445107:ERROR:dbus/bus.cc:405] Failed to connect to the bus: Failed to open socket: Too many open files";
-  const noFiles = write("bus-short-of-files", printing([noise[2], busFiles], "exit 6"));
-  stoppedBeforeAnyWork(run(parent, { CHROME_PATH: noFiles }), said(noFiles, `it printed "${busFiles}" and exited with 6`, "The browser had as many files open as it may: raise that limit, as ulimit -n does, and run it again."));
-  // As the lines come by themselves.
-  assert.equal(firstLine(`${noise.join("\n")}\n  the cause  \nlater`), "the cause");
-  assert.equal(firstLine(noise.slice(2).join("\n")), "");
-});
-
-test("a browser whose pipe closes a moment before it ends is told by how it ended, and one that closes the pipe and keeps running is told as that", { skip }, (t) => {
-  const parent = place(t);
-  const at = (...names) => path.join(parent, ...names);
-  const write = (name, body) => {
-    fs.writeFileSync(at(name), body, { mode: 0o755 });
-    return at(name);
-  };
-  // A browser closes its pipe as it ends, and its end can be told a moment
-  // later: one that closes the pipe first, as a stand-in can, says why it
-  // ends and ends.
-  const sandbox = "[1:1:1111/044331.800000:FATAL:content/browser/zygote_host/zygote_host_impl_linux.cc:127] No usable sandbox! Update your kernel or see https://chromium.googlesource.com/chromium/src/+/main/docs/linux/suid_sandbox_development.md";
-  const late = write("late", `#!/bin/sh\nexec 3>&- 4>&-\necho "${sandbox}" >&2\nsleep 0.2\nexit 3\n`);
-  stoppedBeforeAnyWork(run(parent, { CHROME_PATH: late }), `late did not start: CHROME_PATH is ${late}, which ended before it answered: it printed "${sandbox.slice(0, 200)}..." and exited with 3. Its sandbox could not start: on Linux a browser's own package sets the sandbox up, and a container has to let it start, as Docker does with --security-opt seccomp=unconfined.`);
-  // A program that starts the browser without handing it the pipe, as one
-  // that closes its file descriptors first does: the run says so, and
-  // stops it.
-  const pid = at("pid");
-  const keeps = write("keeps", `#!/bin/sh\nexec 3>&- 4>&-\necho $$ > ${sh(pid)}\necho "starting the browser" >&2\nexec sleep 60\n`);
-  const handOn = "A program that starts the browser has to hand it the kit's pipe, its file descriptors 3 and 4: point CHROME_PATH at the browser's own program.";
-  stoppedBeforeAnyWork(run(parent, { CHROME_PATH: keeps }), `keeps did not start: CHROME_PATH is ${keeps}, which closed the kit's pipe before it answered and kept running, having printed "starting the browser". ${handOn}`);
-  let state = "";
+  const log = path.join(dir, "ran.log");
+  const planted = program(start, "kitprog", log);
+  const wanted = program(real, "kitprog", log);
+  // As the folder the program starts in: . and an empty entry stand for it,
+  // and so does a relative entry, here the folder start by its name from dir.
+  for (const PATH of [`.:${real}`, `:${real}`, `${real}::`, `start:${real}`, `${start.replace(dir, ".")}:${real}`]) {
+    forgetPrograms();
+    assert.equal(findProgram("kitprog", { env: { PATH } }), wanted, PATH);
+    // Started by the whole path found, from that folder, with that PATH.
+    const r = spawnSync(findProgram("kitprog", { env: { PATH } }), [], { cwd: start, env: { PATH } });
+    assert.equal(r.status, 0, String(r.stderr));
+  }
+  // The planted one never ran, and the one found ran each time.
+  assert.deepEqual(fs.readFileSync(log, "utf8").trim().split("\n"), Array(5).fill(wanted));
+  // Found by its bare name, the system would have run the planted one.
+  const bare = spawnSync("kitprog", [], { cwd: start, env: { PATH: `.:${real}` } });
+  assert.equal(bare.status, 0);
+  assert.equal(fs.readFileSync(log, "utf8").trim().split("\n").pop(), planted);
+  // With no absolute folder holding it, none is found, even where one is in
+  // the folder the kit runs in.
+  forgetPrograms();
+  const here = process.cwd();
   try {
-    const stat = fs.readFileSync(`/proc/${fs.readFileSync(pid, "utf8").trim()}/stat`, "utf8");
-    state = stat.slice(stat.lastIndexOf(")") + 2, stat.lastIndexOf(")") + 3);
-  } catch {
-    // Gone.
+    process.chdir(start);
+    assert.equal(findProgram("kitprog", { env: { PATH: `.::${path.join("..", "start")}` } }), null);
+  } finally {
+    process.chdir(here);
   }
-  assert.ok(!state || state === "Z" || state === "X", "the program that kept running was stopped");
-  // Chrome started that way says that it was not handed the pipe, and ends.
-  const notOpen = "[1111/200056.474282:ERROR:chrome/app/chrome_main_delegate.cc:1171] Remote debugging pipe file descriptors are not open.";
-  const handed = write("not-handed", `#!/bin/sh\nexec 3>&- 4>&-\necho "${notOpen}" >&2\nexit 13\n`);
-  stoppedBeforeAnyWork(run(parent, { CHROME_PATH: handed }), `not-handed did not start: CHROME_PATH is ${handed}, which ended before it answered: it printed "${notOpen}" and exited with 13. ${handOn}`);
 });
 
-test("a name in CHROME_PATH is looked for on Windows with .com and .exe after it, in folders written in quotes too, as Windows looks for it", (t) => {
-  const parent = fs.mkdtempSync(path.join(path.resolve(os.tmpdir()), "ebk-names-"));
-  t.after(() => fs.rmSync(parent, { recursive: true, force: true }));
-  const bin = path.join(parent, "bin");
+test("a folder, a file that may not be run and a name passed over by `accept` are passed over for the next folder", { skip: posix }, () => {
+  forgetPrograms();
+  const dir = tmp();
+  const [a, b, c, d] = ["a", "b", "c", "d"].map((name) => fs.mkdirSync(path.join(dir, name), { recursive: true }) || path.join(dir, name));
+  fs.mkdirSync(path.join(a, "kitprog2"));
+  fs.writeFileSync(path.join(b, "kitprog2"), "#!/bin/sh\n", { mode: 0o644 });
+  const log = path.join(dir, "ran.log");
+  const passed = program(c, "kitprog2", log);
+  const wanted = program(d, "kitprog2", log);
+  const env = { PATH: [a, b, c, d].join(":") };
+  assert.equal(findProgram("kitprog2", { env }), passed);
+  assert.equal(findProgram("kitprog2", { env, accept: (file) => file !== passed && fs.statSync(file).isFile() && (fs.statSync(file).mode & 0o111) !== 0 }), wanted);
+});
+
+test("a program is looked for once a run: one put in an earlier folder of the same PATH afterwards is not taken", { skip: posix }, () => {
+  forgetPrograms();
+  const dir = tmp();
+  const early = path.join(dir, "early");
+  const late = path.join(dir, "late");
+  fs.mkdirSync(early);
+  fs.mkdirSync(late);
+  const log = path.join(dir, "ran.log");
+  const first = program(late, "kitprog3", log);
+  const env = { PATH: `${early}:${late}` };
+  assert.equal(findProgram("kitprog3", { env }), first);
+  program(early, "kitprog3", log);
+  assert.equal(findProgram("kitprog3", { env }), first);
+  forgetPrograms();
+  assert.equal(findProgram("kitprog3", { env }), path.join(early, "kitprog3"));
+});
+
+test("on Windows, the folder a program starts in is never looked in, nor ., an empty entry, a relative folder or one of another drive's current folder; each absolute folder, one from the current drive's root among them, is looked in for the name and then with each extension of PATHEXT, in its order", () => {
+  const env = { Path: `.;;tools;\\rooted;C:relative;"C:\\Program Files\\FF";C:\\bin;\\\\server\\share\\bin`, PATHEXT: ".COM;.EXE;.BAT;.CMD" };
+  const win = { env, platform: "win32" };
+  assert.deepEqual(folders(win), ["\\rooted", "C:\\Program Files\\FF", "C:\\bin", "\\\\server\\share\\bin"]);
+  assert.deepEqual(namesOf("ffmpeg", win), ["ffmpeg.com", "ffmpeg.exe", "ffmpeg.bat", "ffmpeg.cmd"]);
+  assert.deepEqual(namesOf("npx.cmd", win), ["npx.cmd", "npx.cmd.com", "npx.cmd.exe", "npx.cmd.bat", "npx.cmd.cmd"]);
+  assert.deepEqual(placesOf("ffmpeg", { env: { PATH: ".;C:\\bin", PATHEXT: ".EXE;.CMD" }, platform: "win32" }), ["C:\\bin\\ffmpeg.exe", "C:\\bin\\ffmpeg.cmd"]);
+  // PATHEXT's name takes any case, as Windows's names do, and so does PATH's.
+  assert.deepEqual(placesOf("x", { env: { path: "C:\\b", pathext: ".Exe" }, platform: "win32" }), ["C:\\b\\x.exe"]);
+  // Where PATH holds no absolute folder, no place is looked in at all.
+  assert.deepEqual(placesOf("ffmpeg", { env: { Path: ".;;bin" }, platform: "win32" }), []);
+  assert.equal(findProgram("ffmpeg", { env: { Path: ".;;bin" }, platform: "win32" }), null);
+  // Elsewhere, : divides PATH, and \ is a letter of a name.
+  assert.deepEqual(folders({ env: { PATH: ".::bin:/usr/bin:/x\\y" }, platform: "linux" }), ["/usr/bin", "/x\\y"]);
+  assert.deepEqual(namesOf("ffmpeg", { env, platform: "darwin" }), ["ffmpeg"]);
+});
+
+// libuv reads a folder or a path from the root of a drive left unnamed, as
+// \tools, from the drive of the folder a program starts in, which can be
+// another than the kit's: b8b180d took it as whole as it was. It is made
+// whole on the drive of the folder the kit runs in, where the kit looks.
+test("on Windows a folder or a setting from the root of a drive left unnamed is made whole on the drive of the folder the kit runs in, or on its share, before it is looked in or returned", () => {
+  const env = { Path: `\\tools;C:\\bin;"\\quoted";\\\\srv\\share\\bin;/forward`, PATHEXT: ".EXE" };
+  const at = (cwd) => ({ env, platform: "win32", cwd });
+  assert.deepEqual(folders(at("D:\\work\\film")), ["D:\\tools", "C:\\bin", "D:\\quoted", "\\\\srv\\share\\bin", "D:\\forward"]);
+  assert.deepEqual(folders(at("\\\\host\\films\\a")), ["\\\\host\\films\\tools", "C:\\bin", "\\\\host\\films\\quoted", "\\\\srv\\share\\bin", "\\\\host\\films\\forward"]);
+  assert.deepEqual(placesOf("ffmpeg", at("E:\\x")), ["E:\\tools\\ffmpeg.exe", "C:\\bin\\ffmpeg.exe", "E:\\quoted\\ffmpeg.exe", "\\\\srv\\share\\bin\\ffmpeg.exe", "E:\\forward\\ffmpeg.exe"]);
+  assert.deepEqual(programPath("\\tools\\ffmpeg.exe", at("D:\\work")), { file: "D:\\tools\\ffmpeg.exe" });
+  assert.deepEqual(programPath("/tools/ffmpeg", at("D:\\work")), { file: "D:\\tools\\ffmpeg" });
+  // A path with its drive, and a share's, are whole as they are.
+  assert.deepEqual(programPath("C:\\tools\\ffmpeg.exe", at("D:\\work")), { file: "C:\\tools\\ffmpeg.exe" });
+  assert.deepEqual(programPath("\\\\srv\\share\\ffmpeg.exe", at("D:\\work")), { file: "\\\\srv\\share\\ffmpeg.exe" });
+});
+
+// libuv reads Windows's PATH so: an entry that starts with a quote, double
+// or single, runs to the next such quote, a ; inside among it, and loses a
+// quote at each end; nothing else is taken off, so " C:\bin", with its
+// space, is no absolute folder. ffa08fd took a ; inside quotes for the end
+// of an entry and took spaces off, so it looked in folders the system does
+// not look in.
+test("on Windows PATH's entries are read as libuv reads them: a quote, double or single, holds a ; and is taken off, and a space is a letter of the entry", () => {
+  const at = (Path) => ({ env: { Path }, platform: "win32", cwd: "C:\\work" });
+  assert.deepEqual(folders(at(`"C:\\a;b";'D:\\c';C:\\d; C:\\e;C:\\f ;"C:\\unended;C:\\g`)), ["C:\\a;b", "D:\\c", "C:\\d", "C:\\f ", "C:\\unended;C:\\g"]);
+  assert.deepEqual(folders(at(";;C:\\x;;")), ["C:\\x"]);
+  assert.deepEqual(folders(at(`";C:\\x`)), []);
+  assert.deepEqual(folders(at("")), []);
+});
+
+// What a kit hands a program it starts: PATH's absolute folders alone,
+// after its own, so a program that starts another by its name, as a
+// browser's wrapper script starts readlink, finds none in the folder it
+// starts in. Where none is left, /usr/bin and /bin off Windows, as a shell
+// with an empty PATH looks in that folder, and one with none in a list of
+// its own that can end with ".".
+test("the PATH a kit hands a program holds PATH's absolute folders alone, after its own, in the form the system reads", () => {
+  assert.deepEqual(wholePath({ PATH: ".:/usr/bin::rel:/bin:../x", HOME: "/h" }, { platform: "linux" }), { PATH: "/usr/bin:/bin", HOME: "/h" });
+  assert.deepEqual(wholePath({ PATH: "/opt/bin" }, { platform: "linux", first: ["/stand-ins"] }), { PATH: "/stand-ins:/opt/bin" });
+  for (const PATH of [".", "", undefined]) {
+    assert.deepEqual(wholePath(PATH === undefined ? {} : { PATH }, { platform: "linux" }), { PATH: "/usr/bin:/bin" }, String(PATH));
+    assert.deepEqual(wholePath(PATH === undefined ? {} : { PATH }, { platform: "darwin", first: ["/s"] }), { PATH: "/s:/usr/bin:/bin" }, String(PATH));
+  }
+  // On Windows the name PATH keeps its case, a second spelling goes, and a
+  // folder with a ; in it stands in quotes.
+  assert.deepEqual(wholePath({ Path: `.;C:\\a;"C:\\b;c";rel;\\tools`, PATHEXT: ".EXE" }, { platform: "win32", cwd: "D:\\w" }), { Path: `C:\\a;"C:\\b;c";D:\\tools`, PATHEXT: ".EXE" });
+  assert.deepEqual(wholePath({ PATH: "C:\\x", Path: "C:\\y" }, { platform: "win32", cwd: "C:\\w" }), { PATH: "C:\\x" });
+  assert.deepEqual(wholePath({ Path: ".;rel" }, { platform: "win32", cwd: "C:\\w" }), { Path: "" });
+  assert.deepEqual(wholePath({}, { platform: "win32", cwd: "C:\\w", first: ["C:\\s"] }), { Path: "C:\\s" });
+});
+
+// The folder a kit runs in is asked only where a folder from the root of a
+// drive left unnamed needs its drive: on Linux, asking for a folder that
+// was removed under the process fails, and every look on PATH failed with
+// it.
+test("PATH is looked in, and handed on, with the folder the process runs in removed under it", { skip: (process.platform !== "linux" && "a folder in use cannot be removed on Windows") }, () => {
+  const dir = tmp();
+  const gone = path.join(dir, "gone");
+  fs.mkdirSync(gone);
+  const r = spawnSync(process.execPath, ["-e", `process.chdir(${JSON.stringify(gone)});
+require("fs").rmdirSync(${JSON.stringify(gone)});
+const { findProgram, wholePath } = require(${JSON.stringify(path.join(__dirname, "..", "skills", "easybrandkit", "scripts", "lib", "program.js"))});
+process.stdout.write(JSON.stringify([findProgram("sh"), wholePath({ PATH: ".:/usr/bin:/bin" }).PATH]));`], { encoding: "utf8", env: { ...process.env, PATH: "/usr/bin:/bin" } });
+  assert.equal(r.status, 0, r.stderr);
+  const [sh, PATH] = JSON.parse(r.stdout);
+  assert.ok(sh && path.isAbsolute(sh), sh);
+  assert.equal(PATH, "/usr/bin:/bin");
+});
+
+test("a setting that names a program is taken as a whole path, a bare name in it is looked up as the program's own name is, and a relative path in it is refused, as the folder it is read from would be the one the program starts in", { skip: posix }, () => {
+  forgetPrograms();
+  const dir = tmp();
+  const bin = path.join(dir, "bin");
   fs.mkdirSync(bin);
-  for (const name of ["chrome.exe", "msedge.com", "msedge.exe", "brave"]) fs.writeFileSync(path.join(bin, name), "", { mode: 0o755 });
-  const folders = `${path.join(parent, "none")};${bin}`;
-  assert.equal(lookOnPath("chrome", folders, true).file, path.join(bin, "chrome.exe"));
-  assert.equal(lookOnPath("chrome.exe", folders, true).file, path.join(bin, "chrome.exe"));
-  assert.equal(lookOnPath("msedge", folders, true).file, path.join(bin, "msedge.com"));
-  // A name with no extension is not taken as it is there, as Windows does
-  // not start such a file by that name.
-  assert.equal(lookOnPath("brave", folders, true).file, "");
-  // A folder in quotes, as one with a space or a ; in its name can be
-  // written in PATH, is taken without them, as libuv takes it for Node's
-  // spawn there: a ; inside the quotes is part of the folder's name, and a
-  // quote that is not closed runs to the end.
-  const spaced = path.join(parent, "Program Files", "Chrome");
-  const parted = path.join(parent, "a;b");
-  for (const dir of [spaced, parted]) {
-    fs.mkdirSync(dir, { recursive: true });
-    fs.writeFileSync(path.join(dir, "chrome.exe"), "", { mode: 0o755 });
-  }
-  const none = path.join(parent, "none");
-  assert.equal(lookOnPath("chrome", `${none};"${spaced}"`, true).file, path.join(spaced, "chrome.exe"));
-  assert.equal(lookOnPath("chrome", `"${none}";'${spaced}';${bin}`, true).file, path.join(spaced, "chrome.exe"));
-  assert.equal(lookOnPath("chrome", `"${parted}";${bin}`, true).file, path.join(parted, "chrome.exe"));
-  assert.equal(lookOnPath("chrome", `${none};"${spaced}`, true).file, path.join(spaced, "chrome.exe"));
-  // Elsewhere a name is looked for as it is, in a folder PATH can hold,
-  // which one whose path has a : in it is not there.
-  if (linux && !bin.includes(path.delimiter)) {
-    assert.equal(lookOnPath("chrome", bin, false).file, "");
-    assert.equal(lookOnPath("brave", bin, false).file, path.join(bin, "brave"));
-  }
+  const log = path.join(dir, "ran.log");
+  const own = program(bin, "kitprog4", log);
+  const env = { PATH: `.:${bin}` };
+  assert.deepEqual(programPath(own, { env }), { file: own });
+  assert.deepEqual(programPath("kitprog4", { env }), { file: own });
+  assert.deepEqual(programPath("kitprog5", { env }), { missing: true });
+  for (const relative of ["bin/kitprog4", "./kitprog4", "../bin/kitprog4", "kit/"]) assert.deepEqual(programPath(relative, { env }), { relative: true }, relative);
+  // On Windows a \ or a drive makes a path, and a whole one is the first of
+  // its names that is there.
+  const win = { env: { Path: "C:\\bin", PATHEXT: ".EXE" }, platform: "win32" };
+  for (const relative of ["bin\\ffmpeg", "bin/ffmpeg", ".\\ffmpeg", "C:ffmpeg"]) assert.deepEqual(programPath(relative, win), { relative: true }, relative);
+  assert.deepEqual(programPath("C:\\tools\\ffmpeg", win), { file: "C:\\tools\\ffmpeg" });
+  assert.deepEqual(programPath("\\tools\\ffmpeg", win), { file: "\\tools\\ffmpeg" });
+  assert.deepEqual(programPath("\\\\server\\share\\ffmpeg.exe", win), { file: "\\\\server\\share\\ffmpeg.exe" });
+  assert.deepEqual([isBare("ffmpeg", "win32"), isBare("ffmpeg.exe", "win32"), isBare("a\\b", "win32"), isBare("a\\b", "linux"), isBare("a/b", "linux")], [true, true, false, true, false]);
 });
