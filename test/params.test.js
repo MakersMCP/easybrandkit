@@ -2411,3 +2411,12 @@ test("the canary of I9: runs given through --params -, --params-once and --param
   for (const name of ["stdin", "once", "kept", "makersmcp", "scheme", "news"]) assert.ok(holders.includes(path.join("canary-outs", `${name}-${canary}`, "BRAND.md")), holders.join(", "));
   assert.ok(holders.includes(path.join("canary-project", "brand", `acme-${canary}`, "BRAND.md")), holders.join(", "));
 });
+
+// What the strace above sees, in the README's words: the browser still asks
+// the system to start a stand-in with a page's mailto: address, or the name
+// of a scheme of the page's, on its command line, and the system refuses at
+// once. A tool that records the execs that fail sees it there.
+test("the README says a stand-in is still tried with the page's address on its command line, which a record of the execs that fail would see", () => {
+  const readme = fs.readFileSync(path.join(__dirname, "..", "README.md"), "utf8").replace(/\s+/g, " ");
+  assert.ok(readme.includes("When such an address reaches the browser, as a frame's `mailto:` or one of a scheme of the page's own does, the browser still tries a stand-in with the address, or the scheme's name, on its command line; the start fails at once, so no program runs, no process holds it and no other user can see it, but a tool that records the starts that fail, as strace or an audit rule on execve does, would see it, so a machine that runs the kit for others must not log execve for the users the kit runs as."), "README");
+});
