@@ -2219,8 +2219,64 @@ function canarySpawns() {
 const HANDLER_NAMES = ["xdg-open", "xdg-email", "xdg-settings", "xdg-mime", "x-www-browser", "www-browser", "sensible-browser", "gio"];
 
 // The programs a trace of execve shows the browser tried for a page's
-// addresses: each line that execs one of those names.
-const handlerTries = (trace) => trace.split("\n").filter((line) => /^\d+ execve\("[^"]*\/(xdg-open|xdg-email|xdg-settings|xdg-mime|x-www-browser|www-browser|sensible-browser|gio)"/.test(line));
+// addresses: each of its execs (execLines()) of one of those names.
+const handlerTries = (execs) => execs.filter((line) => /^\d+\s+execve\("[^"]*\/(xdg-open|xdg-email|xdg-settings|xdg-mime|x-www-browser|www-browser|sensible-browser|gio)"/.test(line));
+
+// An exec of a stand-in as strace -f writes it, which ended with ELOOP. Its
+// pid is padded to five columns ("%-5d "), so one of four digits is followed
+// by two spaces, and the result can stand at column 40, after more than one.
+const STAND_IN_EXEC = /^\d+\s+execve\("[^"]*\/stand-ins\/[a-z-]+", \[.*\)\s+= -1 ELOOP /;
+
+// The execs a strace -f file holds, one line each. An exec that another
+// traced process's exec came in the middle of is written in two lines, its
+// start ending in "<unfinished ...>" and, later, one of the same pid that
+// starts "<... execve resumed>" and ends with the result, put at column 40:
+// the two are joined, so the exec is read whole with its result.
+function execLines(text) {
+  const execs = [];
+  const started = new Map();
+  for (const line of String(text).split("\n")) {
+    const found = /^(\d+)(\s+)(.*)$/.exec(line);
+    if (!found) continue;
+    const [, pid, gap, rest] = found;
+    const resumed = /^<\.\.\. execve(?:at)? resumed>(.*)$/.exec(rest);
+    if (resumed) {
+      if (started.has(pid)) execs[started.get(pid)] += resumed[1];
+      started.delete(pid);
+      continue;
+    }
+    if (!/^execve(?:at)?\(/.test(rest)) continue;
+    const start = / <unfinished \.\.\.>$/.exec(rest);
+    if (start) started.set(pid, execs.length);
+    execs.push(`${pid}${gap}${start ? rest.slice(0, start.index) : rest}`);
+  }
+  return execs;
+}
+
+test("strace's execs are read whatever the width of their pid, and whole where another process's exec came in their middle, so each try of a stand-in is counted and seen to have failed", () => {
+  const settings = '"/t/easybrandkit-chrome-a/stand-ins/xdg-settings", ["xdg-settings", "check", "default-url-scheme-handler", "news", "google-chrome.desktop"], 0x7ffd5a3c1e40 /* 21 vars */';
+  const email = '"/t/easybrandkit-chrome-a/stand-ins/xdg-email", ["xdg-email", "mailto:a@example.com"], 0x7ffd5a3c1e40 /* 21 vars */';
+  const refused = "= -1 ELOOP (Too many levels of symbolic links)";
+  const execs = execLines([
+    // A pid of fewer than five digits is padded to five ("%-5d "): two
+    // spaces after 6712, one after 123456.
+    `6712  execve(${settings}) ${refused}`,
+    `123456 execve(${email}) ${refused}`,
+    // One that another process's exec came in the middle of: its start,
+    // then its end with the result, put at column 40.
+    `6713  execve(${email} <unfinished ...>`,
+    '123457 execve("/usr/bin/google-chrome", ["google-chrome", "--version"], 0x7ffd5a3c1e40 /* 21 vars */) = 0',
+    `6713  <... execve resumed>)            ${refused}`,
+    // One that started a program, which is no stand-in's.
+    `6714  execve("/usr/bin/xdg-email", ["xdg-email", "mailto:a@example.com"], 0x7ffd5a3c1e40 /* 21 vars */) = 0`,
+    "",
+  ].join("\n"));
+  assert.equal(execs.length, 5, execs.join("\n"));
+  const tries = handlerTries(execs);
+  assert.equal(tries.length, 4, tries.join("\n"));
+  for (const line of tries.slice(0, 3)) assert.match(line, STAND_IN_EXEC);
+  assert.doesNotMatch(tries[3], STAND_IN_EXEC);
+});
 
 test("the canary of I9: runs given through --params -, --params-once and --params, as SKILL.md runs one, and as launch-film and makersmcp start the kit, with a canary in the address, the folder, --named-by and the page, and pages whose only address of no web page is mailto:, a scheme of the canary's or news:, put it in no process's command line or environment, and the browser starts no program for those addresses, xdg-settings included; the watcher of /proc sees a process that holds it", { skip: (process.platform !== "linux" && "reads /proc") || noBrowser || partedTemp, timeout: 600000 }, async (t) => {
   // In small letters, as a scheme is once it is read: one of the canary's
@@ -2329,17 +2385,17 @@ test("the canary of I9: runs given through --params -, --params-once and --param
   assert.equal(fs.existsSync(handled), false, fs.existsSync(handled) ? fs.readFileSync(handled, "utf8") : "");
   if (strace) {
     for (const [name, asked] of [["mailto", /\/stand-ins\/xdg-email", \["xdg-email", "mailto:zqc/], ["scheme", /\/stand-ins\/xdg-settings", \["xdg-settings", "(check|get)", "default-url-scheme-handler", "zqc\w+"/], ["news", /\/stand-ins\/xdg-settings", \["xdg-settings", "(check|get)", "default-url-scheme-handler", "news"/]]) {
-      const trace = fs.readFileSync(traced(name), "utf8");
-      const tries = handlerTries(trace);
+      const execs = execLines(fs.readFileSync(traced(name), "utf8"));
+      const tries = handlerTries(execs);
       // The browser tried a program for the page's address, xdg-settings
       // first for a scheme of the canary's and for news:.
       assert.ok(tries.some((line) => asked.test(line)), `${name}: ${tries.join("\n").replaceAll(canary, "<canary>")}`);
       if (name !== "mailto") assert.ok(tries.some((line) => /\/stand-ins\/xdg-settings", \["xdg-settings", "check"/.test(line)), name);
       // Each was the stand-in's, and failed as a link round a loop: no
       // program started, none past it on PATH tried.
-      for (const line of tries) assert.match(line, /^\d+ execve\("[^"]*\/stand-ins\/[a-z-]+", \[.*\) = -1 ELOOP /, `${name}: ${line.replaceAll(canary, "<canary>")}`);
+      for (const line of tries) assert.match(line, STAND_IN_EXEC, `${name}: ${line.replaceAll(canary, "<canary>")}`);
       // And no exec that held the canary was another.
-      for (const line of trace.split("\n").filter((one) => one.includes(canary))) assert.ok(tries.includes(line), `${name}: ${line.replaceAll(canary, "<canary>")}`);
+      for (const line of execs.filter((one) => one.includes(canary))) assert.ok(tries.includes(line), `${name}: ${line.replaceAll(canary, "<canary>")}`);
     }
   }
   // The outputs hold it only where the kit writes what it was given and
