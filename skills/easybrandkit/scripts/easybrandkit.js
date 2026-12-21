@@ -436,6 +436,10 @@ let printing = "the output";
 let savedIn = "";
 
 async function main() {
+  // The spelling of the parameters the run was made with, if any: from the
+  // moment they are taken a --params-once file is gone, and every message
+  // says so (removedWords()), the one of output that was lost too.
+  let form = null;
   // First, before any write: when a write to stdout or stderr fails, the
   // run goes on to its end and ends with its own exit code, instead of
   // failing half way in Node's trace of an unhandled error. Touching both
@@ -451,8 +455,9 @@ async function main() {
   process.stdout.on("error", (err) => {
     if (err.code === "EPIPE" || process.exitCode) return;
     process.exitCode = 1;
-    const lost = `${printing} could not be printed (${err.code || err.message})`;
-    say(2, `easybrandkit: ${savedIn ? `Saved the kit to ${oneLine(savedIn)}, but ${lost}` : lost.charAt(0).toUpperCase() + lost.slice(1)}.\n`);
+    const lost = `${printing} could not be printed (${err.code || err.message}).`;
+    const message = removedWords(savedIn ? `Saved the kit to ${savedIn}, but ${lost}` : lost.charAt(0).toUpperCase() + lost.slice(1), form);
+    say(2, `easybrandkit: ${oneLine(message)}\n`);
   });
   // A progress line nobody reads, or that cannot be written, does not stop
   // the run: what came of it is in its exit status.
@@ -464,7 +469,6 @@ async function main() {
   // assistant writes: its refusals come without the usage of the flags.
   const params = spellingAt(argv, VALUED) >= 0;
   let options;
-  let form = null;
   try {
     // The parameters as one JSON object, read and taken before any other
     // work: a --params-once file goes once they are taken, their address's

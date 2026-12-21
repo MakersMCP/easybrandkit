@@ -1334,9 +1334,61 @@ test("params.js says at its top what a kit gives it, (a) to (h), so another kit 
   // (h) The last words of a run stopped by a signal, which ends the process
   // right after, go through writeAll().
   assert.ok(cli.includes("function say(fd, text) {\n  try {\n    writeAll(fd, text);\n"), "say() writes through writeAll()");
-  // Every message from the removal on goes through removedWords().
-  assert.equal(main.match(/removedWords\(/g).length, 2);
-  assert.ok(cli.includes(").map((message) => oneLine(removedWords(message, form)));"));
+  // (d) and (e) Every message from the removal on goes through
+  // removedWords(), and on stderr through oneLine(): each write of one in
+  // the whole script, to stderr or as JSON to stdout, prints a `message`
+  // whose declaration, the last above it, calls removedWords(). But for two:
+  // the refusal made as the parameters are taken, whose words takeParams()
+  // gives what became of the file, and the lines of a run's progress.
+  const lines = cli.split("\n");
+  const said = [];
+  for (const [i, line] of lines.entries()) {
+    if (!/process\.stderr\.write\(|\bsay\(2, |\bok: false\b/.test(line)) continue;
+    if (line.includes("oneLine(err.message)") || line.includes("log: options.json ? () => {} :")) continue;
+    assert.match(line, /\$\{(oneLine\(message\)|message)\}|error: message\b/, `line ${i + 1} prints a message: ${line}`);
+    const from = lines.slice(0, i).findLastIndex((one) => /^\s*const messages? = /.test(one));
+    const declared = lines.slice(from, lines.findIndex((one, at) => at >= from && one.endsWith(";")) + 1).join("\n");
+    assert.match(declared, /removedWords\(/, `line ${i + 1} prints what removedWords() gave: ${declared}`);
+    if (!/error: message\b/.test(line)) assert.ok(line.includes("${oneLine(message)}") || declared.includes("oneLine(removedWords("), `line ${i + 1} prints one line: ${line}`);
+    said.push(/ok: false/.test(line) ? "stdout" : "stderr");
+  }
+  // Output lost, a stop, the setting that does not parse and a run that
+  // failed, each but the first in its JSON too.
+  assert.deepEqual([said.filter((to) => to === "stderr").length, said.filter((to) => to === "stdout").length], [4, 3]);
+});
+
+// A name of a file of parameters that holds what acts on a terminal, as a
+// file from anywhere can have: a line break, an escape that clears the
+// screen, a bell and a character that turns text around; and that name as a
+// line of the kit shows it.
+const HOSTILE_NAME = "job\n\u001b[2J\u0007\u202e.json";
+const HOSTILE_SHOWN = "job [2J ?.json";
+
+test("each end of a run after its parameters were taken says that the --params-once file was removed, on its one line whatever that file's name holds: a run that failed, one whose setting does not parse, and one whose summary or brand.json could not be printed", () => {
+  // The kit made at once, as made.js stands in for the making of it: what
+  // is printed of it is the run's own.
+  const saved = write("saved.js", `require(${JSON.stringify(path.join(SKILL, "scripts", "lib", "kit.js"))}).makeKit = async (url, { dir }) => ({ dir, kit: { name: "Acme", logos: [], colors: [], fonts: {}, screenshots: [], card: null, stores: [], notes: [] }, facts: null });\n`);
+  const setting = 'MAKERSMCP_REFUSE_ADDRESSES holds "x", which is neither an IP address nor a range such as 10.0.0.0/8, so nothing was read. Give IP addresses and ranges parted by commas, or leave it empty';
+  for (const json of [false, true]) {
+    const ends = [
+      ["a run that failed", 1, `${noChrome.slice(0, -1)}`, {}],
+      ["a setting that does not parse", 2, setting, { env: { MAKERSMCP_REFUSE_ADDRESSES: "x" } }],
+      ...(fs.existsSync("/dev/full") ? [["output lost", 1, `Saved the kit to kit, but ${json ? "brand.json" : "the summary"} could not be printed (ENOSPC)`, { preload: [saved], full: true }]] : []),
+    ];
+    for (const [what, status, words, { env: more = {}, preload = [], full = false }] of ends) {
+      const file = write(HOSTILE_NAME, { url: "http://127.0.0.1:9/", out: "kit", ...(json ? { json } : {}) });
+      const stdout = full ? fs.openSync("/dev/full", "w") : "pipe";
+      const r = spawnSync(process.execPath, [...preload.flatMap((at) => ["--require", at]), CLI, "--params-once", HOSTILE_NAME], { cwd: dir, encoding: "utf8", timeout: 60000, stdio: ["ignore", stdout, "pipe"], env: { ...env, ...more } });
+      if (full) fs.closeSync(stdout);
+      assert.equal(r.status, status, `${what}: ${r.stderr}`);
+      assert.equal(r.stderr, `easybrandkit: ${words}, and ${HOSTILE_SHOWN} was removed.\n`, what);
+      assert.ok(!fs.existsSync(file), what);
+      if (!json || full) continue;
+      assert.doesNotMatch(r.stdout, RAW, what);
+      // The setting's refusal gives the name as it is, escaped as JSON.
+      assert.deepEqual(JSON.parse(r.stdout), { ok: false, error: `${words}, and ${status === 2 ? HOSTILE_NAME : HOSTILE_SHOWN} was removed.` }, what);
+    }
+  }
 });
 
 test("anything but an object at the top of the parameters is refused at once, and the whole text holds at most 65,536 values, before JSON.parse: the verify's five shapes of 60 MB, a list of 20 million empty objects, an object holding 5.2 million members, one holding such a list, a list of 30 million numbers and an object holding one, and a string of 30 million escaped quotes, are each refused in words in the time of a few plain passes over the text and a heap of 256 MB, where JSON.parse took up to 135 of them, 23 s, and 1.9 GB, and the pass over the quotes walks them with a handful of calls of indexOf", () => {
@@ -1884,7 +1936,7 @@ test("the last line of a run that stopped is one line, whatever the address give
 const shownFolder = (folder) => folder.replace(/\n/g, " ").replace(/\u202e/g, "?");
 const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
-test("a run stopped by a signal names the folder whose earlier kit it left as it was on its one line, whatever the folder's name holds, on stderr and in its JSON, and says a --params-once file was removed", { skip: process.platform === "win32" && "no POSIX signals, and a shell script stands in for the browser" }, async () => {
+test("a run stopped by a signal names the folder whose earlier kit it left as it was, and a --params-once file it removed, on its one line, whatever the folder's name and the file's hold, on stderr and in its JSON", { skip: process.platform === "win32" && "no POSIX signals, and a shell script stands in for the browser" }, async () => {
   // A browser that never answers, so the run waits for it with its part
   // folder made.
   const browser = path.join(dir, "slow-browser");
@@ -1892,11 +1944,10 @@ test("a run stopped by a signal names the folder whose earlier kit it left as it
   const out = path.join(dir, "stopped\nzqNEXT: kit\u202e");
   fs.mkdirSync(out);
   fs.writeFileSync(path.join(out, "brand.json"), JSON.stringify({ version: 1, logos: [], screenshots: [] }));
-  let n = 0;
   for (const [json, removed] of [[false, false], [true, false], [false, true], [true, true]]) {
     const object = { url: "http://127.0.0.1:9/", out, ...(json ? { json: true } : {}) };
-    const file = removed ? write(`stopped-${++n}.json`, object) : null;
-    const child = spawn(process.execPath, [CLI, ...(removed ? ["--params-once", file] : ["--params", "-"])], { cwd: dir, env: { ...env, CHROME_PATH: browser }, stdio: ["pipe", "pipe", "pipe"] });
+    const file = removed ? write(HOSTILE_NAME, object) : null;
+    const child = spawn(process.execPath, [CLI, ...(removed ? ["--params-once", HOSTILE_NAME] : ["--params", "-"])], { cwd: dir, env: { ...env, CHROME_PATH: browser }, stdio: ["pipe", "pipe", "pipe"] });
     const closed = once(child, "close");
     let stdout = "";
     let stderr = "";
@@ -1910,7 +1961,7 @@ test("a run stopped by a signal names the folder whose earlier kit it left as it
     process.kill(child.pid, "SIGINT");
     const [, signal] = await closed;
     assert.equal(signal, "SIGINT", stderr);
-    const message = `stopped by SIGINT. The kit already in ${shownFolder(out)} is as it was${removed ? `, and ${asNamed(file)} was removed` : ""}.`;
+    const message = `stopped by SIGINT. The kit already in ${shownFolder(out)} is as it was${removed ? `, and ${HOSTILE_SHOWN} was removed` : ""}.`;
     assert.equal(stderr.trim().split("\n").pop(), `easybrandkit: ${message}`);
     assert.ok(!stderr.split("\n").some((line) => line.startsWith("zqNEXT")), stderr);
     assert.equal(stdout, json ? `${JSON.stringify({ ok: false, error: message })}\n` : "");
