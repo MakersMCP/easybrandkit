@@ -234,7 +234,8 @@ function hasRoom(at, target, coming, dir) {
 // file, and one the system or its disk does not take (hasRoom()); the refusal
 // of a folder whose earlier kit a run left in pieces says where its
 // brand.json and its page texts are, and which files that run brought in. A
-// link to a folder counts as that folder, and a link to nothing is refused.
+// link to a folder counts as that folder, and a link to nothing is refused, a
+// link to a name its disk does not take among them, as nothing can be there.
 // The part folders and the lock of runs do not count,
 // and nothing is changed. With facts, a pages there that is not a folder is
 // refused, since the kit does not write through it. A folder whose
@@ -253,7 +254,7 @@ function checkDir(dir, { facts = false, saving = false } = {}) {
         try {
           real = fs.statSync(at);
         } catch (err) {
-          if (err.code === "ENOENT" || err.code === "ENOTDIR") throw new Error(`${shownFrom(dir, at)} is a link to ${fs.readlinkSync(at)}, which is not there. Pick a folder with --out.`);
+          if (["ENOENT", "ENOTDIR", "ENAMETOOLONG"].includes(err.code)) throw new Error(`${shownFrom(dir, at)} is a link to ${fs.readlinkSync(at)}, which is not there. Pick a folder with --out.`);
           if (err.code === "ELOOP") throw new Error(`${shownFrom(dir, at)} is a link that does not lead to a folder. Pick a folder with --out.`);
           throw err;
         }

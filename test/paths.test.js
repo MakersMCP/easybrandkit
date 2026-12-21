@@ -306,6 +306,29 @@ test("a folder whose whole path, with what a run makes in it, is longer than the
   }
 });
 
+// A link's text is any text, so one can lead to a name its disk does not
+// take. Nothing can be there, and the look along the link ended the run in
+// Node's words, "ENAMETOOLONG: name too long, stat '...'".
+test("a link that leads to a name its disk does not take is told as one to a folder that is not there, as the folder given, on the way to it and through another link, and so is one in CHROME_PATH; a folder given past such a name and back is the one it leads to", { skip: posixOnly }, () => {
+  const name = "\u65e5".repeat(99);
+  const dir = folder();
+  fs.symlinkSync(name, path.join(dir, "link"));
+  fs.symlinkSync("link", path.join(dir, "further"));
+  const lost = (at, to) => `${at} is a link to ${to}, which is not there. Pick a folder with --out.`;
+  for (const out of ["link", "link/kit", "link/new/kit"]) {
+    takenThen({ url: URL_GIVEN, out }, lost("link", name), { cwd: dir });
+    takenThen({ url: URL_GIVEN, out: path.join(dir, out) }, lost(path.join(dir, "link"), name));
+  }
+  takenThen({ url: URL_GIVEN, out: "further/kit" }, lost("further", "link"), { cwd: dir });
+  const chrome = path.join(dir, "link");
+  takenThen({ url: URL_GIVEN, out: path.join(dir, "kit") }, `link did not start: CHROME_PATH is ${chrome}, a link to ${path.join(fs.realpathSync(dir), name)}, which is not there. Point CHROME_PATH at the program of a Chrome, Chromium, Edge or Brave that runs, or unset it.`, { env: { CHROME_PATH: chrome } });
+  const past = `${"\u65e5".repeat(86)}/../kit`;
+  takenThen({ url: URL_GIVEN, out: past }, none, { cwd: dir });
+  put(path.join(dir, "kit"), { "notes.txt": "mine" });
+  takenThen({ url: URL_GIVEN, out: past }, `${past} is not empty and holds no earlier brand kit. Pick another folder with --out.`, { cwd: dir });
+  assert.deepEqual(fs.readdirSync(dir).sort(), ["further", "kit", "link"]);
+});
+
 test("makeKit() refuses a folder by its path's form in the same words, for code that calls it, before it opens anything", { skip: posixOnly }, async () => {
   const dir = folder();
   const over = exact(dir, OUT_MOST + 1);

@@ -115,7 +115,7 @@ function leadsTo(at) {
       return "";
     }
     const next = path.resolve(base, target);
-    if (!fs.lstatSync(next, { throwIfNoEntry: false })) return next;
+    if (!there(next)) return next;
     link = next;
   }
   return "";
@@ -142,7 +142,12 @@ function wrongWith(at) {
       const end = leadsTo(at);
       return end ? `a link to ${end}, which is not there` : "and there is nothing there";
     }
-    if (err.code === "ENAMETOOLONG") return "a path that holds a name longer than its disk takes";
+    // In the path given, or in the text of a link there, which leads to
+    // nothing then, as nothing can have that name.
+    if (err.code === "ENAMETOOLONG") {
+      const end = leadsTo(at);
+      return end ? `a link to ${end}, which is not there` : "a path that holds a name longer than its disk takes";
+    }
     return `a path the system cannot look at (${err.code || err.message})`;
   }
   if (stat.isDirectory()) return "a folder, not a program";
