@@ -187,6 +187,10 @@ function tempNames(temp) {
   }
 }
 
+// How long an empty folder of a browser's kind is taken for one that another
+// browser has just made and is about to use, in ms.
+const JUST_MADE = 1_000;
+
 // Once a browser has ended: the folders of this user's that came in the
 // temp folder while it ran. A browser that ends while its component updater
 // fetches or unpacks something leaves those folders with what is in them,
@@ -195,20 +199,37 @@ function tempNames(temp) {
 // is using, like the one that holds its socket, keeps its files. Another
 // browser that fetched a component at that moment loses only that
 // download; its pages are not touched.
+//
+// A browser that starts makes the folder of its socket empty and links its
+// cookie there a moment later, and one whose folder went in that moment
+// ended, "Failed to create .../SingletonCookie", with no kit made: another
+// run's, beside this one. So an empty folder made less than JUST_MADE ago is
+// left. Gives how many ms it is until the last such one is that old, 0 where
+// there is none: the caller waits that long and calls this once more, when
+// one still empty was left behind, as by this run's own browser that ended
+// as it started.
 function removeTemps({ temp, before }) {
   const uid = process.getuid ? process.getuid() : null;
+  let wait = 0;
   for (const name of tempNames(temp)) {
     if (before.has(name)) continue;
     const at = path.join(temp, name);
     try {
       const stat = fs.lstatSync(at);
       if (!stat.isDirectory() || (uid !== null && stat.uid !== uid)) continue;
-      if (FETCHING.test(name)) fs.rmSync(at, { recursive: true, force: true });
+      if (FETCHING.test(name)) {
+        fs.rmSync(at, { recursive: true, force: true });
+        continue;
+      }
+      if (fs.readdirSync(at).length) continue;
+      const young = Math.min(JUST_MADE, Math.ceil(JUST_MADE - (Date.now() - stat.mtimeMs)));
+      if (young > 0) wait = Math.max(wait, young);
       else fs.rmdirSync(at);
     } catch {
-      // Not empty, or gone.
+      // Not empty any more, or gone.
     }
   }
+  return wait;
 }
 
 // When a process started, on Linux, from /proc/<pid>/stat, so that a pid
@@ -923,6 +944,9 @@ async function launch({ width, height }, { guard = null } = {}) {
     } catch {
       // Left for the system's temp clean-up.
     }
+    const wait = removeTemps(entry);
+    if (!wait) return;
+    await sleep(wait);
     removeTemps(entry);
   };
   // Whether the browser still runs: one that was killed or crashed has
@@ -1393,6 +1417,9 @@ function killBrowsers() {
     pause(100);
     if (!ending.some(({ profile }) => fs.existsSync(profile))) break;
   }
+  const wait = Math.max(0, ...ending.map((entry) => removeTemps(entry)));
+  if (!wait) return;
+  pause(wait);
   for (const entry of ending) removeTemps(entry);
 }
 

@@ -1542,6 +1542,87 @@ test("what Chrome's component updater was fetching goes once a browser has ended
   assert.deepEqual(fs.readdirSync(path.join(temp, "com.google.Chrome.g7h8i9")), ["SingletonSocket"]);
 });
 
+// A browser makes the folder of its socket empty and links its cookie there
+// a moment later, and one that starts in the moment another run's ends found
+// its folder gone: "Failed to create .../SingletonCookie: No such file or
+// directory".
+test("an empty folder of a browser's kind made less than a second ago is left where a run ends, as it can be the one another browser that starts then is about to use, and is looked at again once that second is over: gone when it is still empty", { skip: partedTemp }, async (t) => {
+  const temp = fs.mkdtempSync(path.join(path.resolve(os.tmpdir()), "easybrandkit-temp-"));
+  t.after(() => fs.rmSync(temp, { recursive: true, force: true }));
+  const names = () => fs.readdirSync(temp).sort();
+  const make = (name, age) => {
+    const at = path.join(temp, name);
+    fs.mkdirSync(at);
+    const when = new Date(Date.now() - age);
+    fs.utimesSync(at, when, when);
+    return at;
+  };
+  const before = new Set();
+  // One left behind a while ago goes, and one just made stays, with how long
+  // it is to be waited for.
+  make("com.google.Chrome.old111", 1_500);
+  const fresh = make("com.google.Chrome.new222", 0);
+  const wait = removeTemps({ temp, before });
+  assert.ok(wait > 0 && wait <= 1_000, String(wait));
+  assert.deepEqual(names(), ["com.google.Chrome.new222"]);
+  // A clock ahead of this one's, as a temp folder on another machine's disk
+  // can have, makes it no older than just made.
+  const ahead = make("com.google.Chrome.new333", -60_000);
+  assert.equal(removeTemps({ temp, before }), 1_000);
+  assert.deepEqual(names(), ["com.google.Chrome.new222", "com.google.Chrome.new333"]);
+  // In use by then: it stays. Still empty: it goes.
+  fs.symlinkSync("1234567890", path.join(ahead, "SingletonCookie"));
+  const then = new Date(Date.now() - 1_500);
+  for (const at of [fresh, ahead]) fs.utimesSync(at, then, then);
+  assert.equal(removeTemps({ temp, before }), 0);
+  assert.deepEqual(names(), ["com.google.Chrome.new333"]);
+});
+
+test("a browser that starts as another run's ends keeps the folder it has just made in the temp folder, and one left empty by a browser that ended goes, by close and by a stop", { skip: (process.platform === "win32" && "a shell script stands in for the browser") || partedTemp }, async (t) => {
+  const parent = fs.mkdtempSync(path.join(path.resolve(os.tmpdir()), "easybrandkit-out-"));
+  const temp = path.join(parent, "temp");
+  fs.mkdirSync(temp);
+  const env = { CHROME_PATH: process.env.CHROME_PATH, TMPDIR: process.env.TMPDIR };
+  t.after(() => {
+    for (const [name, value] of Object.entries(env)) {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
+    fs.rmSync(parent, { recursive: true, force: true });
+  });
+  // Its last act is to make two empty folders, as if one were another
+  // browser's that starts then, and the other its own that it leaves.
+  const chrome = path.join(parent, "chrome");
+  fs.writeFileSync(chrome, `#!/bin/sh\n${ANSWER}\nmkdir "$TMPDIR/com.google.Chrome.theirs" "$TMPDIR/com.google.Chrome.itsown"\n`, { mode: 0o755 });
+  useAnswerer(t, parent);
+  Object.assign(process.env, { CHROME_PATH: chrome, TMPDIR: temp, STAND_IN_ANSWERS: JSON.stringify({ "Browser.close": "exit" }) });
+  const theirs = path.join(temp, "com.google.Chrome.theirs");
+  const browser = await launch({ width: 800, height: 600 });
+  // The other browser links its cookie there a moment after it made it.
+  let linked = null;
+  const starting = setInterval(() => {
+    if (linked || !fs.existsSync(theirs)) return;
+    clearInterval(starting);
+    linked = new Promise((resolve) => setTimeout(resolve, 100)).then(() => fs.symlinkSync("1234567890", path.join(theirs, "SingletonCookie")));
+  }, 5);
+  t.after(() => clearInterval(starting));
+  await browser.close();
+  assert.ok(linked, "the folder was made");
+  await linked;
+  assert.deepEqual(fs.readdirSync(temp), ["com.google.Chrome.theirs"]);
+  assert.deepEqual(fs.readdirSync(theirs), ["SingletonCookie"]);
+  fs.rmSync(theirs, { recursive: true });
+  // A run that is stopped waits as well. The other browser's folder is as
+  // just made for as long as the stop lasts here, by its time.
+  await launch({ width: 800, height: 600 });
+  fs.mkdirSync(theirs);
+  const later = new Date(Date.now() + 60_000);
+  fs.utimesSync(theirs, later, later);
+  fs.mkdirSync(path.join(temp, "com.google.Chrome.itsown"));
+  killBrowsers();
+  assert.deepEqual(fs.readdirSync(temp), ["com.google.Chrome.theirs"]);
+});
+
 test("a browser that quits when asked leaves nothing of its component updater's in the temp folder", { skip: noBrowser }, async (t) => {
   const temp = ownTemp(t);
   if (!temp) return t.skip("the temp folder is too deep for a browser");
