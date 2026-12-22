@@ -385,32 +385,35 @@ const put = (dir, files) => {
   }
 };
 
-test("a kit goes whole into a folder of OUT_MOST bytes over an earlier kit whose file has a name of 255 bytes, nothing left beside it and the user's file as it was; into one a byte longer it leaves a part folder it cannot remove, so the room is no more than a run needs", { skip: posixOnly }, async () => {
-  for (const [longer, left] of [[0, false], [1, true]]) {
-    const above = folder();
-    const at = exact(above, OUT_MOST + longer);
-    // The part folder's name with a process's id of the most digits, as one
-    // of fewer leaves room to spare.
-    const pid = process.pid;
-    put(at, EARLIER);
-    Object.defineProperty(process, "pid", { value: 4294967295, configurable: true });
-    try {
-      const run = startRun(at, checkDir(at));
-      put(run.work, FRESH);
-      await saveRun(run, () => checkDir(at, { saving: true }) || []);
-    } finally {
-      Object.defineProperty(process, "pid", { value: pid, configurable: true });
-    }
-    // Moved up, where every path in it is short enough to be read and removed.
-    const near = path.join(above, "near");
-    fs.renameSync(at, near);
-    const names = fs.readdirSync(near).sort();
-    const parts = names.filter((name) => name.startsWith(".easybrandkit-part-"));
-    assert.equal(parts.length > 0, left, names.join(", "));
-    assert.deepEqual(names.filter((name) => !parts.includes(name)), [...Object.keys(FRESH).filter((name) => !name.includes("/")), "notes.txt", "pages"].sort());
-    assert.equal(fs.readFileSync(path.join(near, "notes.txt"), "utf8"), "mine");
-    assert.equal(fs.readFileSync(path.join(near, "pages", "integrations.md"), "utf8"), "new");
+test("a kit goes whole into a folder of OUT_MOST bytes over an earlier kit whose file has a name of 255 bytes, nothing left beside it and the user's file as it was, and the longest path the run makes there is the longest the system takes, so the room is no more than a run needs", { skip: posixOnly }, async (t) => {
+  const above = folder();
+  const at = exact(above, OUT_MOST);
+  // The part folder's name with a process's id of the most digits, as one
+  // of fewer leaves room to spare.
+  const pid = process.pid;
+  put(at, EARLIER);
+  // Its longest path as the run removes it, once the files of the earlier kit
+  // are in .replaced. By the path and not by what a longer one would leave
+  // behind: Node 22 cannot remove a file whose path is longer than the
+  // system takes, and Node 24 can.
+  let longest = 0;
+  const { rmSync } = fs;
+  t.mock.method(fs, "rmSync", (gone, options) => {
+    if (path.basename(gone).startsWith(".easybrandkit-part-")) for (const name of fs.readdirSync(gone, { recursive: true })) longest = Math.max(longest, bytes(path.join(gone, name)));
+    return rmSync(gone, options);
+  });
+  Object.defineProperty(process, "pid", { value: 4294967295, configurable: true });
+  try {
+    const run = startRun(at, checkDir(at));
+    put(run.work, FRESH);
+    await saveRun(run, () => checkDir(at, { saving: true }) || []);
+  } finally {
+    Object.defineProperty(process, "pid", { value: pid, configurable: true });
   }
+  assert.equal(longest, PATH_MOST);
+  assert.deepEqual(fs.readdirSync(at).sort(), [...Object.keys(FRESH).filter((name) => !name.includes("/")), "notes.txt", "pages"].sort());
+  assert.equal(fs.readFileSync(path.join(at, "notes.txt"), "utf8"), "mine");
+  assert.equal(fs.readFileSync(path.join(at, "pages", "integrations.md"), "utf8"), "new");
 });
 
 test("a temp folder past TEMP_MOST bytes, or with a name no disk takes, is refused as the run takes its parameters, one given from the folder the run starts in by its whole path, and one at the bound goes on; --help is given whatever it is", { skip: posixOnly, timeout: 600_000 }, () => {
