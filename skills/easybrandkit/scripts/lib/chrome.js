@@ -28,7 +28,7 @@ const { plainText } = require("./text");
 const { startProxy, keyOf, OWN_NAME } = require("./proxy");
 const { UNRESOLVED, REPORTS_HOST } = require("./address");
 const { ofFile } = require("./given");
-const { othersRename, makeTemp, isMade, forgetTemp } = require("./temp");
+const { othersRename, makeTemp, isMade, isOurs, forgetTemp } = require("./temp");
 
 // The browser this run would start, or "" when none is found or what is
 // found cannot be started (browserPlace in programs.js says why).
@@ -1514,10 +1514,11 @@ function killBrowsers() {
   // Once its processes are gone, nothing writes into a profile again. Where
   // they cannot be told, helpers can still write into it for a moment as
   // they end: it is removed until it stays gone, half a second more at most,
-  // also where one of them made it anew, but for a name others may give.
+  // also where one of them made it anew, but only in the folder it was in and
+  // only where nobody else could have put one there (isOurs()).
   const own = ending.filter(({ profile }) => isMade(profile));
   for (let round = 0; round < 5; round++) {
-    for (const { profile } of own) removed(profile, round ? 0 : undefined, () => isMade(profile) || !othersRename(path.dirname(profile)));
+    for (const { profile } of own) removed(profile, round ? 0 : undefined, () => isOurs(profile));
     if (ending.every(({ processes }) => processes.length && allGone(processes))) break;
     pause(100);
     if (!own.some(({ profile }) => fs.existsSync(profile))) break;
