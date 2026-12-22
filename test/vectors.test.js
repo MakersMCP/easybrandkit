@@ -283,6 +283,27 @@ test("a logo that would be another picture without what goes has no vector, and 
     assert.equal(differ, 0, text);
     assert.ok(drawn > 100, text);
   }
+  // What hides, clips, sizes or turns a part, which up to 0.5.1 went without a
+  // word: the first part of each was drawn whole. Of the 286 properties Chrome
+  // 155 has that the list had not, these are the ones that change a drawing.
+  for (const [style, body] of [
+    ["content-visibility:hidden", '<g style="S"><circle r="30" fill="red"/></g>'],
+    ["content-visibility:hidden", '<text style="S" y="30" font-size="30">Ac</text>'],
+    ["contain:paint", '<text style="S" x="10" y="30" font-size="20" stroke="red" stroke-width="16">Ac</text>'],
+    ["block-size:9px", '<rect style="S" width="20" height="30" fill="red"/>'],
+    ["-epub-writing-mode:vertical-rl", '<text style="S" x="30" y="4" font-size="12">Acme</text>'],
+  ]) {
+    const text = file(`${rect}${body.replace("S", style)}`);
+    const { svg, notes } = await shop.save("p", text);
+    assert.deepEqual(notes, [], text);
+    assert.equal((await compared(shop, text, svg)).differ, 0, text);
+    assert.ok((await compared(shop, text, file(`${rect}${body.replace("S", "")}`))).differ > 100, `${style} changes nothing here`);
+  }
+  // In a page: what a group, a text or a <use> holds is hidden, a shape is not.
+  await shop.show(`<!doctype html><title>x</title><style>.later{content-visibility:hidden}</style><p>x</p><svg width="60" height="40">${rect}<defs><circle id="c" r="30" fill="red"/></defs><g class="later"><circle r="30" fill="red"/></g><text class="later" y="30" font-size="30">Ac</text><use class="later" href="#c"/><rect class="later" x="50" width="9" height="9" fill="red"/></svg>`);
+  const shown = await shop.save("body > svg");
+  assert.deepEqual(shown.notes, []);
+  assert.equal((await compared(shop, file(`${rect}<rect x="50" width="9" height="9" fill="red"/>`), shown.svg)).differ, 0, shown.svg);
   // A picture at an address, for which an <img> draws the sign of a broken
   // one: that sign is no part of the logo.
   const { svg, notes } = await shop.save("p", file(`${rect}<image width="20" height="20" href="https://acme.example/shine.png"/>`));
