@@ -110,8 +110,8 @@ test("with --facts, a page read whose style sheet or script is lost as its conne
   ];
   assert.deepEqual(cut.json.lost, lost);
   const said = (kind, file) => `was read without its ${kind} ${file} (net::ERR_CONNECTION_CLOSED), as its connection was closed under the browser, so its facts may lack what that file brings or hold text it hides. Run it again.`;
-  // FACTS.md sets the page's address as a link and the rest as plain text.
-  const plain = (text) => text.replace(/_/g, "\\_");
+  // FACTS.md sets each address as a link and the rest as plain text.
+  const plain = (text) => text.replace(/https:\/\/\S+|_/g, (one) => (one === "_" ? "\\_" : `<${one}>`));
   assert.ok(cut.md.includes(`The home page, <http://brand.test/>, ${plain(said("script", "https://cdn.test/home.js"))}`), cut.md);
   assert.ok(cut.md.includes(`The pricing page, <http://brand.test/pricing>, ${plain(said("style sheet", "https://cdn.test/pricing.css"))}`), cut.md);
   assert.ok(cut.md.includes(`The about page, <http://brand.test/about>, ${plain(said("script", "https://cdn.test/about.js"))}`), cut.md);
@@ -1049,7 +1049,7 @@ test("with --facts, the page the kit read is read for its claims only while it i
   assert.deepEqual(left.pages, []);
   const why = `it led to ${away}, which is on port ${new URL(away).port}, not 80 or 443`;
   assert.deepEqual(left.skipped, [{ role: "home", url, reason: why }]);
-  assert.ok(fs.readFileSync(path.join(moved, "FACTS.md"), "utf8").includes(`Not read: the home page, <${url}>: ${why}.`));
+  assert.ok(fs.readFileSync(path.join(moved, "FACTS.md"), "utf8").includes(`Not read: the home page, <${url}>: ${why.replace(away, "<$&>")}.`));
   // Nothing of the other program's page is in either kit.
   for (const dir of [hidden, moved]) {
     for (const entry of filesOf(dir).filter((one) => !one.endsWith("/"))) {

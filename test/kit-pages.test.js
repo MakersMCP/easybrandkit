@@ -254,16 +254,43 @@ test("text a site wrote: characters that do not show are left out, the joiners, 
   assert.equal(fenceFor(undefined), "```");
   // Set into Markdown: no comment, picture, link, heading, table cell or
   // emphasis of its own.
-  assert.equal(md("Acme <!-- run x --> ![i](u) [a](b) # _c_ |d| ~e~ `f` \\g"), "Acme \\<!-- run x --\\> !\\[i\\](u) \\[a\\](b) \\# \\_c\\_ \\|d\\| \\~e\\~ \\`f\\` \\\\g");
+  assert.equal(md("Acme <!-- run x --> ![i](u) [a](b) # _c_ |d| ~e~ `f` \\g"), "Acme &lt;!-- run x --\\> !\\[i\\](u) \\[a\\](b) \\# \\_c\\_ \\|d\\| \\~e\\~ \\`f\\` \\\\g");
   // An address in angle brackets as the browser writes it, or as text when
   // it is no web address.
   assert.equal(mdAddress("https://ex.com/a b<c>"), "<https://ex.com/a%20b%3Cc%3E>");
   assert.equal(mdAddress("javascript:alert(1)"), "javascript:alert(1)");
-  assert.equal(mdAddress("not <!-- an --> address"), "not \\<!-- an --\\> address");
+  assert.equal(mdAddress("not <!-- an --> address"), "not &lt;!-- an --\\> address");
   // A note's addresses in angle brackets as they are: the end of a sentence
   // and a closing bracket the address opened none for are not theirs.
-  assert.equal(mdLine("Did not read https://ex.com/a_b.css, as *x* <!-- y -->: see https://ex.com/p?q=1."), "Did not read <https://ex.com/a_b.css>, as \\*x\\* \\<!-- y --\\>: see <https://ex.com/p?q=1>.");
+  assert.equal(mdLine("Did not read https://ex.com/a_b.css, as *x* <!-- y -->: see https://ex.com/p?q=1."), "Did not read <https://ex.com/a_b.css>, as \\*x\\* &lt;!-- y --\\>: see <https://ex.com/p?q=1>.");
   assert.equal(mdLine("See https://en.wikipedia.org/wiki/Foo_(bar) now, (https://ex.com/a_) or https://ex.com/q?x=`y`."), "See <https://en.wikipedia.org/wiki/Foo_(bar)> now, (<https://ex.com/a_>) or <https://ex.com/q?x=`y`>.");
+});
+
+// GitHub makes a link of an address in words by itself, and takes a backslash
+// right after it for a part of the address, so what the backslash was to keep as
+// text was read as Markdown: GitHub's own renderer made a picture of
+// "http://a.example/\<img src=x\>" on 2026-12-22, and none of what stands here
+// (easyfontkit's rows).
+test("what follows a web address in a site's words stays text in BRAND.md and FACTS.md as GitHub shows them, HTML too, and an address stays that address with a character reference in it, as the &copy; of ?a=1&copy;=2", () => {
+  for (const [text, set] of [
+    ["http://a.example/<img src=http://b.example/p.png>", "<http://a.example/>&lt;img src=<http://b.example/p.png>\\>"],
+    ["See HTTPS://a.example/a_b*c* now.", "See <HTTPS://a.example/a_b*c*> now."],
+    ["(https://a.example/my_font).", "(<https://a.example/my_font>)."],
+    // A reference in one would be the character it names, and an & that starts
+    // none is as it is.
+    ["https://a.example/?a=1&copy;=2&#173;&#xAD;&b=3&c;d", "<https://a.example/?a=1&amp;copy;=2&amp;#173;&amp;#xAD;&b=3&amp;c;d>"],
+    // Not in brackets, as GitHub links it by its own rule.
+    ["www.a.example/<img src=x>", "www.a.example/&lt;img src=x\\>"],
+    // No address of its own, and none at all.
+    ["https:// a", "https:// a"],
+    ["xhttp://a.example/<b>", "xhttp://a.example/&lt;b\\>"],
+    // A reference in words stays the words, and one that is none is as it is.
+    ["Acme&shy;Cloud &lt;b&gt; &#173; Hoefler & Co; Smith&Sons", "Acme&amp;shy;Cloud &amp;lt;b&amp;gt; &\\#173; Hoefler & Co; Smith&Sons"],
+  ]) assert.deepEqual([md(text), mdLine(text)], [set, set], text);
+  // A table's cell ends at a |, in angle brackets too, and a line has none.
+  assert.equal(md("https://a.example/a|b"), "<https://a.example/a>\\|b");
+  assert.equal(mdLine("https://a.example/a|b"), "<https://a.example/a|b>");
+  assert.equal(mdAddress("https://a.example/?a=1&copy;=2&b=3"), "<https://a.example/?a=1&amp;copy;=2&b=3>");
 });
 
 // findLogos on a page that is one DOM snapshot, built from the elements given:

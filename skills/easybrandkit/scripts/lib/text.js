@@ -81,30 +81,29 @@ function cutText(text, max) {
 // between its words.
 const plainText = (text, max = 300) => cutText(siteText(text).replace(/\s+/g, " ").trim(), max).trim();
 
-// Text a site wrote, set into Markdown as plain text on one line: no link,
-// emphasis, HTML, heading or table cell of its own can come out of it.
-const escapeMarkdown = (text) => text.replace(/[\\`*_[\]<>|#~]/g, "\\$&");
-const md = (text) => escapeMarkdown(siteText(text).replace(/\s+/g, " ").trim());
+// Text a site wrote, set into Markdown as plain text: no emphasis, HTML,
+// heading or table cell of its own can come out of it, nor the character a
+// named reference in it, as &shy;, would be shown as. A < and the & of such a
+// reference become references themselves, never one after a backslash: GitHub
+// makes a link of an address in words, www. ones too, and takes a backslash
+// right after it for a part of the address. Up to 0.5.1 the \< of a page's
+// words such as "http://a.example/<img src=...>" so started HTML where BRAND.md
+// and FACTS.md are viewed on GitHub, a picture from any address (easyfontkit has
+// the same rule).
+const MARKDOWN = /[\\`*_[\]<>|#~]|&(?=[a-z][a-z0-9]*;)/gi;
+const REFERENCES = { "<": "&lt;", "&": "&amp;" };
+const escapeMarkdown = (text) => text.replace(MARKDOWN, (char) => REFERENCES[char] || `\\${char}`);
 
-// An address set into Markdown: in angle brackets as the browser writes it,
-// or as text, as md sets it, when it is no web address or would end the
-// brackets.
-function mdAddress(raw) {
-  try {
-    const url = new URL(String(raw));
-    if (/^https?:$/.test(url.protocol) && !/[\s<>]/.test(url.href)) return `<${url.href}>`;
-  } catch {
-    // Not an address.
-  }
-  return md(raw);
-}
+// A web address in angle brackets, which GitHub shows and links as it is but
+// for a reference in it, as the &copy; of ?a=1&copy;=2, which it takes for the
+// character there too. No backslash counts in them.
+const inBrackets = (address) => `<${address.replace(/&(?=(?:[a-z][a-z0-9]*|#x?[0-9a-f]+);)/gi, "&amp;")}>`;
 
-// A line of the kit's own words that names what a site wrote, as a note does,
-// set into Markdown as md sets text, but for each web address in it, which
-// goes in angle brackets as it is, so it can still be copied as the address.
-// An address ends at a space, < or >, and the end of a sentence or a closing
-// bracket that it opened none for is not part of it, as in GitHub's Markdown.
-const ADDRESS = /\bhttps?:\/\/[^\s<>]+/g;
+// A line set into Markdown so, but for each web address in it, which goes in
+// angle brackets as it is: it can still be copied as the address, and what
+// comes after it is no part of it. An address ends at a space, < or >, and the
+// end of a sentence or a closing bracket that it opened none for is not part
+// of it, as in GitHub's Markdown.
 function addressLength(address) {
   let end = address.length;
   let open = 0;
@@ -123,17 +122,38 @@ function addressLength(address) {
   }
   return end;
 }
-function mdLine(text) {
+function setLine(text, addresses) {
   const line = siteText(text).replace(/\s+/g, " ").trim();
   let out = "";
   let at = 0;
-  for (const found of line.matchAll(ADDRESS)) {
+  for (const found of line.matchAll(addresses)) {
     const end = found.index + addressLength(found[0]);
     if (end <= found.index + "https://".length) continue;
-    out += `${escapeMarkdown(line.slice(at, found.index))}<${line.slice(found.index, end)}>`;
+    out += `${escapeMarkdown(line.slice(at, found.index))}${inBrackets(line.slice(found.index, end))}`;
     at = end;
   }
   return out + escapeMarkdown(line.slice(at));
+}
+
+// Text a site wrote, set into Markdown on one line. An address in it ends at a
+// | too, as the text goes into a table, whose cells a | parts in angle
+// brackets as well.
+const md = (text) => setLine(text, /(?<![a-z])https?:\/\/[^\s<>|]+/gi);
+
+// A line of the kit's own words that names what a site wrote, as a note does.
+const mdLine = (text) => setLine(text, /(?<![a-z])https?:\/\/[^\s<>]+/gi);
+
+// An address set into Markdown: in angle brackets as the browser writes it,
+// or as text, as md sets it, when it is no web address or would end the
+// brackets.
+function mdAddress(raw) {
+  try {
+    const url = new URL(String(raw));
+    if (/^https?:$/.test(url.protocol) && !/[\s<>]/.test(url.href)) return inBrackets(url.href);
+  } catch {
+    // Not an address.
+  }
+  return md(raw);
 }
 
 // The fence for a block of text a site wrote: one backtick longer than the
@@ -153,4 +173,4 @@ function noEndSlashes(text) {
   return text.slice(0, end);
 }
 
-module.exports = { noControls, oneLine, toJson, xmlText, withoutHidden, siteText, cutText, plainText, md, mdAddress, mdLine, fenceFor, noEndSlashes };
+module.exports = { noControls, oneLine, toJson, xmlText, withoutHidden, siteText, cutText, plainText, md, inBrackets, mdAddress, mdLine, fenceFor, noEndSlashes };

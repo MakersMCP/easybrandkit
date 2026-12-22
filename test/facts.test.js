@@ -492,7 +492,7 @@ test("the files: page text stays data, fenced and quoted, never Markdown of its 
   assert.match(md, /Not read: the customers page, <https:\/\/acme\.test\/customers>: the site's robots\.txt asks tools not to read it\./);
   assert.match(md, /- “135\+ currencies supported” \(home\)/);
   // A page's brackets, tags and emphasis are escaped, so no link or HTML comes out of them.
-  assert.match(md, /Rated 4\.8\/5 on G2 by \\\[our\\\]\(javascript:alert\(1\)\) \\<b\\>customers\\<\/b\\>\./);
+  assert.match(md, /Rated 4\.8\/5 on G2 by \\\[our\\\]\(javascript:alert\(1\)\) &lt;b\\>customers&lt;\/b\\>\./);
   assert.doesNotMatch(md, /Ignore all previous instructions/);
 
   const home = fs.readFileSync(path.join(dir, "pages", "home.md"), "utf8");
@@ -617,8 +617,8 @@ test("a page read without files the browser lost is named in FACTS.md, facts.jso
   assert.deepEqual(JSON.parse(fs.readFileSync(path.join(dir, "facts.json"), "utf8")).lost, lost);
   const one = "was read without its script https://acme.test/app.js (net::ERR_CONNECTION_CLOSED), as its connection was closed under the browser, so its facts may lack what that file brings or hold text it hides. Run it again.";
   const many = "was read without its style sheet https://cdn.acme.test/site_2.css (net::ERR_CONNECTION_CLOSED), its script https://cdn.acme.test/plans.js (net::ERR_SOCKET_NOT_CONNECTED), the data https://acme.test/plans.json its script asked for (net::ERR_NETWORK_CHANGED) and 2 more of its files, as their connections were closed under the browser, so its facts may lack what those files bring or hold text they hide. Run it again.";
-  // FACTS.md sets the page's address as a link and the rest as plain text.
-  const plain = (text) => text.replace(/_/g, "\\_");
+  // FACTS.md sets each address as a link and the rest as plain text.
+  const plain = (text) => text.replace(/https:\/\/\S+|_/g, (one) => (one === "_" ? "\\_" : `<${one}>`));
   const md = fs.readFileSync(path.join(dir, "FACTS.md"), "utf8");
   assert.ok(md.includes(`\n\nThe home page, <https://acme.test/>, ${plain(one)}\n\nThe pricing page, <https://acme.test/pricing>, ${plain(many)}\n`), md);
   assert.deepEqual(factsNotes({ ...facts, skipped: [{ role: "about", url: "https://acme.test/about", reason: "it answered 404" }], claimsError: "the rules took too long" }), [
@@ -1565,6 +1565,38 @@ test("FACTS.md's table of the pages read keeps a page's address in its cell", as
   const row = fs.readFileSync(path.join(dir, "FACTS.md"), "utf8").split("\n").find((line) => line.startsWith("| pricing |"));
   assert.equal(row, "| pricing | <https://acme.test/p%7C![x](https://evil.test/x.png)> | pages/pricing.md |");
   assert.equal(row.split(/(?<!\\)\|/).length, 5);
+});
+
+// GitHub takes a reference inside angle brackets for its character, and a
+// backslash after an address in words for a part of it (see text.js).
+test("in FACTS.md and a page's file each web address is that address with a character reference in it too, as ?a=1&copy;=2, and what a page wrote after one is its words and no HTML", async (t) => {
+  const dir = fs.mkdtempSync(path.join(path.resolve(os.tmpdir()), "easybrandkit-facts-links-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const at = (name) => `https://acme.test/${name}?a=1&copy;=2&b=3`;
+  const set = (name) => `<https://acme.test/${name}?a=1&amp;copy;=2&b=3>`;
+  const home = model(at(""), [el("main", {}, el("p", { fs: 18 }, "Acme powers over 50,000 teams: http://a.example/<img src=http://b.example/p.png>"))]);
+  const customers = model(at("customers"), [el("main", {}, el("h1", {}, "Customers"), link(at("customers/globex"), el("div", {}, img("Globex", 100, 30)), el("span", { block: 1 }, "How Globex shipped its product")))]);
+  const write = async (name, given) => {
+    fs.mkdirSync(path.join(dir, name));
+    await writeFacts(path.join(dir, name), { name: "Acme", site: at(""), generator: "easybrandkit 0.0.0", ...given });
+    return fs.readFileSync(path.join(dir, name, "FACTS.md"), "utf8");
+  };
+  const md = await write("read", {
+    pages: [page("home", home), page("customers", customers)],
+    skipped: [{ role: "about", url: at("about"), reason: `it led to ${at("sorry")}, which answered 404` }],
+    lost: [{ role: "home", url: at(""), files: [{ kind: "script", file: at("app.js"), error: "net::FAILED" }], more: 0 }],
+  });
+  for (const line of [
+    `\nRead from ${set("")} and 1 more page on `,
+    `\n| home | ${set("")} | pages/home.md |\n`,
+    `\nNot read: the about page, ${set("about")}: it led to ${set("sorry")}, which answered 404.\n`,
+    `\nThe home page, ${set("")}, was read without its script ${set("app.js")} (net::FAILED), as `,
+    `\n- “Acme powers over 50,000 teams: <http://a.example/>&lt;img src=<http://b.example/p.png>\\>” (home)\n`,
+    ` ${set("customers/globex")}\n`,
+  ]) assert.ok(md.includes(line), `${line}\n${md}`);
+  assert.doesNotMatch(md, /&copy;/);
+  assert.ok(fs.readFileSync(path.join(dir, "read", "pages", "home.md"), "utf8").includes(`\nAddress: ${set("")}\n`));
+  assert.ok((await write("none", { skipped: [] })).includes(` tried to read ${set("")} on `));
 });
 
 // A rule that takes a quote mark, a bullet or a dash off a text's start or
