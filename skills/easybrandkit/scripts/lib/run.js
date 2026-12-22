@@ -383,8 +383,8 @@ function makeFolder(at) {
 // could not be made in, never with the part folder's name.
 function notMade(dir, err) {
   const at = firstThere(path.dirname(path.resolve(err.path || dir)));
-  const where = shownFrom(dir, at);
-  const so = at === path.resolve(dir) ? "" : `, so ${dir} cannot be made there`;
+  const where = cut(shownFrom(dir, at));
+  const so = at === path.resolve(dir) ? "" : `, so ${cut(dir)} cannot be made there`;
   const said = {
     EACCES: `This user may not write in ${where} (EACCES)${so}.`,
     EPERM: `${where} may not be written in (EPERM)${so}.`,

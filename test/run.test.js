@@ -522,7 +522,7 @@ test("a disk that fills up while a run makes the folders above its kit leaves no
     if (theirs) fs.writeFileSync(path.join(parent, "a", "b", "theirs.txt"), "theirs");
     throw Object.assign(new Error(`ENOSPC: no space left on device, mkdir '${at}'`), { code: "ENOSPC", syscall: "mkdir", path: at });
   });
-  const said = `The disk that holds ${parent} is full (ENOSPC), so ${out} cannot be made there. Pick a folder you can write in with --out.`;
+  const said = `The disk that holds ${cut(parent)} is full (ENOSPC), so ${cut(out)} cannot be made there. Pick a folder you can write in with --out.`;
   assert.throws(() => startRun(out, checkDir(out)), (err) => err.message === said);
   assert.deepEqual(fs.readdirSync(parent), []);
   // A folder that something else has put a file in stays.
@@ -543,9 +543,11 @@ test("a folder two levels or more below one that takes none, as /proc, is refuse
     assert.equal(r.signal, null, `${args.at(-1)}: held`);
     return r;
   };
-  for (const out of ["/proc/kits", "/proc/kits/a", "/proc/kits/a/b/c"]) {
+  // The last one, of 1,607 bytes, is told by its first hundred characters.
+  const long = `/proc/${"a".repeat(200)}${`/${"b".repeat(199)}`.repeat(7)}/c`;
+  for (const out of ["/proc/kits", "/proc/kits/a", "/proc/kits/a/b/c", long]) {
     const r = ended([CLI, "http://127.0.0.1:9/", "--out", out]);
-    assert.deepEqual([r.status, r.stderr], [1, `easybrandkit: No folder could be made in /proc (ENOENT), so ${out} cannot be made there. Pick a folder you can write in with --out.\n`]);
+    assert.deepEqual([r.status, r.stderr], [1, `easybrandkit: No folder could be made in /proc (ENOENT), so ${cut(out)} cannot be made there. Pick a folder you can write in with --out.\n`]);
   }
   const kit = require.resolve("../skills/easybrandkit/scripts/lib/kit");
   assert.equal(ended(["-e", "try { require(process.argv[1]).prepareDir(process.argv[2]); } catch (err) { console.log(err.code); }", kit, "/proc/kits/a"]).stdout, "ENOENT\n");
@@ -1786,10 +1788,19 @@ test("a folder this user may not write in is told plainly, without the part fold
     const cli = (out) => spawnSync(process.execPath, [CLI, "acme.example", "--out", out], { encoding: "utf8", env });
     const kit = cli(dir);
     assert.equal(kit.status, 1);
-    assert.equal(kit.stderr, `easybrandkit: This user may not write in ${dir} (EACCES). Pick a folder you can write in with --out. The kit already in ${dir} is as it was.\n`);
-    const made = cli(path.join(shut, "a", "kit"));
-    assert.equal(made.status, 1);
-    assert.equal(made.stderr, `easybrandkit: This user may not write in ${shut} (EACCES), so ${path.join(shut, "a", "kit")} cannot be made there. Pick a folder you can write in with --out.\n`);
+    assert.equal(kit.stderr, `easybrandkit: This user may not write in ${cut(dir)} (EACCES). Pick a folder you can write in with --out. The kit already in ${dir} is as it was.\n`);
+    // A folder that is not to be written in has a long path itself, too.
+    const deep = path.join(shut, ...Array(8).fill("d".repeat(199)));
+    fs.chmodSync(shut, 0o755);
+    fs.mkdirSync(deep, { recursive: true });
+    for (const at of [deep, shut]) {
+      fs.chmodSync(at, 0o555);
+      const made = cli(path.join(at, "a", "kit"));
+      assert.equal(made.status, 1);
+      assert.equal(made.stderr, `easybrandkit: This user may not write in ${cut(at)} (EACCES), so ${cut(path.join(at, "a", "kit"))} cannot be made there. Pick a folder you can write in with --out.\n`);
+      fs.chmodSync(at, 0o755);
+    }
+    fs.rmSync(path.join(shut, "d".repeat(199)), { recursive: true });
     assert.deepEqual(filesOf(dir), before);
     assert.deepEqual(fs.readdirSync(shut), []);
   } finally {
