@@ -1510,7 +1510,7 @@ const at = async (promise) => {
 // itself stood behind them, past the run's own limit, so that a kit that was
 // made already was not saved. On the clock of the test above, with a time
 // limit of 30 s and 100 dead names, two at once.
-test("a name the kit asks for itself is looked up before those of the page, and none is waited for past the run's time limit", () => {
+test("a name the kit asks for itself is looked up before those of the page, and none is waited for past the run's time limit, one whose lookup began just before it included", () => {
   const script = `
 const { mock } = require("node:test");
 mock.timers.enable({ apis: ["setTimeout", "Date"], now: 1_000_000 });
@@ -1521,8 +1521,9 @@ dns.promises.lookup = (host) => {
   return new Promise((found) => setTimeout(found, host.startsWith("dead") ? 10_000 : 0, [{ address: "93.184.216.34", family: 4 }]));
 };
 const { guardFor } = require(${JSON.stringify(require.resolve("../skills/easybrandkit/scripts/lib/address"))});
-require(${JSON.stringify(require.resolve("../skills/easybrandkit/scripts/lib/time"))}).setTimeLimit(30_000);
-const started = Date.now();
+const { setTimeLimit } = require(${JSON.stringify(require.resolve("../skills/easybrandkit/scripts/lib/time"))});
+setTimeLimit(30_000);
+let started = Date.now();
 const said = {};
 const keep = (name, promise) => promise.then((one) => (said[name] = [one.why === undefined ? one : one.why, (Date.now() - started) / 1_000]), (err) => (said[name] = [err.code, (Date.now() - started) / 1_000]));
 (async () => {
@@ -1538,11 +1539,23 @@ const keep = (name, promise) => promise.then((one) => (said[name] = [one.why ===
   all.push(keep("both", guard.judge("https://dead99.test/")));
   let over = false;
   Promise.all(all).then(() => (over = true));
-  for (let i = 0; !over && i < 10_000; i++) {
-    await new Promise((turn) => setImmediate(turn));
-    if (!over) mock.timers.tick(100);
+  const until = async (is) => {
+    for (let i = 0; !is() && i < 10_000; i++) {
+      await new Promise((turn) => setImmediate(turn));
+      if (!is()) mock.timers.tick(100);
+    }
+  };
+  await until(() => over);
+  const by = [...asked];
+  // With both turns free again: 3 s before the limit, and at it.
+  await until(() => Date.now() - started >= 45_000);
+  for (const [name, left] of [["dead200", 3_000], ["dead201", 0]]) {
+    setTimeLimit(left);
+    started = Date.now();
+    keep(name, guard.judge("https://" + name + ".test/"));
+    await until(() => said[name]);
   }
-  process.stdout.write(JSON.stringify({ said, asked }));
+  process.stdout.write(JSON.stringify({ said, asked: by }));
   process.exit(0);
 })();
 `;
@@ -1556,10 +1569,11 @@ const keep = (name, promise) => promise.then((one) => (said[name] = [one.why ===
   assert.deepEqual([said.both[0], Math.round(said.both[1])], [none, 15]);
   // Every name has its answer by the limit, and those still waiting then are
   // not looked up.
-  assert.equal(Object.keys(said).length, 105);
+  assert.equal(Object.keys(said).length, 107);
   assert.deepEqual(Object.entries(said).filter(([, [, s]]) => s > 30.5), []);
   assert.deepEqual([said.good, said.frame].map(([why, s]) => [why, Math.round(s)]), [[none, 30], [none, 30]]);
   assert.ok(asked.length <= 9, asked.join(" "));
+  assert.deepEqual([said.dead200, said.dead201].map(([why, s]) => [why, Math.round(s)]), [[none, 3], [none, 1]]);
 });
 
 // A lookup under way keeps the process until the system gives it up, however

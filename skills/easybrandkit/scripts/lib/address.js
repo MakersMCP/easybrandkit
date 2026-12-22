@@ -768,6 +768,8 @@ function awayWhy(addresses) {
 // easybrandkit.js). A page can name hundreds of dead hosts, so the names the
 // run asks for itself go before those of the page (ofPage), and none is
 // waited for once the run's time is up: a kit that is made by then is saved.
+// One whose own lookup begins at the end of that time has a second at least,
+// as every step of a run has, where its whole 5 s held a run past its limit.
 const LOOKUP_WAIT = 5_000;
 const waiting = [];
 let looking = 0;
@@ -777,7 +779,7 @@ function nextLookups() {
   while (waiting.length && looking < atOnce()) {
     const { host, found } = waiting.splice(Math.max(0, waiting.findIndex((one) => !one.ofPage)), 1)[0];
     looking++;
-    const timer = setTimeout(found, LOOKUP_WAIT, { list: [] });
+    const timer = setTimeout(found, Math.max(1_000, Math.min(LOOKUP_WAIT, timeLeft())), { list: [] });
     new Promise((asked) => asked(dns.promises.lookup(host, { all: true, verbatim: true })))
       .then((list) => ({ list: list.map((record) => record.address) }))
       .catch(() => ({ list: [] }))
