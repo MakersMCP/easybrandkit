@@ -284,8 +284,8 @@ test("a logo that would be another picture without what goes has no vector, and 
     assert.ok(drawn > 100, text);
   }
   // What hides, clips, sizes or turns a part, which up to 0.5.1 went without a
-  // word: the first part of each was drawn whole. Of the 286 properties Chrome
-  // 155 has that the list had not, these are the ones that change a drawing.
+  // word: the first part of each was drawn whole. Of the properties
+  // Chrome 155 has that the list had not, these were found to change a part.
   for (const [style, body] of [
     ["content-visibility:hidden", '<g style="S"><circle r="30" fill="red"/></g>'],
     ["content-visibility:hidden", '<text style="S" y="30" font-size="30">Ac</text>'],

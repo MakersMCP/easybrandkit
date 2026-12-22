@@ -217,7 +217,7 @@ test("the browser starts in its profile, never in the folder the run was started
     fs.mkdirSync(folder, { recursive: true });
     fs.writeFileSync(path.join(folder, "kitplanted"), `#!/bin/sh\necho "$0" >> ${sh(ran)}\n`, { mode: 0o755 });
   }
-  fs.mkdirSync(at("start", "tmp"));
+  fs.mkdirSync(at("start", "tmp"), { mode: 0o700 });
   const chrome = at("browser");
   fs.writeFileSync(chrome, noting(seen), { mode: 0o755 });
   const own = process.env.PATH;

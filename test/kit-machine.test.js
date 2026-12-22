@@ -147,7 +147,7 @@ test("a run where the kit's proxy cannot listen on 127.0.0.1 stops before the br
   // In a network namespace of its own whose loopback has no 127.0.0.1.
   const parent = fs.mkdtempSync(path.join(path.resolve(os.tmpdir()), "easybrandkit-noloop-"));
   t.after(() => fs.rmSync(parent, { recursive: true, force: true }));
-  fs.mkdirSync(path.join(parent, "temp"));
+  fs.mkdirSync(path.join(parent, "temp"), { mode: 0o700 });
   const script = `ip link set lo up && ip addr del 127.0.0.1/8 dev lo && exec "$1" "$2" http://127.0.0.1:9/ --no-stores --out "$3"`;
   const cli = spawnSync("unshare", ["-rn", "sh", "-c", script, "sh", process.execPath, CLI, path.join(parent, "kit")], { encoding: "utf8", timeout: 60_000, env: { ...process.env, TMPDIR: path.join(parent, "temp"), CHROME_PATH: "/bin/true" } });
   assert.equal(cli.status, 1, cli.stderr);

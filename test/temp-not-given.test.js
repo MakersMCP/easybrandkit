@@ -37,7 +37,7 @@ test("a run leaves what another browser made meanwhile in a temp folder its own 
   // Short enough for the browser's socket in its profile there: 31 bytes.
   const short = path.join(parent, "t");
   if (Buffer.byteLength(short) <= 31) {
-    fs.mkdirSync(short);
+    fs.mkdirSync(short, { mode: 0o700 });
     temps.push(short);
   } else t.diagnostic(`${short} is longer than 31 bytes, so a short temp folder is not checked`);
   const fetching = "com.google.Chrome.chrome_chrome_url_fetcher_.theirs";
