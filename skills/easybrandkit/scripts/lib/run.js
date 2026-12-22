@@ -334,13 +334,15 @@ const wayTo = (dir) => holdWay(dir, { kit: "easybrandkit", shown: cutFront });
 // Throws where that way does not lead to the same folder any more, or leads
 // there through a link by now: asked right before each step that makes, moves
 // or removes something in the kit's folder or around it. onTheWay() gives the
-// words for an error of the save, mayWrite() the whole refusal.
+// words for an error of the save, mayWrite() the whole refusal. made is false
+// until the run has made something there: a folder on the way that is gone by
+// then, as another run made it and took it away again, is made anew.
 function onTheWay({ way }) {
   const wrong = way.wrong();
   if (wrong) throw new Error(wrong);
 }
-function mayWrite(dir, way) {
-  const wrong = way.wrong();
+function mayWrite(dir, way, made = true) {
+  const wrong = way.wrong({ made });
   if (wrong) throw new Error(`Cannot write to ${cut(dir)}: ${wrong}.`);
 }
 
@@ -481,7 +483,7 @@ function startRun(dir, earlier, way = wayTo(dir)) {
   // not end well.
   let made;
   const above = firstThere(home);
-  mayWrite(dir, way);
+  mayWrite(dir, way, false);
   try {
     made = there ? undefined : makeFolder(home);
   } catch (err) {

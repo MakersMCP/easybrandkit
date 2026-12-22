@@ -258,7 +258,7 @@ function hasRoom(target, dir, { lost = false } = {}) {
 // run's own lock).
 function checkDir(dir, { facts = false, saving = false, way = wayTo(dir) } = {}) {
   const target = path.resolve(dir);
-  mayWrite(dir, way);
+  mayWrite(dir, way, saving);
   for (let at = target; ; at = path.dirname(at)) {
     const stat = look(at, dir);
     if (stat) {

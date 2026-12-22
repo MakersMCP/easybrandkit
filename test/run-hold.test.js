@@ -296,6 +296,48 @@ test("a folder on the way that is moved, or another in its place, while the site
   }
 });
 
+test("a folder above the kit's that another run made and took away again before this one made anything there is made anew, and one that goes once the run has made its hidden folder in it stops the run", async (t) => {
+  t.after(() => Object.assign(fs, real));
+  const at = path.join("new", "acme");
+  const project = fs.mkdtempSync(path.join(root, "home-"));
+  await inProject(project, async () => {
+    fs.mkdirSync("new");
+    const way = wayTo(at);
+    // Before the first look of the run's own, and before its first step.
+    fs.rmdirSync("new");
+    assert.equal(checkDir(at, { way }), null);
+    fs.mkdirSync("new");
+    const again = wayTo(at);
+    assert.equal(checkDir(at, { way: again }), null);
+    fs.rmdirSync("new");
+    const run = startRun(at, null, again);
+    writeFiles(run.work, FRESH);
+    await saveRun(run, () => checkDir(at, { saving: true, way: again }) || []);
+    assert.deepEqual(filesOf(at), NEW);
+    // A folder made ready for a kit written straight into it, as checkDir()
+    // itself has looked at it.
+    fs.rmSync("new", { recursive: true });
+    fs.mkdirSync("new");
+    fs.lstatSync = (one, options) => {
+      if (one === path.resolve(at) && !(options && options.bigint) && real.existsSync("new")) real.rmdirSync("new");
+      return real.lstatSync(one, options);
+    };
+    prepareDir(at);
+    Object.assign(fs, real);
+    assert.deepEqual(filesOf(at), {});
+    // The run's hidden folder is gone with it.
+    fs.rmSync(at, { recursive: true });
+    const held = wayTo(at);
+    const last = startRun(at, checkDir(at, { way: held }), held);
+    fs.rmSync("new", { recursive: true });
+    const gone = `The new kit was not put in ${at}: new was moved or removed while the run worked. Nothing there was changed.`;
+    assert.deepEqual(removedFrom(last), { said: gone, earlier: false });
+    await assert.rejects(saveRun(last, () => []), { message: gone });
+    discardRun(last);
+    assert.deepEqual(filesOf(project), {});
+  });
+});
+
 // The folders of a run started in a project, with the kit in brand/acme there,
 // and what is told of the change of one of them.
 const KIT_AT = path.join("brand", "acme");

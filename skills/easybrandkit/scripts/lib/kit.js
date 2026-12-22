@@ -121,7 +121,7 @@ function homePageOf(raw) {
 function prepareDir(dir) {
   const way = wayTo(dir);
   const names = checkDir(dir, { way });
-  mayWrite(dir, way);
+  mayWrite(dir, way, false);
   makeFolder(path.resolve(dir));
   if (!names) return;
   const pages = fs.lstatSync(path.join(dir, "pages"), { throwIfNoEntry: false });
