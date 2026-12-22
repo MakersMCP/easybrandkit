@@ -461,7 +461,7 @@ test("a refusal before any work is its one line on stderr after a run made with 
   }
 });
 
-test("a --params-once file whose parameters the kit takes is gone before the run looks at any name on the disk, the folder it saves in and the browser among them, and before it starts its first program", (t) => {
+test("a --params-once file whose parameters the kit takes is gone before the run looks at any name on the disk but those on the file's own way, the folder it saves in and the browser among them, and before it starts its first program", (t) => {
   if (process.platform === "win32") return t.skip("a shell script stands in for the browser");
   // A browser that ends at once, so the run starts it and stops.
   const browser = path.join(dir, "quick-browser");
@@ -479,7 +479,12 @@ test("a --params-once file whose parameters the kit takes is gone before the run
   assert.ok(lines.some((l) => / (existsSync|statSync|lstatSync|mkdirSync) /.test(l) && l.includes(JSON.stringify(path.join(dir, "looked")))), lines.join("\n"));
   assert.ok(lines.some((l) => / (existsSync|statSync|lstatSync|accessSync|realpathSync) /.test(l) && l.includes(JSON.stringify(browser))), lines.join("\n"));
   assert.ok(lines.some((l) => / spawn /.test(l)), lines.join("\n"));
-  assert.deepEqual(lines.filter((l) => !l.startsWith("gone ")), []);
+  // Before that, only the folders the file is in are looked at, for a link
+  // that leads elsewhere (links.js).
+  const way = [dir];
+  while (path.dirname(way.at(-1)) !== way.at(-1)) way.push(path.dirname(way.at(-1)));
+  const onWay = (l) => /^there (statSync|lstatSync|realpathSync\.native) "/.test(l) && way.includes(JSON.parse(l.slice(l.indexOf('"'))));
+  assert.deepEqual(lines.filter((l) => !l.startsWith("gone ") && !onWay(l)), []);
   assert.ok(!fs.existsSync(file));
 });
 
