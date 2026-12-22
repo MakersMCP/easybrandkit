@@ -2164,4 +2164,9 @@ test("an address tried in more than one way is told by the way that may have rea
     // Only cancelled or not opened, it was not opened anywhere.
     assert.deepEqual(triedNotes([{ page, url, how: other }, { page, url, how: other }], { standIns: false }), not, other);
   }
+  // What the browser still hands on there, by the README and SKILL.md.
+  for (const file of ["README.md", "skills/easybrandkit/SKILL.md"]) {
+    const text = fs.readFileSync(path.join(__dirname, "..", file), "utf8");
+    for (const words of ["frame's first address", "still on the empty page it began with", "a frame of another origin that the page itself sends", "no origin of its own", "a service worker of the site hands on"]) assert.ok(text.includes(words), `${file}: ${words}`);
+  }
 });
