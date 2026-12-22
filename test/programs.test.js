@@ -37,7 +37,7 @@ function place(t) {
     }
     fs.rmSync(parent, { recursive: true, force: true });
   });
-  fs.mkdirSync(path.join(parent, "temp"));
+  fs.mkdirSync(path.join(parent, "temp"), { mode: 0o700 });
   return parent;
 }
 

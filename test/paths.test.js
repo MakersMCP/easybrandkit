@@ -168,6 +168,7 @@ test("the room a run keeps in the kit's folder is that of its part folder with a
   for (const words of [
     `A folder whose whole path is longer than ${OUT_MOST} bytes, given with \`--out\` or by default, is refused before any work, as easybrandkit makes paths up to ${OUT_ROOM} bytes longer in it while it puts a kit in and Linux takes none past ${PATH_MOST}.`,
     `Its full path may have up to ${TEMP_MOST} bytes, and a longer one is refused as a run takes its options; one longer than the system takes`,
+    `the full path of \`TMPDIR\` may have 17 bytes less there, ${TEMP_MOST - 17}.`,
   ]) assert.ok(read("README.md").includes(words), words);
   // SKILL.md quotes the refusals, ... in it for the value each shows. The
   // disk's and the temp folder's are held to the kit's words below.
@@ -457,6 +458,17 @@ test("a temp folder past TEMP_MOST bytes, or with a name of more than 255 charac
     refusedAsTaken(object, tempWords(`./${word(50, fill)}`, TEMP_MOST + 1), 1, { cwd: start, env: { TMPDIR: `./${word(50, fill)}` } });
     takenThen(object, none, { cwd: start, env: { TMPDIR: `./${word(49, fill)}` } });
   }
+  // One where others may change names: the browser's profile is a folder in
+  // the run's own there, 17 bytes further down.
+  const [over, at] = [TEMP_MOST - 16, TEMP_MOST - 17].map((n) => {
+    const temp = exact(folder(), n);
+    fs.mkdirSync(temp, { recursive: true });
+    fs.chmodSync(temp, 0o777);
+    return temp;
+  });
+  const object = { url: URL_GIVEN, out: path.join(root, "kit") };
+  refusedAsTaken(object, `The temp folder, ${cut(over)}, is ${TEMP_MOST - 16} bytes as a whole path, and easybrandkit takes one of at most ${TEMP_MOST - 17}, as the browser's profile it makes there takes paths up to ${TEMP_ROOM + 17} bytes longer and Linux takes none past ${PATH_MOST}. Set TMPDIR to a folder with a shorter path.`, 1, { env: { TMPDIR: over } });
+  takenThen(object, none, { env: { TMPDIR: at } });
   const long = path.join(root, "a".repeat(256));
   refusedAsTaken({ url: URL_GIVEN, out: path.join(root, "kit") }, `The temp folder's path holds a name of 256 characters, ${"a".repeat(100)}..., longer than the 255 a disk takes in one name. Set TMPDIR to another folder.`, 1, { env: { TMPDIR: long } });
   assert.equal(kit(["--help"], { env: { TMPDIR: long } }).status, 0);
@@ -530,9 +542,15 @@ test("a temp folder the browser's profile cannot be made in stops the run before
   const most = 1023 - TEMP_ROOM;
   for (const size of [most + 1, 1023, 1024, 1500]) {
     const temp = exact(dir, size);
-    if (size <= 1023) fs.mkdirSync(temp, { recursive: true });
+    if (size <= 1023) fs.mkdirSync(temp, { recursive: true, mode: 0o700 });
     run(path.relative(dir, temp), `chrome was not started: the temp folder, ${cut(temp)}, is ${size} bytes as a whole path, ${size + TEMP_ROOM} with the browser's profile in it, longer than the system takes. Set TMPDIR to a folder with a shorter path.`, { preload: [MAC] });
   }
+  // Where others may change names there, with the 17 bytes more of the
+  // folder in the run's own.
+  const open = exact(dir, most - 16, "o");
+  fs.mkdirSync(open, { recursive: true });
+  fs.chmodSync(open, 0o777);
+  run(path.relative(dir, open), `chrome was not started: the temp folder, ${cut(open)}, is ${most - 16} bytes as a whole path, 1024 with the browser's profile in it, longer than the system takes. Set TMPDIR to a folder with a shorter path.`, { preload: [MAC] });
   // At the bound it goes on, here to be told that it is not there.
   run(path.relative(dir, exact(dir, most, "b")), words(exact(dir, most, "b"), "no such file or directory (ENOENT)"), { preload: [MAC] });
   assert.ok(!fs.existsSync(ran) && !fs.existsSync(path.join(dir, "kit")));

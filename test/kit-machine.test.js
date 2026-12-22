@@ -1778,7 +1778,7 @@ test("on Linux a temp folder whose path has a line feed in it, or is longer than
   for (const [what, folder, rest] of cases) {
     fs.mkdirSync(folder, { recursive: true });
     const temp = what === "a forged line" ? path.join(folder, rest) : `${folder}${rest}`;
-    fs.mkdirSync(temp, { recursive: true });
+    fs.mkdirSync(temp, { recursive: true, mode: 0o700 });
     // Every entry that shows up there, also one that goes at once.
     const seen = [];
     watchers.push(fs.watch(folder, (event, entry) => seen.push(`${event} ${entry}`)));
@@ -1807,7 +1807,7 @@ test("on a disk that gives every folder the same mode, where the browser ends as
   const browser = path.join(parent, "browser");
   fs.writeFileSync(browser, `#!/bin/sh\n{ echo "$TMPDIR"; cd -P "$TMPDIR" && pwd; stat -c %a .; } > ${sh(seen)}\nexit 3\n`, { mode: 0o755 });
   const temp = path.join(parent, "temp");
-  fs.mkdirSync(temp);
+  fs.mkdirSync(temp, { mode: 0o755 });
   setEnv(t, { CHROME_PATH: browser, TMPDIR: temp });
   const start = async () => {
     await assert.rejects(launch({ width: 800, height: 600 }), /ended before it answered/);
@@ -1833,7 +1833,7 @@ test("on a disk that gives every folder the same mode, where the browser ends as
   // goes.
   assert.equal(socketFolder(0o700), "");
   const good = path.join(path.dirname(parent), `${path.basename(parent)}-good`);
-  fs.mkdirSync(good);
+  fs.mkdirSync(good, { mode: 0o755 });
   t.after(() => fs.rmSync(good, { recursive: true, force: true }));
   const got = socketFolder(0o755, [path.join(parent, "none"), temp, good]);
   assert.equal(path.dirname(got), good);
@@ -1851,7 +1851,7 @@ test("a browser's profile whose removal gives up without a word is looked for an
   fs.writeFileSync(chrome, `#!/bin/sh\n${ANSWER}\n`, { mode: 0o755 });
   useAnswerer(t, parent);
   const temp = path.join(parent, "temp");
-  fs.mkdirSync(temp);
+  fs.mkdirSync(temp, { mode: 0o700 });
   setEnv(t, { CHROME_PATH: chrome, TMPDIR: temp, STAND_IN_ANSWERS: JSON.stringify({ "Browser.close": "exit" }) });
   t.after(() => killBrowsers());
   let given = 0;

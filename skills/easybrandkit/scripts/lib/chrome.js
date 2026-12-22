@@ -27,6 +27,8 @@ const { gone } = require("./run");
 const { plainText } = require("./text");
 const { startProxy, keyOf, OWN_NAME } = require("./proxy");
 const { UNRESOLVED, REPORTS_HOST } = require("./address");
+const { ofFile } = require("./given");
+const { othersRename, makeTemp, isMade, forgetTemp } = require("./temp");
 
 // The browser this run would start, or "" when none is found or what is
 // found cannot be started (browserPlace in programs.js says why).
@@ -59,6 +61,10 @@ const STAND_INS = process.platform !== "win32" && process.platform !== "darwin";
 // is made where it fits (tempOf()).
 const TEMP_ROOM = "/easybrandkit-chrome-".length + 6 + "/stand-ins/".length + Math.max(...HANDLERS.map((name) => name.length));
 const TEMP_MOST = PATH_MOST - TEMP_ROOM;
+// The same for a temp folder as it is: 17 bytes more in one where others may
+// change names, as the profile is there a folder with a name of 16 letters in
+// the one mkdtemp makes (temp.js makeTemp()).
+const tempRoom = (temp) => TEMP_ROOM + (othersRename(temp) ? 17 : 0);
 // The setting that names the temp folder.
 const TEMP = process.platform === "win32" ? "TEMP" : "TMPDIR";
 // Each setting a program can read it from.
@@ -80,16 +86,18 @@ const SOCKET_ROOM = 1 + 32 + "/SingletonSocket".length;
 // that makes it one browser per profile, and ends at once where that
 // socket's path is longer than SOCKET_MAX. Its temp folder is its profile
 // where that leaves the socket room, so all it makes there goes with the
-// profile; else the run's, where that does; and else its profile as ".", the
+// profile; else the run's, where that does and nobody else may give what it
+// makes there another name (temp.js); and else its profile as ".", the
 // folder it starts in, which leaves room however long the path is. Until
 // 0.5.0 it was the run's, and a run with a longer one than 66 bytes, as with
 // a TMPDIR of ./tmp in many a project's folder, was refused.
 function tempOf(profile, temp) {
   const env = {};
   for (const name of TEMP_SETTINGS) if (process.env[name] && !path.isAbsolute(process.env[name])) env[name] = path.resolve(process.env[name]);
-  if (!STAND_INS) return { ...env, TMPDIR: temp };
+  const shared = othersRename(temp);
+  if (!STAND_INS) return { ...env, TMPDIR: shared ? profile : temp };
   const fits = (folder) => bytes(folder) + SOCKET_ROOM <= SOCKET_MAX;
-  return { ...env, TMPDIR: fits(profile) ? profile : fits(temp) ? temp : "." };
+  return { ...env, TMPDIR: fits(profile) ? profile : fits(temp) && !shared ? temp : "." };
 }
 
 // The mode of a file or a folder, as chmod takes it.
@@ -107,9 +115,9 @@ function socketFolder(mode, places = ["/tmp", "/var/tmp"]) {
   if (mode === 0o700 || process.platform === "win32") return "";
   for (const place of places) {
     try {
-      const made = fs.mkdtempSync(path.join(place, "easybrandkit-chrome-"));
+      const made = makeTemp(place, "easybrandkit-chrome-");
       if (modeOf(made) === 0o700) return made;
-      fs.rmdirSync(made);
+      dropTemp(made, 0);
     } catch {
       // Not there, or not this user's to write in.
     }
@@ -128,10 +136,12 @@ function tempRefused() {
   const temp = os.tmpdir();
   const long = bytes(wholeOf(temp));
   const name = longName(temp);
-  if (long <= TEMP_MOST && name === undefined) return null;
+  const room = tempRoom(temp);
+  const most = PATH_MOST - room;
+  if (long <= most && name === undefined) return null;
   const said =
-    long > TEMP_MOST
-      ? `The temp folder, ${cut(temp)}, is ${long} bytes as a whole path, and easybrandkit takes one of at most ${TEMP_MOST}, as the browser's profile it makes there takes paths up to ${TEMP_ROOM} bytes longer and Linux takes none past ${PATH_MOST}. Set ${TEMP} to a folder with a shorter path.`
+    long > most
+      ? `The temp folder, ${cut(temp)}, is ${long} bytes as a whole path, and easybrandkit takes one of at most ${most}, as the browser's profile it makes there takes paths up to ${room} bytes longer and Linux takes none past ${PATH_MOST}. Set ${TEMP} to a folder with a shorter path.`
       : `The temp folder's path holds a name of ${name.length} characters, ${cut(name)}, longer than the ${NAME_MOST} a disk takes in one name. Set ${TEMP} to another folder.`;
   return Object.assign(new Error(said), { exitCode: 1 });
 }
@@ -436,10 +446,12 @@ const pause = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 
 // A folder of the browser's removed with what is in it, and whether it is
 // gone. That is looked at after each try (see run.js gone()), as an ending
 // browser removes files of its own there too. Tried again a little later each
-// time, for ms in all at most.
-function removed(at, ms = 2_000) {
+// time, for ms in all at most. still is asked before each try whether the name
+// is that folder's yet: where it is not, there is nothing to remove by it.
+function removed(at, ms = 2_000, still = () => true) {
   const until = Date.now() + ms;
   for (let wait = 20; ; wait = Math.min(2 * wait, 200)) {
+    if (!still()) return true;
     try {
       fs.rmSync(at, { recursive: true, force: true });
     } catch {
@@ -449,6 +461,15 @@ function removed(at, ms = 2_000) {
     if (Date.now() + wait > until) return false;
     pause(wait);
   }
+}
+
+// A folder of the run's own in the temp folder (temp.js) removed for good, as
+// long as its name is its own: something else that has it stays as it is. One
+// that cannot be removed whole is given to byName, and what is left then is
+// left for the system's temp clean-up.
+function dropTemp(dir, ms, byName = () => {}) {
+  if (!removed(dir, ms, () => isMade(dir))) byName();
+  forgetTemp(dir);
 }
 
 // Each of a browser's processes that still runs, killed, and then each
@@ -488,6 +509,7 @@ const ROOM = 64 * 1024;
 // written, or null. A full disk and a quota used up look the same to the
 // browser, and only a write tells them apart.
 function noRoomIn(profile) {
+  if (!isMade(profile)) return null;
   const probe = path.join(profile, "easybrandkit-room");
   try {
     fs.writeFileSync(probe, Buffer.alloc(ROOM));
@@ -503,10 +525,10 @@ function noRoomIn(profile) {
   }
 }
 
-// Whether the disk that holds the temp folder shows next to no room.
-function lowOnRoom(temp) {
+// Whether the disk that holds the profile shows next to no room.
+function lowOnRoom(profile) {
   try {
-    const { bavail, bsize } = fs.statfsSync(temp);
+    const { bavail, bsize } = fs.statfsSync(profile);
     return bavail * bsize < ROOM;
   } catch {
     return false;
@@ -545,26 +567,31 @@ async function launch({ width, height }, { guard = null } = {}) {
   }
   // A temp folder the system or its disk does not take, with the profile in
   // it, as macOS takes no path of 1024 bytes.
-  const past = pastDisk(temp, TEMP_ROOM);
+  const past = pastDisk(temp, tempRoom(temp));
   if (past) {
     const size = bytes(temp);
     const why = past.long
-      ? `is ${size} bytes as a whole path, ${size + TEMP_ROOM} with the browser's profile in it, longer than the system takes. Set ${TEMP} to a folder with a shorter path.`
+      ? `is ${size} bytes as a whole path, ${size + tempRoom(temp)} with the browser's profile in it, longer than the system takes. Set ${TEMP} to a folder with a shorter path.`
       : `holds a name of ${bytes(past.name)} bytes, ${cut(past.name)}, longer than its disk takes. Set ${TEMP} to another folder.`;
     throw new Error(`${place.name} was not started: the temp folder, ${cut(temp)}, ${why}`);
   }
   let profile;
   try {
-    profile = fs.mkdtempSync(path.join(temp, "easybrandkit-chrome-"));
+    profile = makeTemp(temp, "easybrandkit-chrome-");
   } catch (err) {
     // A temp folder that is not there, that is no folder or that this user
     // may not write in, as a TMPDIR can name one. No room on its disk is
     // told as that (see run.js toldPlainly).
     if (NO_ROOM.has(err.code)) throw err;
-    throw new Error(`${place.name} was not started: easybrandkit could not make the browser's profile in the temp folder, ${cut(temp)}: ${systemWords(err)}.${moreFiles(err) || ` Set ${TEMP} to a folder this user may write in.`}`);
+    // Where others may change names, another folder can have come in its place
+    // as it was made, which has no code of the system's (temp.js).
+    throw new Error(`${place.name} was not started: easybrandkit could not make the browser's profile in the temp folder, ${cut(temp)}: ${systemWords(err)}.${moreFiles(err) || ` Set ${TEMP} to a folder ${err.code ? "this user" : "this user alone"} may write in.`}`);
   }
-  // Where the browser makes its socket when the profile's disk keeps no mode.
-  const elsewhere = socketFolder(modeOf(profile));
+  // Where the browser makes its socket when the profile's disk keeps no mode,
+  // and on macOS, whose browser is given the run's temp folder, also when
+  // others may change names in that one: the profile's path in it leaves the
+  // 103 bytes of a socket's path there no room most times.
+  const elsewhere = socketFolder(!STAND_INS && othersRename(temp) ? 0 : modeOf(profile));
   // The links made in its config folder (see downloadsIn).
   const linked = [];
   // What is made in the profile before the browser starts: on a disk with
@@ -577,20 +604,22 @@ async function launch({ width, height }, { guard = null } = {}) {
   // The profile removed. With no file left to open, a folder cannot be
   // listed, so what was made in it is removed by name.
   const dropProfile = () => {
-    if (elsewhere) removed(elsewhere, 0);
-    if (removed(profile, 0)) return;
+    if (elsewhere) dropTemp(elsewhere, 0);
+    dropTemp(profile, 0, dropByName);
+  };
+  const dropByName = () => {
     const stands = path.join(profile, "stand-ins");
     const config = path.join(profile, "config");
     for (const file of [path.join(profile, "Default", "Preferences"), path.join(profile, "Local State"), path.join(profile, "easybrandkit-output"), ...HANDLERS.map((name) => path.join(stands, name)), ...linked.map((name) => path.join(config, name)), path.join(config, "user-dirs.dirs")]) {
       try {
-        fs.unlinkSync(file);
+        if (isMade(profile)) fs.unlinkSync(file);
       } catch {
         // Not made.
       }
     }
     for (const dir of [path.join(profile, "Default"), stands, config, path.join(profile, "Downloads"), profile]) {
       try {
-        fs.rmdirSync(dir);
+        if (isMade(profile)) fs.rmdirSync(dir);
       } catch {
         // Not made, or left for the system's temp clean-up.
       }
@@ -1041,8 +1070,7 @@ async function launch({ width, height }, { guard = null } = {}) {
     endAll(processes, profile);
     open.delete(entry);
     removeSingleton(profile, entry.singleton);
-    // What cannot be removed is left for the system's temp clean-up.
-    for (const folder of [profile, elsewhere]) if (folder) removed(folder);
+    for (const folder of [profile, elsewhere]) if (folder) dropTemp(folder);
     const wait = removeTemps(entry);
     if (!wait) return;
     await sleep(wait);
@@ -1100,7 +1128,7 @@ async function launch({ width, height }, { guard = null } = {}) {
     await sleep(100);
     if (Date.now() - looked < 1_000) continue;
     looked = Date.now();
-    lowSince = lowOnRoom(temp) ? lowSince || looked : 0;
+    lowSince = lowOnRoom(profile) ? lowSince || looked : 0;
     if (lowSince && looked - lowSince >= LOW_WAIT) {
       const full = noRoomIn(profile);
       if (full) {
@@ -1116,7 +1144,7 @@ async function launch({ width, height }, { guard = null } = {}) {
     // helpers can have ended, and its link to the folder of its socket
     // can be gone.
     entry.crashHandler = crashHandlerOf(processesOf(child), entry.settings);
-    entry.singleton = singletonOf(profile, temp);
+    entry.singleton = isMade(profile) ? singletonOf(profile, temp) : "";
     // A site can make a browser save a file, into the Downloads folder of
     // the user it runs as, where nothing removes it. This browser saves none:
     // said once to the whole browser over its pipe, the refusal holds for as
@@ -1188,7 +1216,7 @@ async function launch({ width, height }, { guard = null } = {}) {
   // Told before close, which removes the profile: a browser that ended at
   // once can have found no room.
   const full = exited ? noRoomIn(profile) : null;
-  const printed = (exited && !notStarted) || pipeClosed ? firstBytes(output) : "";
+  const printed = isMade(profile) && ((exited && !notStarted) || pipeClosed) ? firstBytes(output) : "";
   await close();
   if (full) throw full;
   if (running && pipeClosed) throw new Error(closedEarly(place, { output: printed }));
@@ -1414,17 +1442,16 @@ function missedProxy({ n, errorText, udp, deaf, unanswered }, proxy) {
 }
 
 // The first bytes of a file the browser printed into, as text: "" when it
-// cannot be read.
+// cannot be read, or something that is no file has its name.
 function firstBytes(file, most = 8_192) {
-  let fd;
   try {
-    fd = fs.openSync(file, "r");
-    const bytes = Buffer.alloc(most);
-    return bytes.subarray(0, fs.readSync(fd, bytes, 0, most, 0)).toString("utf8");
+    const read = ofFile(file, (fd) => {
+      const bytes = Buffer.alloc(most);
+      return bytes.subarray(0, fs.readSync(fd, bytes, 0, most, 0)).toString("utf8");
+    });
+    return read || "";
   } catch {
     return "";
-  } finally {
-    if (fd !== undefined) fs.closeSync(fd);
   }
 }
 
@@ -1439,7 +1466,7 @@ function removeSingleton(profile, known = "") {
   let folder = known;
   try {
     // From the profile, where its temp folder is "." (tempOf()).
-    folder = path.dirname(path.resolve(profile, fs.readlinkSync(path.join(profile, "SingletonSocket"))));
+    if (isMade(profile)) folder = path.dirname(path.resolve(profile, fs.readlinkSync(path.join(profile, "SingletonSocket"))));
   } catch {
     // No link any more.
   }
@@ -1483,16 +1510,19 @@ function killBrowsers() {
   // Until they are gone, with any they started, a second at most each.
   for (const entry of ending) entry.processes = endAll(entry.processes, entry.profile);
   for (const { profile, singleton } of ending) removeSingleton(profile, singleton);
-  for (const { elsewhere } of ending) if (elsewhere) removed(elsewhere);
+  for (const { elsewhere } of ending) if (elsewhere) dropTemp(elsewhere);
   // Once its processes are gone, nothing writes into a profile again. Where
   // they cannot be told, helpers can still write into it for a moment as
-  // they end: it is removed until it stays gone, half a second more at most.
+  // they end: it is removed until it stays gone, half a second more at most,
+  // also where one of them made it anew, but for a name others may give.
+  const own = ending.filter(({ profile }) => isMade(profile));
   for (let round = 0; round < 5; round++) {
-    for (const { profile } of ending) removed(profile, round ? 0 : undefined);
+    for (const { profile } of own) removed(profile, round ? 0 : undefined, () => isMade(profile) || !othersRename(path.dirname(profile)));
     if (ending.every(({ processes }) => processes.length && allGone(processes))) break;
     pause(100);
-    if (!ending.some(({ profile }) => fs.existsSync(profile))) break;
+    if (!own.some(({ profile }) => fs.existsSync(profile))) break;
   }
+  for (const { profile } of ending) forgetTemp(profile);
   const wait = Math.max(0, ...ending.map((entry) => removeTemps(entry)));
   if (!wait) return;
   pause(wait);

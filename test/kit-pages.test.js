@@ -1272,7 +1272,7 @@ exec ${ANSWER}
 test("a browser's crash handler goes with it, also once its helpers have ended, and no other process it names does", { skip: (process.platform !== "linux" && "a browser's processes are told on Linux only") || partedTemp }, async (t) => {
   const parent = fs.mkdtempSync(path.join(path.resolve(os.tmpdir()), "easybrandkit-out-"));
   const temp = path.join(parent, "temp");
-  fs.mkdirSync(temp);
+  fs.mkdirSync(temp, { mode: 0o700 });
   const names = ["CHROME_PATH", "TMPDIR", "NODE_BIN", "HANDLER_BIN", "HANDLER_PID", "HANDLER_GIVEN"];
   const env = Object.fromEntries(names.map((name) => [name, process.env[name]]));
   const started = [];
@@ -1419,7 +1419,7 @@ exec ${ANSWER}
 test("a browser the kit starts and stops ends no process that a switch in the temp folder's path names: the kit hands crashHandlerOf the temp folder the browser's profile is in", { skip: (process.platform !== "linux" && "a browser's processes are told on Linux only") || partedTemp }, async (t) => {
   const parent = fs.mkdtempSync(path.join(path.resolve(os.tmpdir()), "easybrandkit-out-"));
   const temp = path.join(parent, "t --crashpad-handler-pid=");
-  fs.mkdirSync(temp);
+  fs.mkdirSync(temp, { mode: 0o700 });
   const names = ["CHROME_PATH", "TMPDIR", "NODE_BIN", "HANDLER_BIN", "HANDLER_PID", "HELPER_PID"];
   const env = Object.fromEntries(names.map((name) => [name, process.env[name]]));
   const started = [];
@@ -1510,7 +1510,7 @@ while :; do sleep 0.05; done
 function withSocket(t) {
   const parent = fs.mkdtempSync(path.join(path.resolve(os.tmpdir()), "easybrandkit-out-"));
   const temp = path.join(parent, "temp");
-  fs.mkdirSync(temp);
+  fs.mkdirSync(temp, { mode: 0o700 });
   const names = ["CHROME_PATH", "TMPDIR", "STAND_IN_PID", "STAND_IN_DUMPS"];
   const env = Object.fromEntries(names.map((name) => [name, process.env[name]]));
   const started = [];
@@ -1715,7 +1715,7 @@ test("a browser that is slow to answer still runs; one that has ended does not",
 test("a browser slow to start, to open a tab or to answer the connection to it is waited for as long as the run has left, and then told in words", { skip: (process.platform === "win32" && "a shell script stands in for the browser") || partedTemp }, async (t) => {
   const parent = fs.mkdtempSync(path.join(path.resolve(os.tmpdir()), "easybrandkit-out-"));
   const temp = path.join(parent, "temp");
-  fs.mkdirSync(temp);
+  fs.mkdirSync(temp, { mode: 0o700 });
   const env = { CHROME_PATH: process.env.CHROME_PATH, TMPDIR: process.env.TMPDIR };
   t.after(() => {
     killBrowsers();
@@ -1893,7 +1893,7 @@ test("a stand-in browser that ends as it answers the kit's request to quit is cl
 test("a profile whose Local State cannot be written, which turns the browser's own DNS over HTTPS off, stops the run before the browser starts: with no room, told as the temp folder's, and in any other way, in words that name it", { skip: (process.platform === "win32" && "a shell script stands in for the browser") || partedTemp }, async (t) => {
   const parent = fs.mkdtempSync(path.join(path.resolve(os.tmpdir()), "easybrandkit-out-"));
   const temp = path.join(parent, "temp");
-  fs.mkdirSync(temp);
+  fs.mkdirSync(temp, { mode: 0o700 });
   // A browser that keeps it was started, and then waits.
   const started = path.join(parent, "started");
   const chrome = path.join(parent, "chrome");
@@ -1931,7 +1931,7 @@ test("a profile whose Local State cannot be written, which turns the browser's o
 test("a profile whose Preferences cannot be written, which keep the browser's error pages from asking Google, stops the run before the browser starts: with no room, told as the temp folder's, and in any other way, in words that name them", { skip: (process.platform === "win32" && "a shell script stands in for the browser") || partedTemp }, async (t) => {
   const parent = fs.mkdtempSync(path.join(path.resolve(os.tmpdir()), "easybrandkit-out-"));
   const temp = path.join(parent, "temp");
-  fs.mkdirSync(temp);
+  fs.mkdirSync(temp, { mode: 0o700 });
   // A browser that keeps it was started, and then waits.
   const started = path.join(parent, "started");
   const chrome = path.join(parent, "chrome");
@@ -1975,7 +1975,7 @@ test("what the browser is started with, that cannot be made as this process or t
   const net = require("node:net");
   const parent = fs.mkdtempSync(path.join(path.resolve(os.tmpdir()), "easybrandkit-out-"));
   const temp = path.join(parent, "temp");
-  fs.mkdirSync(temp);
+  fs.mkdirSync(temp, { mode: 0o700 });
   // A browser that keeps it was started, and then waits.
   const started = path.join(parent, "started");
   const chrome = path.join(parent, "chrome");
@@ -2031,7 +2031,7 @@ test("what the browser is started with, that cannot be made as this process or t
 test("a profile whose folder for the browser's downloads cannot be made stops the run before the browser starts: with no room, told as the temp folder's, and in any other way, in words that name it", { skip: (["darwin", "win32"].includes(process.platform) && "the folder is made on Linux and the like only") || partedTemp }, async (t) => {
   const parent = fs.mkdtempSync(path.join(path.resolve(os.tmpdir()), "easybrandkit-out-"));
   const temp = path.join(parent, "temp");
-  fs.mkdirSync(temp);
+  fs.mkdirSync(temp, { mode: 0o700 });
   // A browser that keeps it was started, and then waits.
   const started = path.join(parent, "started");
   const chrome = path.join(parent, "chrome");
@@ -2068,7 +2068,7 @@ test("on Linux the browser's downloads go into its profile: a config folder ther
   // A temp folder whose path holds what user-dirs.dirs has to escape.
   const temp = path.join(parent, 'q"\\$`');
   if (roomlessIn(temp)) return t.skip(roomlessIn(temp));
-  fs.mkdirSync(temp);
+  fs.mkdirSync(temp, { mode: 0o700 });
   // A browser that writes down its config folder, what user-dirs.dirs there
   // says, and where each entry of that folder leads, then quits.
   const seen = path.join(parent, "seen");
@@ -2119,7 +2119,7 @@ test("a profile that cannot be listed as it is removed, as with no file left to 
   const parent = fs.mkdtempSync(path.join(path.resolve(os.tmpdir()), "easybrandkit-out-"));
   t.after(() => fs.rmSync(parent, { recursive: true, force: true }));
   const temp = path.join(parent, "temp");
-  fs.mkdirSync(temp);
+  fs.mkdirSync(temp, { mode: 0o700 });
   const chrome = path.join(parent, "chrome");
   fs.writeFileSync(chrome, "#!/bin/sh\nexit 0\n", { mode: 0o755 });
   // The user's own config folder, with entries the browser's links lead to.
@@ -2147,7 +2147,7 @@ test("a profile that cannot be listed as it is removed, as with no file left to 
 test("a browser that does not answer is told within seconds when the temp folder has no room, and is waited for as long as the run has left otherwise", { skip: (process.platform === "win32" && "a shell script stands in for the browser") || partedTemp }, async (t) => {
   const parent = fs.mkdtempSync(path.join(path.resolve(os.tmpdir()), "easybrandkit-out-"));
   const temp = path.join(parent, "temp");
-  fs.mkdirSync(temp);
+  fs.mkdirSync(temp, { mode: 0o700 });
   const env = { CHROME_PATH: process.env.CHROME_PATH, TMPDIR: process.env.TMPDIR };
   t.after(() => {
     killBrowsers();
@@ -2302,7 +2302,7 @@ test("a browser starts from a temp folder of any length, given whole or from the
       if (from === "start" && n < least + 4) continue;
       const start = from === "start" ? deepIn(parent, n - 4) : parent;
       const temp = from === "start" ? path.join(start, "tmp") : deepIn(parent, n);
-      fs.mkdirSync(temp, { recursive: true });
+      fs.mkdirSync(temp, { recursive: true, mode: 0o700 });
       assert.equal(Buffer.byteLength(temp), n);
       process.chdir(start);
       process.env.TMPDIR = from === "start" ? "tmp" : temp;

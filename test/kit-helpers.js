@@ -96,7 +96,7 @@ function deepIn(dir, n) {
   let at = dir;
   for (let left = n - Buffer.byteLength(at); left > 0; left = n - Buffer.byteLength(at)) at += `/${"d".repeat(left > 401 ? 200 : left > 201 ? Math.floor(left / 2) - 1 : left - 1)}`;
   if (Buffer.byteLength(at) !== n) throw new Error(`${dir} is too deep for a folder of ${n} bytes below it`);
-  fs.mkdirSync(at, { recursive: true });
+  fs.mkdirSync(at, { recursive: true, mode: 0o700 });
   return at;
 }
 
@@ -118,12 +118,14 @@ function ownTemp(t) {
 // leaves there is seen: on Linux it is given its profile where the temp
 // folder's path is short, and its profile again, as ".", where it is long
 // (see chrome.js tempOf). null, and nothing checked, when the system's temp
-// folder is too deep for one.
+// folder is too deep for one. Of the mode 700, as in each temp folder a test
+// makes: one that a umask of 002 leaves open to its group is one where others
+// may change names (temp.js), which test/temp-shared.test.js looks at.
 function sharedTemp(t) {
   const parent = fs.mkdtempSync(path.join(path.resolve(os.tmpdir()), "t"));
   t.after(() => fs.rmSync(parent, { recursive: true, force: true }));
   const temp = path.join(parent, "s".repeat(Math.max(1, 40 - Buffer.byteLength(parent) - 1)));
-  fs.mkdirSync(temp);
+  fs.mkdirSync(temp, { mode: 0o700 });
   if (tempOf(path.join(temp, "easybrandkit-chrome-XXXXXX"), temp).TMPDIR === temp && !(process.platform === "darwin" && path.join(temp, "com.google.Chrome.XXXXXX", "SingletonSocket").length > 103)) return temp;
   t.diagnostic(`${temp} is too deep for the browser to make its own folders in it, so what it leaves there is not checked`);
   return null;

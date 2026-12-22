@@ -5,6 +5,7 @@
 // a run reads nothing there but a plain file of a bounded size.
 
 const fs = require("fs");
+const { ofFile } = require("./given");
 
 // Whether what `s`, an lstat, tells of is this user's own. Windows names no
 // user of a file.
@@ -15,22 +16,19 @@ const mine = (s) => typeof process.getuid !== "function" || s.uid === process.ge
 // to wait on, which would hold the run where no stop is heard. 16 MiB at
 // most, as launch-film reads of a brand.json: a kit's own is far smaller.
 function readSmall(at, most = 16 << 20) {
-  const { O_RDONLY, O_NOFOLLOW = 0, O_NONBLOCK = 0 } = fs.constants;
-  let fd;
   try {
     const s = fs.lstatSync(at);
     if (!s.isFile() || s.size > most) return null;
-    fd = fs.openSync(at, O_RDONLY | O_NOFOLLOW | O_NONBLOCK);
-    const t = fs.fstatSync(fd);
-    if (!t.isFile() || t.size > most) return null;
-    const bytes = Buffer.alloc(t.size);
-    let got = 0;
-    for (let n; got < bytes.length && (n = fs.readSync(fd, bytes, got, bytes.length - got, got)); ) got += n;
-    return bytes.toString("utf8", 0, got);
+    const read = (fd, { size }) => {
+      if (size > most) return null;
+      const bytes = Buffer.alloc(size);
+      let got = 0;
+      for (let n; got < bytes.length && (n = fs.readSync(fd, bytes, got, bytes.length - got, got)); ) got += n;
+      return bytes.toString("utf8", 0, got);
+    };
+    return ofFile(at, read, { follow: false });
   } catch {
     return null;
-  } finally {
-    if (fd !== undefined) fs.closeSync(fd);
   }
 }
 
