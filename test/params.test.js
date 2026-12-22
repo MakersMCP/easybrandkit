@@ -2442,8 +2442,11 @@ test("the canary of I9: runs given through --params -, --params-once and --param
   const held = spawn(process.execPath, ["-e", "setTimeout(() => {}, 1000)", `x-${canary}`], { env: { ...process.env, CANARY_CONTROL: `x-${canary}` }, stdio: "ignore" });
   await once(held, "close");
   const controlled = control();
-  assert.ok(controlled.includes(`${held.pid} node: argument 3`), controlled.join("; "));
-  assert.ok(controlled.includes(`${held.pid} node: variable CANARY_CONTROL`), controlled.join("; "));
+  // By its pid, as Linux names the process "node" on Node 22 and
+  // "MainThread" on 24.
+  for (const what of ["argument 3", "variable CANARY_CONTROL"]) {
+    assert.ok(controlled.some((line) => line.startsWith(`${held.pid} `) && line.endsWith(`: ${what}`)), `${what}: ${controlled.join("; ")}`);
+  }
   // Every file in the test's folder, with its size and time, so each file
   // the runs wrote or changed there is read.
   const files = () => new Map(fs.readdirSync(dir, { recursive: true }).map((name) => [path.join(dir, name), fs.lstatSync(path.join(dir, name))]).filter(([, s]) => s.isFile()).map(([at, s]) => [at, `${s.size} ${s.mtimeMs}`]));
