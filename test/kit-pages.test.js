@@ -1219,15 +1219,23 @@ test("a browser that ends takes its helpers with it and leaves nothing of its ow
 //
 // Each handler is a node run by the name of a link to it, which names its
 // own process after that link, as a program's process is named after its
-// file: Node.js 24 names its main thread MainThread, which would hide what
-// the process is.
-const NAMED_AFTER_LINK = 'require("fs").writeFileSync("/proc/self/comm", require("path").basename(process.argv0).slice(0, 15)); setTimeout(() => {}, 30000)';
+// file: Node.js 24 names its main thread MainThread as it starts, which would
+// hide what the process is. It has the link's name before that too, so its
+// name does not tell when it is done: it writes its pid to HANDLER_PID then,
+// which is waited for.
+const NAMED_AFTER_LINK = 'const fs = require("fs"); fs.writeFileSync("/proc/self/comm", require("path").basename(process.argv0).slice(0, 15)); fs.writeFileSync(process.env.HANDLER_PID, String(process.pid)); setTimeout(() => {}, 30000)';
+async function namedItself(pid, file) {
+  for (let waited = 0; waited < 5_000 && !(fs.existsSync(file) && fs.readFileSync(file, "utf8") === String(pid)); waited += 20) await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.equal(fs.readFileSync(file, "utf8"), String(pid), "the stand-in for a crash handler has its name");
+}
 const WITH_CRASH_HANDLER = `#!/bin/sh
 for arg in "$@"; do
   case "$arg" in --user-data-dir=*) profile="\${arg#--user-data-dir=}" ;; esac
 done
 if [ -z "$HANDLER_GIVEN" ]; then
-  ( "$HANDLER_BIN" -e '${NAMED_AFTER_LINK}' & echo $! > "$HANDLER_PID" )
+  : > "$HANDLER_PID"
+  ( "$HANDLER_BIN" -e '${NAMED_AFTER_LINK}' & )
+  while [ ! -s "$HANDLER_PID" ]; do sleep 0.01; done
 else
   echo "$HANDLER_GIVEN" > "$HANDLER_PID"
 fi
@@ -1292,7 +1300,7 @@ test("a browser's crash handler goes with it, also once its helpers have ended, 
   // as the user's own browser's handler does, is not the browser's to end.
   const before = spawn(handlerBin, ["-e", NAMED_AFTER_LINK], { stdio: "ignore" });
   started.push(before.pid);
-  await new Promise((resolve) => setTimeout(resolve, 100));
+  await namedItself(before.pid, process.env.HANDLER_PID);
   for (const [bin, given] of [[path.join(parent, "something_else"), ""], [handlerBin, String(before.pid)]]) {
     process.env.HANDLER_BIN = bin;
     if (given) process.env.HANDLER_GIVEN = given;
@@ -1344,18 +1352,22 @@ test("a crash handler is not named by a switch that the temp folder's path or th
   // program named so is named (see NAMED_AFTER_LINK).
   const handlerBin = path.join(parent, "chrome_crashpad_handler");
   fs.symlinkSync(process.execPath, handlerBin);
-  const decoy = spawn(handlerBin, ["-e", NAMED_AFTER_LINK], { stdio: "ignore" });
+  const decoyNamed = path.join(parent, "handler.pid");
+  const decoy = spawn(handlerBin, ["-e", NAMED_AFTER_LINK], { stdio: "ignore", env: { ...process.env, HANDLER_PID: decoyNamed } });
   started.push(decoy);
   // A temp folder and a program whose paths hold a space and the switch.
   const temp = path.join(parent, `t --crashpad-handler-pid=${decoy.pid} x`);
   const program = path.join(parent, `b --crashpad-handler-pid=${decoy.pid} x`, "chrome");
   const browser = rewrittenLine([program, "--headless=new", `--user-data-dir=${temp}/easybrandkit-chrome-AbCdEf`, "--no-first-run"]);
-  const helper = rewrittenLine(["/opt/google/chrome/chrome", "--type=renderer", `--crashpad-handler-pid=${decoy.pid}`, `--user-data-dir=${temp}/easybrandkit-chrome-AbCdEf`]);
+  const chrome = "/opt/google/chrome/chrome";
+  const helper = rewrittenLine([chrome, "--type=renderer", `--crashpad-handler-pid=${decoy.pid}`, `--user-data-dir=${temp}/easybrandkit-chrome-AbCdEf`]);
   started.push(browser, helper);
-  // Each has set its title, and /proc names the decoy so.
-  const titled = (child) => fs.readFileSync(`/proc/${child.pid}/cmdline`, "utf8").includes("--user-data-dir=");
-  for (let waited = 0; waited < 5_000 && !(titled(browser) && titled(helper) && fs.readFileSync(`/proc/${decoy.pid}/comm`, "utf8").startsWith("chrome_crashpad")); waited += 20) await new Promise((resolve) => setTimeout(resolve, 20));
-  assert.ok(titled(browser) && titled(helper), "the stand-ins set their command lines");
+  // Each has set its title, where its command line was node's own before,
+  // and the decoy its name.
+  const titled = (child, first) => fs.readFileSync(`/proc/${child.pid}/cmdline`, "utf8").startsWith(first);
+  for (let waited = 0; waited < 5_000 && !(titled(browser, program) && titled(helper, chrome)); waited += 20) await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.ok(titled(browser, program) && titled(helper, chrome), "the stand-ins set their command lines");
+  await namedItself(decoy.pid, decoyNamed);
   const settings = [temp, program];
   // Nothing inside those paths names a handler.
   assert.equal(crashHandlerOf([{ pid: browser.pid, start: "0" }], settings), null);
@@ -1372,7 +1384,8 @@ const FORGED_IN_TEMP = `#!/bin/sh
 for arg in "$@"; do
   case "$arg" in --user-data-dir=*) temp="\${arg#--user-data-dir=}" temp="\${temp%/*}" ;; esac
 done
-( "$HANDLER_BIN" -e '${NAMED_AFTER_LINK}' & echo $! > "$HANDLER_PID" )
+( "$HANDLER_BIN" -e '${NAMED_AFTER_LINK}' & )
+while [ ! -s "$HANDLER_PID" ]; do sleep 0.01; done
 "$NODE_BIN" -e 'process.title = process.argv.slice(2).join(" "); require("fs").writeFileSync(process.argv[1], String(process.pid)); setTimeout(() => {}, 30000)' -- "$HELPER_PID" /opt/google/chrome/chrome --type=renderer "--user-data-dir=$temp$(cat "$HANDLER_PID") x/easybrandkit-chrome-AbCdEf" &
 while [ ! -s "$HELPER_PID" ]; do sleep 0.01; done
 exec ${ANSWER}
@@ -1404,7 +1417,7 @@ test("a browser the kit starts and stops ends no process that a switch in the te
   const helper = Number(fs.readFileSync(process.env.HELPER_PID, "utf8"));
   started.push(handler, helper);
   assert.ok(fs.readFileSync(`/proc/${helper}/cmdline`, "utf8").includes(`--user-data-dir=${temp}${handler} x/`), "the helper names the process right after the temp folder");
-  for (let waited = 0; waited < 2_000 && !fs.readFileSync(`/proc/${handler}/comm`, "utf8").startsWith("chrome_crashpad"); waited += 20) await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.ok(fs.readFileSync(`/proc/${handler}/comm`, "utf8").startsWith("chrome_crashpad"), "/proc names it as a crash handler");
   killBrowsers();
   for (let waited = 0; waited < 2_000 && !ended(helper); waited += 50) await new Promise((resolve) => setTimeout(resolve, 50));
   assert.ok(ended(helper), "the browser's helper goes with it");
