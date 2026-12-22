@@ -1071,11 +1071,12 @@ test("a kit's folder removed while a run makes its kit is told as that, not as a
     if (!line.startsWith("Cutting out")) return;
     for (const folder of folders.flatMap((one) => (typeof one === "function" ? one() : [one]))) fs.rmSync(folder, { recursive: true, force: true });
   };
-  // The kit's folder, with an earlier kit in it: that kit is gone too.
+  // The kit's folder, with an earlier kit in it: that kit is gone too. In the
+  // words the run has where it finds so as it puts the kit in.
   const dir = path.join(parent, "kit");
   writeFiles(dir, EARLIER);
   await assert.rejects(makeKit(site.origin, { dir, stores: false, log: removing(dir) }), (err) => {
-    assert.equal(err.message, `${dir} was removed while the kit was made, so no kit was saved.`);
+    assert.equal(err.message, `The new kit was not put in ${dir}: it was moved or removed while the run worked. Nothing there was changed.`);
     assert.equal(err.earlierKit, undefined);
     return true;
   });

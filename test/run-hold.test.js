@@ -275,6 +275,27 @@ test("the kit's own folder, with something else in its place from any call of a 
   assert.ok(SKILL.includes(`\`${ANOTHER}\``), ANOTHER);
 });
 
+test("a folder on the way that is moved, or another in its place, while the site is read is what the run tells of, not the hidden folder that went with it, and no kit is said to be there as it was", async () => {
+  const said = async (change) => {
+    const home = fs.mkdtempSync(path.join(root, "home-"));
+    const [project, away] = ["project", "away"].map((name) => path.join(home, name));
+    writeFiles(path.join(project, KIT_AT), EARLIER);
+    return inProject(project, async () => {
+      const way = wayTo(KIT_AT);
+      const run = startRun(KIT_AT, checkDir(KIT_AT, { way }), way);
+      fs.renameSync(...change(project, away));
+      if (!fs.existsSync(path.join(project, KIT_AT))) writeFiles(path.join(project, KIT_AT), EARLIER);
+      const told = removedFrom(run);
+      discardRun(run);
+      return told;
+    });
+  };
+  // The kit's own folder, and the one the run was started in.
+  for (const [change, words] of [[(project, away) => [path.join(project, KIT_AT), away], ANOTHER], [(project, away) => [project, away], MOVED]]) {
+    assert.deepEqual(await said(change), { said: `The new kit was not put in ${KIT_AT}: ${words}. Nothing there was changed.`, earlier: false });
+  }
+});
+
 // The folders of a run started in a project, with the kit in brand/acme there,
 // and what is told of the change of one of them.
 const KIT_AT = path.join("brand", "acme");

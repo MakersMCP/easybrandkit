@@ -440,15 +440,22 @@ function taken({ at, inner }) {
   }
 }
 
+// What a run says whose way to the kit's folder leads elsewhere by now.
+const notPut = (dir, wrong) => `The new kit was not put in ${dir}: ${wrong}. Nothing there was changed.`;
+
 // A run whose part folder is not there any more, removed while the run went
 // on, as by someone cleaning up, or with something else in its place: a write
 // into it then fails with an error that names a file of the part folder and
 // says nothing of the site. What became of it, in words for the run's error
 // (said), and whether the kit's folder still holds an earlier kit (earlier);
-// null when the part folder is there.
+// null when the part folder is there. Where a folder on the way was moved or
+// another came in its place, the part folder went with it: that one is told of,
+// in the words of saveRun(), and nothing of what has its name now.
 function removedFrom(run) {
   const { part } = run;
   if (holds(part.at, part.inner)) return null;
+  const wrong = run.way.wrong();
+  if (wrong) return { said: notPut(run.dir, wrong), earlier: false };
   const home = path.dirname(part.at);
   const shown = shownFrom(run.dir, home);
   let said = `${shown} was removed while the kit was made, so no kit was saved.`;
@@ -748,7 +755,7 @@ async function saveRun(run, earlierOf) {
     // Asked again, as a link or another folder can have come there while the
     // site was read.
     const wrong = run.way.wrong();
-    if (wrong) throw new SaveError(`The new kit was not put in ${dir}: ${wrong}. Nothing there was changed.`);
+    if (wrong) throw new SaveError(notPut(dir, wrong));
     if (!lstat(target)) {
       let made = false;
       try {
