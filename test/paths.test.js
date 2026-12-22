@@ -15,7 +15,7 @@ const path = require("node:path");
 const test = require("node:test");
 const { spawnSync } = require("node:child_process");
 const { readArgv, readObject, build, USAGE, OUT_MOST } = require("../skills/easybrandkit/scripts/easybrandkit");
-const { OUT_ROOM, OWN_ROOM, startRun, saveRun } = require("../skills/easybrandkit/scripts/lib/run");
+const { OUT_ROOM, OWN_ROOM, roomFor, startRun, saveRun } = require("../skills/easybrandkit/scripts/lib/run");
 const { TEMP_ROOM, TEMP_MOST, tempOf } = require("../skills/easybrandkit/scripts/lib/chrome");
 const { checkDir, defaultFolder, folderRefused } = require("../skills/easybrandkit/scripts/lib/folder");
 const { makeKit, normalizeUrl } = require("../skills/easybrandkit/scripts/lib/kit");
@@ -142,7 +142,7 @@ function takenThen(object, said, options) {
   assert.ok(!fs.existsSync(file), "the file is gone");
 }
 
-const roomWords = `easybrandkit takes a folder of at most ${OUT_MOST}, as it makes paths up to ${OUT_ROOM} bytes longer in it and the system takes none past ${PATH_MOST}. Pick a folder with a shorter path`;
+const roomWords = `easybrandkit takes a folder of at most ${OUT_MOST}, as it makes paths up to ${OUT_ROOM} bytes longer in it and Linux takes none past ${PATH_MOST}. Pick a folder with a shorter path`;
 const judged = (read) => {
   try {
     return { taken: build(read()) };
@@ -151,19 +151,24 @@ const judged = (read) => {
   }
 };
 
-test("the room a run needs in the kit's folder is its longest path there, counted from the code, its part folder with an earlier kit's file of a name of 255 bytes in .replaced, and the kit's folder takes what that leaves of the system's longest path; the temp folder's room is the browser's profile with its longest stand-in; the README, SKILL.md and the help give the numbers and the refusals' words", () => {
+test("the room a run needs in the kit's folder is its longest path there, counted from the code, its part folder with an earlier kit's file of a name of 255 bytes in .replaced, and the kit's folder takes what that leaves of Linux's longest path; the temp folder's room is the browser's profile with its longest stand-in; all of them the same on macOS and Windows; the README, SKILL.md and the help give the numbers and the refusals' words", () => {
   assert.equal(OUT_ROOM, bytes(`/.easybrandkit-part-4294967295-0123abcd/.replaced/${"n".repeat(255)}`));
   assert.equal(OWN_ROOM, bytes("/.easybrandkit-part-4294967295-0123abcd/.replaced/googleplay-shot-01.webp"));
+  assert.equal(roomFor(200), bytes(`/.easybrandkit-part-4294967295-0123abcd/.replaced/${"n".repeat(200)}`));
   assert.equal(TEMP_ROOM, bytes("/easybrandkit-chrome-XXXXXX/stand-ins/sensible-browser"));
   assert.deepEqual([OUT_MOST + OUT_ROOM, TEMP_MOST + TEMP_ROOM], [PATH_MOST, PATH_MOST]);
-  if (process.platform === "linux") assert.deepEqual([PATH_MOST, OUT_MOST, TEMP_MOST], [4095, 3790, 4041]);
+  assert.deepEqual([PATH_MOST, OUT_MOST, TEMP_MOST], [4095, 3790, 4041]);
+  const [cli, chrome] = [CLI, path.join(path.dirname(CLI), "lib", "chrome")].map((at) => JSON.stringify(at));
+  for (const platform of ["darwin", "win32"]) {
+    const r = spawnSync(process.execPath, ["-e", `Object.defineProperty(process, "platform", { value: "${platform}" }); console.log(require(${cli}).OUT_MOST, require(${chrome}).TEMP_MOST)`], { encoding: "utf8" });
+    assert.equal(r.stdout, "3790 4041\n", `${platform}: ${r.stderr.slice(0, 500)}`);
+  }
   const flat = USAGE.replace(/\s+/g, " ");
-  assert.ok(flat.includes(`whose whole path is longer than ${OUT_MOST} bytes, as easybrandkit makes paths up to ${OUT_ROOM} bytes longer in it and the system takes none past ${PATH_MOST}, or that holds a name of more than 255 characters.`), flat);
+  assert.ok(flat.includes(`whose whole path is longer than ${OUT_MOST} bytes, as easybrandkit makes paths up to ${OUT_ROOM} bytes longer in it and Linux takes none past ${PATH_MOST}, or that holds a name of more than 255 characters.`), flat);
   const read = (name) => fs.readFileSync(path.join(__dirname, "..", name), "utf8");
-  const mac = 1023;
   for (const words of [
-    `On Linux a folder whose whole path is longer than ${4095 - OUT_ROOM} bytes, given with \`--out\` or by default, is refused before any work, as easybrandkit makes paths up to ${OUT_ROOM} bytes longer in it while it puts a kit in and the system takes none past 4095; on macOS, which takes none past ${mac}, that is one longer than ${mac - OUT_ROOM}.`,
-    `Its full path may have up to ${4095 - TEMP_ROOM} bytes, ${mac - TEMP_ROOM} on macOS, and a longer one is refused as a run takes its options.`,
+    `A folder whose whole path is longer than ${OUT_MOST} bytes, given with \`--out\` or by default, is refused before any work, as easybrandkit makes paths up to ${OUT_ROOM} bytes longer in it while it puts a kit in and Linux takes none past ${PATH_MOST}.`,
+    `Its full path may have up to ${TEMP_MOST} bytes, and a longer one is refused as a run takes its options; one longer than the system takes`,
   ]) assert.ok(read("README.md").includes(words), words);
   // SKILL.md quotes the refusals, ... in it for the value each shows. The
   // disk's and the temp folder's are held to the kit's words below.
@@ -176,7 +181,7 @@ test("the room a run needs in the kit's folder is its longest path there, counte
     ["The temp folder, ..., is 4100 bytes as a whole path", null],
   ]) {
     assert.ok(skill.includes(`"${quote}"`), quote);
-    if (said && process.platform === "linux") assert.ok(said.message.replace(/\ba{100}\.\.\.|\bbrand\b/, "...").startsWith(quote), said.message);
+    if (said) assert.ok(said.message.replace(/\ba{100}\.\.\.|\bbrand\b/, "...").startsWith(quote), said.message);
   }
 });
 
@@ -197,10 +202,10 @@ test("build() takes an --out of a path of up to OUT_MOST bytes and refuses one a
   }
 });
 
-test("build() refuses a name past the 255 characters of UTF-16 any disk takes, in --out, its last or one on the way, with exit code 2, and the folder by default a host or a listing's id would give, with exit code 1, and takes one of 255, of more bytes than ext4 takes too, as NTFS takes it", { skip: posixOnly }, () => {
+test("build() refuses a name of more than 255 characters of UTF-16, in --out, its last or one on the way, with exit code 2, and the folder by default a host or a listing's id would give, with exit code 1, and takes one of 255, of more bytes than ext4 takes too, as NTFS takes it", { skip: posixOnly }, () => {
   for (const [fits, over] of [["a".repeat(255), "a".repeat(256)], ["\u00e9".repeat(255), "\u00e9".repeat(256)], [`${"\u{1f642}".repeat(127)}a`, "\u{1f642}".repeat(128)], ["\u65e5".repeat(255), "\u65e5".repeat(256)]]) {
     assert.deepEqual([fits.length, over.length], [255, 256]);
-    const refused = { refused: `--out holds a name of 256 characters, ${cut(over)}, longer than the 255 any disk takes in one name. Pick another folder with --out.`, exitCode: 2 };
+    const refused = { refused: `--out holds a name of 256 characters, ${cut(over)}, longer than the 255 a disk takes in one name. Pick another folder with --out.`, exitCode: 2 };
     for (const at of [(name) => name, (name) => `brand/${name}`, (name) => `/srv/${name}/kit`, (name) => `${name}/`, (name) => `https://acme.com/${name}`]) {
       for (const read of [(out) => readObject({ url: "acme.com", out }), (out) => readArgv(["acme.com", "--out", out])]) {
         assert.equal(judged(() => read(at(fits))).taken.out, at(fits));
@@ -224,7 +229,7 @@ test("build() refuses a name past the 255 characters of UTF-16 any disk takes, i
     [`https://apps.apple.com/us/app/acme/id${"1".repeat(234)}`, `easybrandkit-appstore-${"1".repeat(234)}`],
   ]) {
     assert.equal(defaultFolder(normalizeUrl(url)), name, url.slice(0, 60));
-    const refused = { refused: `The folder by default, ${cut(name)}, would have a name of 256 characters, longer than the 255 any disk takes in one name. Pick a folder with --out.`, exitCode: 1 };
+    const refused = { refused: `The folder by default, ${cut(name)}, would have a name of 256 characters, longer than the 255 a disk takes in one name. Pick a folder with --out.`, exitCode: 1 };
     for (const read of [() => readObject({ url }), () => readArgv([url])]) {
       if (name.length <= 255) assert.equal(judged(read).taken.url, url);
       else assert.deepEqual(judged(read), refused, url.slice(0, 60));
@@ -340,6 +345,20 @@ test("a folder whose whole path, with what a run makes in it, is longer than the
     takenThen({ url: URL_GIVEN }, words(name, size), { cwd: start, preload });
     for (const at of [there, start]) assert.deepEqual(fs.readdirSync(at), []);
   }
+  // One that holds an earlier kit, whose file goes aside as the new kit goes
+  // in: the longest name of those that are there counts, not of one its
+  // brand.json lists alone or of the user's own.
+  const held = exact(folder(), 800);
+  const listed = [174, 250].map((n) => `${"l".repeat(n - 4)}.png`);
+  put(held, { "brand.json": JSON.stringify({ version: 1, logos: listed.map((file) => ({ file })) }), [listed[0]]: "old", [`${"u".repeat(215)}.txt`]: "mine" });
+  const goesOn = `${none} The kit already in ${held} is as it was.`;
+  assert.equal(800 + roomFor(174), 1024);
+  takenThen({ url: URL_GIVEN, out: held }, `${cut(held)} is 800 bytes as a whole path, 1024 with what easybrandkit makes in it, longer than the system takes. Pick a folder with a shorter path with --out.`, { preload });
+  takenThen({ url: URL_GIVEN, out: held }, goesOn);
+  fs.renameSync(path.join(held, listed[0]), path.join(held, listed[0].slice(1)));
+  put(held, { "brand.json": JSON.stringify({ version: 1, logos: [{ file: listed[0].slice(1) }, { file: listed[1] }] }) });
+  takenThen({ url: URL_GIVEN, out: held }, goesOn, { preload });
+  assert.equal(fs.readdirSync(held).length, 3);
 });
 
 // A link's text is any text, so one can lead to a name its disk does not
@@ -416,8 +435,8 @@ test("a kit goes whole into a folder of OUT_MOST bytes over an earlier kit whose
   assert.equal(fs.readFileSync(path.join(at, "pages", "integrations.md"), "utf8"), "new");
 });
 
-test("a temp folder past TEMP_MOST bytes, or with a name no disk takes, is refused as the run takes its parameters, one given from the folder the run starts in by its whole path, and one at the bound goes on; --help is given whatever it is", { skip: posixOnly, timeout: 600_000 }, () => {
-  const tempWords = (temp, n) => `The temp folder, ${cut(temp)}, is ${n} bytes as a whole path, and easybrandkit takes one of at most ${TEMP_MOST}, as the browser's profile it makes there takes paths up to ${TEMP_ROOM} bytes longer and the system takes none past ${PATH_MOST}. Set TMPDIR to a folder with a shorter path.`;
+test("a temp folder past TEMP_MOST bytes, or with a name of more than 255 characters, is refused as the run takes its parameters, one given from the folder the run starts in by its whole path, and one at the bound goes on; --help is given whatever it is", { skip: posixOnly, timeout: 600_000 }, () => {
+  const tempWords = (temp, n) => `The temp folder, ${cut(temp)}, is ${n} bytes as a whole path, and easybrandkit takes one of at most ${TEMP_MOST}, as the browser's profile it makes there takes paths up to ${TEMP_ROOM} bytes longer and Linux takes none past ${PATH_MOST}. Set TMPDIR to a folder with a shorter path.`;
   for (const fill of FILLS) {
     const dir = folder();
     const object = { url: URL_GIVEN, out: path.join(dir, "kit") };
@@ -430,7 +449,7 @@ test("a temp folder past TEMP_MOST bytes, or with a name no disk takes, is refus
     takenThen(object, none, { cwd: start, env: { TMPDIR: `./${word(49, fill)}` } });
   }
   const long = path.join(root, "a".repeat(256));
-  refusedAsTaken({ url: URL_GIVEN, out: path.join(root, "kit") }, `The temp folder's path holds a name of 256 characters, ${"a".repeat(100)}..., longer than the 255 any disk takes in one name. Set TMPDIR to another folder.`, 1, { env: { TMPDIR: long } });
+  refusedAsTaken({ url: URL_GIVEN, out: path.join(root, "kit") }, `The temp folder's path holds a name of 256 characters, ${"a".repeat(100)}..., longer than the 255 a disk takes in one name. Set TMPDIR to another folder.`, 1, { env: { TMPDIR: long } });
   assert.equal(kit(["--help"], { env: { TMPDIR: long } }).status, 0);
   assert.ok(!fs.existsSync(path.join(root, "kit")));
 });
@@ -485,32 +504,52 @@ test("a temp folder the browser's profile cannot be made in stops the run before
   fs.writeFileSync(chrome, `#!/bin/sh\ntouch '${ran}'\nexit 3\n`, { mode: 0o755 });
   fs.writeFileSync(path.join(dir, "afile"), "mine");
   fs.mkdirSync(path.join(dir, "shut"), { mode: 0o555 });
+  // A link that leads to a name its disk does not take, where nothing can be.
+  fs.symlinkSync("\u65e5".repeat(99), path.join(dir, "link"));
   const cases = [["nothing", "no such file or directory (ENOENT)"], ["afile", "not a directory (ENOTDIR)"], ["shut", "permission denied (EACCES)"]];
-  if (countsBytes) cases.push(["\u00e9".repeat(128), "name too long (ENAMETOOLONG)"]);
-  for (const [name, said] of cases) {
-    for (const [TMPDIR, cwd] of [[path.join(dir, name), root], [`./${name}`, dir]]) {
-      takenThen({ url: URL_GIVEN, out: path.join(dir, "kit") }, `chrome was not started: easybrandkit could not make the browser's profile in the temp folder, ${path.join(dir, name)}: ${said}. Set TMPDIR to a folder this user may write in.`, { cwd, env: { CHROME_PATH: chrome, TMPDIR } });
-    }
+  if (countsBytes) cases.push(["link", "name too long (ENAMETOOLONG)"]);
+  const words = (temp, said) => `chrome was not started: easybrandkit could not make the browser's profile in the temp folder, ${temp}: ${said}. Set TMPDIR to a folder this user may write in.`;
+  const run = (name, said, options = {}) => {
+    for (const [TMPDIR, cwd] of [[path.join(dir, name), root], [`./${name}`, dir]]) takenThen({ url: URL_GIVEN, out: path.join(dir, "kit") }, said, { ...options, cwd, env: { CHROME_PATH: chrome, TMPDIR } });
+  };
+  for (const [name, said] of cases) run(name, words(path.join(dir, name), said));
+  // One with a name longer than its disk takes, its last or one on the way,
+  // and one longer than the system takes with the profile in it, as on
+  // macOS: told as what it is.
+  const over = "\u00e9".repeat(128);
+  if (countsBytes) for (const name of [over, `${over}/tmp`, `new/${over}`]) run(name, `chrome was not started: the temp folder, ${cut(path.join(dir, name))}, holds a name of 256 bytes, ${cut(over)}, longer than its disk takes. Set TMPDIR to another folder.`);
+  const most = 1023 - TEMP_ROOM;
+  for (const size of [most + 1, 1023, 1024, 1500]) {
+    const temp = exact(dir, size);
+    if (size <= 1023) fs.mkdirSync(temp, { recursive: true });
+    run(path.relative(dir, temp), `chrome was not started: the temp folder, ${cut(temp)}, is ${size} bytes as a whole path, ${size + TEMP_ROOM} with the browser's profile in it, longer than the system takes. Set TMPDIR to a folder with a shorter path.`, { preload: [MAC] });
   }
-  assert.deepEqual(fs.readdirSync(dir).sort(), ["afile", "chrome", "shut"]);
+  // At the bound it goes on, here to be told that it is not there.
+  run(path.relative(dir, exact(dir, most, "b")), words(exact(dir, most, "b"), "no such file or directory (ENOENT)"), { preload: [MAC] });
+  assert.ok(!fs.existsSync(ran) && !fs.existsSync(path.join(dir, "kit")));
 });
 
-test("a CHROME_PATH longer than the system takes, or with a name in it no disk takes, is refused as the run takes its parameters; one within them goes on to be looked at, and one whose name its disk does not take is told as that", { skip: posixOnly, timeout: 600_000 }, () => {
+test("a CHROME_PATH longer than Linux takes, or with a name in it of more than 255 characters, is refused as the run takes its parameters; one within them goes on to be looked at, and one whose name its disk does not take is told as that, as is one longer than the system takes, as on macOS", { skip: posixOnly, timeout: 600_000 }, () => {
   const dir = folder();
   const object = { url: URL_GIVEN, out: path.join(dir, "kit") };
   const set = "Point CHROME_PATH at the program of a Chrome, Chromium, Edge or Brave that runs, or unset it.";
   const lead = "No Chrome, Chromium, Edge or Brave found: CHROME_PATH is";
   for (const fill of FILLS) {
     const over = exact(dir, PATH_MOST + 1, fill);
-    refusedAsTaken(object, `${lead} ${cut(over)}, a path of ${PATH_MOST + 1} bytes, longer than the ${PATH_MOST} the system takes. ${set}`, 1, { env: { CHROME_PATH: over } });
+    refusedAsTaken(object, `${lead} ${cut(over)}, a path of ${PATH_MOST + 1} bytes, longer than the ${PATH_MOST} Linux takes. ${set}`, 1, { env: { CHROME_PATH: over } });
     const fits = exact(dir, PATH_MOST, fill);
     takenThen(object, `${lead} ${fits}, and there is nothing there. ${set}`, { env: { CHROME_PATH: fits } });
   }
   const name = path.join(dir, "c".repeat(256));
-  refusedAsTaken(object, `${lead} ${cut(name)}, a path that holds a name of 256 characters, longer than the 255 any disk takes in one name. ${set}`, 1, { env: { CHROME_PATH: name } });
+  refusedAsTaken(object, `${lead} ${cut(name)}, a path that holds a name of 256 characters, longer than the 255 a disk takes in one name. ${set}`, 1, { env: { CHROME_PATH: name } });
   if (countsBytes) {
     const accented = path.join(dir, "\u00e9".repeat(128));
     takenThen(object, `${path.basename(accented)} did not start: CHROME_PATH is ${accented}, a path that holds a name longer than its disk takes. ${set}`, { env: { CHROME_PATH: accented } });
+  }
+  for (const [size, what] of [[1024, "a path of 1024 bytes, longer than the system takes"], [1023, "and there is nothing there"]]) {
+    const chrome = exact(dir, size);
+    const start = size === 1023 ? lead : `${path.basename(chrome)} did not start: CHROME_PATH is`;
+    takenThen(object, `${start} ${chrome}, ${what}. ${set}`, { env: { CHROME_PATH: chrome }, preload: [MAC] });
   }
   assert.deepEqual(fs.readdirSync(dir), []);
 });

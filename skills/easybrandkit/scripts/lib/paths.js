@@ -1,32 +1,34 @@
 "use strict";
 
-// What the paths a run takes may be by their form alone, the folder it
-// saves in, the temp folder and CHROME_PATH, judged before any work and with
-// no look at the disk. Each is held so that the longest path the kit then
-// makes inside it stays within what the system takes: the room for that is
-// counted where those paths are named (run.js OUT_ROOM, chrome.js
-// TEMP_ROOM). A path past its bound had failed once the work was under way,
-// in Node's own words, or had made files no program could open.
+// What the paths a run takes may be: the folder it saves in, the temp folder
+// and CHROME_PATH. By their form alone, on every system alike, each is judged
+// before any work and with no look at the disk, and held so that the longest
+// path the kit then makes inside it stays within PATH_MOST: the room for that
+// is counted where those paths are named (run.js OUT_ROOM, chrome.js
+// TEMP_ROOM). What else the system or a disk does not take it is asked for
+// itself, as the run starts (pastDisk()). A path past its bound had failed
+// once the work was under way, in Node's own words, or had made files no
+// program could open.
 
+const fs = require("fs");
 const path = require("path");
 
-// The longest path the system takes, in bytes: 4095 on Linux, whose
-// PATH_MAX, 4096, counts the NUL that ends a path, and 1023 on macOS, whose
-// is 1024. Windows takes longer ones.
-const PATH_MOST = process.platform === "darwin" ? 1023 : 4095;
-// The longest name in a path that any disk takes, in letters of UTF-16, as
-// NTFS counts them, on Linux too. ext4 takes 255 bytes, so a name within this
-// can still be too long for the disk it would go on: that disk is asked, once
-// the parameters are taken (folder.js checkDir()).
+// The longest path Linux takes, in bytes: its PATH_MAX, 4096, counts the NUL
+// that ends a path. macOS takes none of 1024 bytes, and Windows takes longer
+// ones.
+const PATH_MOST = 4095;
+// The most characters of UTF-16 a name in a path may have, as NTFS counts
+// them, on Linux too. ext4 takes 255 bytes, so a name within this can still
+// be too long for the disk it would go on.
 const NAME_MOST = 255;
 // The most digits a process's id has on any system.
 const PID_MOST = 10;
 
 const bytes = (text) => Buffer.byteLength(String(text));
 
-// The first name in a path, as it is given, longer than any disk takes, or
-// undefined. The folder the run was started in, whose names a disk took, is
-// not looked at.
+// The first name in a path, as it is given, of more than NAME_MOST
+// characters, or undefined. The folder the run was started in, whose names a
+// disk took, is not looked at.
 const longName = (given) => String(given).split(process.platform === "win32" ? /[\\/]/ : "/").find((name) => name.length > NAME_MOST);
 
 // The refusal of a run whose own start folder the system does not name, or
@@ -59,4 +61,40 @@ function wholeOf(given) {
   return path.resolve(given);
 }
 
-module.exports = { PATH_MOST, NAME_MOST, PID_MOST, bytes, longName, wholeOf };
+// What the system, or the disk it would go on, does not take of target, a
+// whole path, with `room` bytes more for what a run makes in it: null where
+// they take it, { long: true } where the path is too long, and else
+// { name, at }, the first name in it too long for the disk that holds at,
+// the last folder up that path that is there. Asked by a look, which makes
+// nothing and is answered ENAMETOOLONG where making it would be.
+//
+// The whole path first, as the system answers the same for a path longer
+// than it takes, 1023 bytes on macOS, as for a name longer than its disk
+// takes: one as long, but of names of one letter below at, so that a long
+// path is never blamed on a name in it. A link in at can lead deeper than the
+// path's text says, and counts there.
+//
+// Then each name still to be made, right in at: how long a name may be is
+// the disk's own to say, 255 bytes on ext4 and 255 characters of UTF-16 on
+// NTFS, on Linux too. A look at the whole path stops at the first folder that
+// is not there, and says nothing of the names after it.
+function pastDisk(target, room = 0) {
+  const answer = (look, at) => {
+    try {
+      look(at);
+      return "";
+    } catch (err) {
+      return err.code;
+    }
+  };
+  const tooLong = (at) => answer(fs.lstatSync, at) === "ENAMETOOLONG";
+  const coming = [];
+  let at = target;
+  for (; answer(fs.statSync, at) && path.dirname(at) !== at; at = path.dirname(at)) coming.unshift(path.basename(at));
+  const rest = bytes(target) + room - bytes(at);
+  if (tooLong(`${at}${`${path.sep}a`.repeat(rest >> 1)}${"a".repeat(rest % 2)}`)) return { long: true };
+  const name = coming.find((each) => tooLong(path.join(at, each)));
+  return name === undefined ? null : { name, at };
+}
+
+module.exports = { PATH_MOST, NAME_MOST, PID_MOST, bytes, longName, wholeOf, pastDisk };

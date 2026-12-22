@@ -72,10 +72,11 @@ easybrandkit.
 An address of more than 8192 bytes is refused before any work, from the
 parameters and the command line alike, and so is a folder, given or by
 default, whose whole path is longer than ${OUT_MOST} bytes, as easybrandkit makes
-paths up to ${OUT_ROOM} bytes longer in it and the system takes none past ${PATH_MOST},
-or that holds a name of more than ${NAME_MOST} characters. A shorter name can still
-be too long for a disk, as one of more than 255 bytes is on ext4: the disk
-is asked before the browser starts.
+paths up to ${OUT_ROOM} bytes longer in it and Linux takes none past ${PATH_MOST}, or
+that holds a name of more than ${NAME_MOST} characters. A shorter name can still be
+too long for its disk, as one of more than 255 bytes is on ext4, and a
+shorter path for the system, as one of 1024 bytes is on macOS: both are
+asked before the browser starts.
 
 An address that answers with an HTTP error (400 or above), also after a
 redirect, or that moves on to a page that cannot be opened or to a blank

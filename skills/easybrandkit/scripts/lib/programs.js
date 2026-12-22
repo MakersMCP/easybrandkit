@@ -13,7 +13,7 @@ const fs = require("fs");
 const path = require("path");
 const util = require("util");
 const { findProgram, programPath, placesOf, isBare } = require("./program");
-const { PATH_MOST, NAME_MOST, bytes, longName } = require("./paths");
+const { PATH_MOST, NAME_MOST, bytes, longName, pastDisk } = require("./paths");
 const { cut } = require("./params");
 
 const WINDOWS = process.platform === "win32";
@@ -146,7 +146,9 @@ function wrongWith(at) {
     // nothing then, as nothing can have that name.
     if (err.code === "ENAMETOOLONG") {
       const end = leadsTo(at);
-      return end ? `a link to ${end}, which is not there` : "a path that holds a name longer than its disk takes";
+      if (end) return `a link to ${end}, which is not there`;
+      const past = pastDisk(at);
+      return past && past.long ? `a path of ${bytes(at)} bytes, longer than the system takes` : "a path that holds a name longer than its disk takes";
     }
     return `a path the system cannot look at (${err.code || err.message})`;
   }
@@ -200,17 +202,17 @@ function lookOnPath(name, options = {}) {
 // (easybrandkit.js held()), with exit code 1, as one whose browser does not
 // start. One that is a path but not a whole one would be read from the
 // folder the browser starts in, which is not the one the run was started
-// in, and there it could name a file that came from anywhere, as a download
-// did. One longer than the system takes, or with a name in it that no disk
-// takes (paths.js), names nothing.
+// in, and there it could name a file that came from anywhere, as with a
+// cloned repository. One past PATH_MOST bytes, or with a name in it of more
+// than NAME_MOST characters (paths.js), names nothing.
 function browserRefused() {
   const value = process.env.CHROME_PATH;
   if (!value || isBare(value)) return null;
   const name = longName(value);
   let what = "";
   if (!path.isAbsolute(value)) what = RELATIVE;
-  else if (bytes(value) > PATH_MOST) what = `a path of ${bytes(value)} bytes, longer than the ${PATH_MOST} the system takes`;
-  else if (name !== undefined) what = `a path that holds a name of ${name.length} characters, longer than the ${NAME_MOST} any disk takes in one name`;
+  else if (bytes(value) > PATH_MOST) what = `a path of ${bytes(value)} bytes, longer than the ${PATH_MOST} Linux takes`;
+  else if (name !== undefined) what = `a path that holds a name of ${name.length} characters, longer than the ${NAME_MOST} a disk takes in one name`;
   return what ? Object.assign(new Error(`${NONE}: CHROME_PATH is ${cut(value)}, ${what}. ${FIX_SET}`), { exitCode: 1 }) : null;
 }
 

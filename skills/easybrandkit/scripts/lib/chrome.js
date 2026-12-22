@@ -21,7 +21,7 @@ const { spawn } = require("child_process");
 const { timeLeft, outOfTime, sleep, LONGEST_TIMER } = require("./time");
 const { browserPlace, couldNotStart, endedEarly, closedEarly, systemWords, moreFiles, ownSandbox } = require("./programs");
 const { wholePath } = require("./program");
-const { PATH_MOST, NAME_MOST, bytes, longName, wholeOf } = require("./paths");
+const { PATH_MOST, NAME_MOST, bytes, longName, wholeOf, pastDisk } = require("./paths");
 const { cut } = require("./params");
 const { startProxy, keyOf, OWN_NAME } = require("./proxy");
 const { UNRESOLVED, REPORTS_HOST } = require("./address");
@@ -92,9 +92,11 @@ function tempOf(profile, temp) {
 
 // The refusal of a temp folder by its path's form alone, or null, held as a
 // run takes its parameters (easybrandkit.js held()): a whole path that
-// leaves no room for the browser's profile, or a name in the setting that no
-// disk takes. Until 0.5.0 the run ended in Node's words, "ENAMETOOLONG: name
-// too long, mkdtemp '...'", as it made the profile.
+// leaves no room for the browser's profile, or a name in the setting of more
+// than NAME_MOST characters. What else the system or its disk does not take
+// is told as the browser is to start (launch()). Until 0.5.0 the run ended in
+// Node's words, "ENAMETOOLONG: name too long, mkdtemp '...'", as it made the
+// profile.
 function tempRefused() {
   const temp = os.tmpdir();
   const long = bytes(wholeOf(temp));
@@ -102,8 +104,8 @@ function tempRefused() {
   if (long <= TEMP_MOST && name === undefined) return null;
   const said =
     long > TEMP_MOST
-      ? `The temp folder, ${cut(temp)}, is ${long} bytes as a whole path, and easybrandkit takes one of at most ${TEMP_MOST}, as the browser's profile it makes there takes paths up to ${TEMP_ROOM} bytes longer and the system takes none past ${PATH_MOST}. Set ${TEMP} to a folder with a shorter path.`
-      : `The temp folder's path holds a name of ${name.length} characters, ${cut(name)}, longer than the ${NAME_MOST} any disk takes in one name. Set ${TEMP} to another folder.`;
+      ? `The temp folder, ${cut(temp)}, is ${long} bytes as a whole path, and easybrandkit takes one of at most ${TEMP_MOST}, as the browser's profile it makes there takes paths up to ${TEMP_ROOM} bytes longer and Linux takes none past ${PATH_MOST}. Set ${TEMP} to a folder with a shorter path.`
+      : `The temp folder's path holds a name of ${name.length} characters, ${cut(name)}, longer than the ${NAME_MOST} a disk takes in one name. Set ${TEMP} to another folder.`;
   return Object.assign(new Error(said), { exitCode: 1 });
 }
 
@@ -483,6 +485,16 @@ async function launch({ width, height }, { guard = null } = {}) {
   // browser's PATH (see below), and the browser would find the real programs.
   if (STAND_INS && temp.includes(path.delimiter)) {
     throw new Error(`${place.name} was not started: the path of the temp folder, ${temp}, has a ${path.delimiter} in it, which parts the folders of PATH, so the stand-ins that keep a site from starting a program of this machine could not come first on the browser's PATH. Set TMPDIR to a folder whose path has none.`);
+  }
+  // A temp folder the system or its disk does not take, with the profile in
+  // it, as macOS takes no path of 1024 bytes.
+  const past = pastDisk(temp, TEMP_ROOM);
+  if (past) {
+    const size = bytes(temp);
+    const why = past.long
+      ? `is ${size} bytes as a whole path, ${size + TEMP_ROOM} with the browser's profile in it, longer than the system takes. Set ${TEMP} to a folder with a shorter path.`
+      : `holds a name of ${bytes(past.name)} bytes, ${cut(past.name)}, longer than its disk takes. Set ${TEMP} to another folder.`;
+    throw new Error(`${place.name} was not started: the temp folder, ${cut(temp)}, ${why}`);
   }
   let profile;
   try {

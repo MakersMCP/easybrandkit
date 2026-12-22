@@ -39,19 +39,22 @@ const isRunName = (name) => PART.test(name) || name === LOCK || name === TAKEOVE
 // .easybrandkit-part-<pid>-<8 hex digits>, its process's id counted at the
 // most digits one has, and in it .replaced/ with a file of an earlier kit
 // that was there, moved aside (swap), whose name, as that kit's brand.json
-// gives it (folder.js kitFiles), a disk holds to 255 bytes: 305 in all. The
-// kit's own files have names of 23 bytes at most, googleplay-shot-01.webp,
-// and the lock and a folder easybrandkit-kept- are shorter paths too.
+// gives it (folder.js kitFiles), is counted at 255 bytes, the most ext4
+// takes: 305 in all. The kit's own files have names of 23 bytes at most,
+// googleplay-shot-01.webp, and the lock and a folder easybrandkit-kept- are
+// shorter paths too.
 const OUT_ROOM = "/.easybrandkit-part-".length + PID_MOST + "-01234567".length + "/.replaced/".length + NAME_MOST;
-// The longest whole path of a folder a run saves in, in bytes: 3790 on
-// Linux. A program that hands easybrandkit a folder of its own, as
+// The longest whole path of a folder a run saves in, in bytes, on every
+// system: 3790. A program that hands easybrandkit a folder of its own, as
 // launch-film does the brand/ of a plan, keeps it within this one constant.
 const OUT_MOST = PATH_MOST - OUT_ROOM;
-// The room the kit's own files need there, with no longer name of an earlier
-// kit's: 73 bytes. It is what the system is asked for once the parameters are
-// taken (folder.js hasRoom()), as where it takes less than PATH_MOST a folder
-// is refused only for what every run makes in it.
-const OWN_ROOM = OUT_ROOM - NAME_MOST + "googleplay-shot-01.webp".length;
+// The room a run needs there for a longest name of n bytes, and for the
+// longest of the kit's own: 73. The system itself, as macOS takes no path of
+// 1024 bytes, is asked for that and for the names of an earlier kit's files
+// that are there (folder.js hasRoom()), so a folder is refused for no more
+// than this run makes in it.
+const roomFor = (n) => OUT_ROOM - NAME_MOST + n;
+const OWN_ROOM = roomFor("googleplay-shot-01.webp".length);
 // A run killed outright (kill -9, a power cut) cannot remove its part
 // folder. A later run that ends well next to it removes it once its process
 // is gone and nothing in it has changed for this long.
@@ -698,4 +701,4 @@ function sweep(folder) {
   }
 }
 
-module.exports = { OUT_ROOM, OWN_ROOM, OUT_MOST, PART, KEPT, LOCK, COMING, STALE, LOCK_STALE, SaveError, isRunName, swapping, shownFrom, toldPlainly, removedFrom, startRun, discardRun, discardRuns, savedRuns, saveRun, sweep };
+module.exports = { OUT_ROOM, OWN_ROOM, OUT_MOST, roomFor, PART, KEPT, LOCK, COMING, STALE, LOCK_STALE, SaveError, isRunName, swapping, shownFrom, toldPlainly, removedFrom, startRun, discardRun, discardRuns, savedRuns, saveRun, sweep };

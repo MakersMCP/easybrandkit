@@ -11,8 +11,8 @@ const fs = require("fs");
 const path = require("path");
 const { FACT_FILES } = require("./facts");
 const { listingOf } = require("./stores");
-const { OUT_ROOM, OUT_MOST, OWN_ROOM, PART, KEPT, COMING, isRunName, swapping, shownFrom } = require("./run");
-const { PATH_MOST, NAME_MOST, bytes, longName } = require("./paths");
+const { OUT_ROOM, OUT_MOST, OWN_ROOM, roomFor, PART, KEPT, COMING, isRunName, swapping, shownFrom } = require("./run");
+const { PATH_MOST, NAME_MOST, bytes, longName, pastDisk } = require("./paths");
 const { cut } = require("./params");
 
 // The files an earlier kit lists, by name only: a brand.json someone edited
@@ -128,7 +128,7 @@ const mayNotOpen = (dir, at, code) => new Error(`This user may not open ${shownF
 // started in, and ASCII alone, so a letter of it is a byte. By the address's
 // text alone, so that build() in easybrandkit.js judges the name before any
 // work: a host of 243 characters or more, as a name of the network can
-// have, or a listing's long id gives one no disk takes.
+// have, or a listing's long id gives one of more than 255.
 function defaultFolder(address) {
   const listing = listingOf(address);
   if (listing) return `easybrandkit-${listing.type}-${listing.id}`;
@@ -137,24 +137,25 @@ function defaultFolder(address) {
 
 // The refusal of a folder to save in by its path's form alone, or null: a
 // path past OUT_MOST bytes, which leaves no room for the longest one a run
-// makes in it (run.js), or a name in it that no disk takes (paths.js). dir:
-// the folder as given, or, byDefault, the one defaultFolder() names;
-// whole: its whole path, which build() does not give, as it looks at no
-// folder, that the run was started in among them. Until 0.5.0 a folder of 4077 bytes or more that
-// was there, or any of 4096, ended the run in Node's words, "ENAMETOOLONG:
-// name too long, lstat '...'", and into a new one of 4071 to 4095 the run
-// saved files that no program could open.
+// makes in it (run.js), or a name in it of more than NAME_MOST characters
+// (paths.js). dir: the folder as given, or, byDefault, the one
+// defaultFolder() names; whole: its whole path, which build() does not give,
+// as it looks at no folder, that the run was started in among them. Until
+// 0.5.0 a folder of 4077 bytes or more that was there, or any of 4096, ended
+// the run in Node's words, "ENAMETOOLONG: name too long, lstat '...'", and
+// into a new one of 4071 to 4095 the run saved files that no program could
+// open.
 function folderRefused(dir, { byDefault = false, whole = null } = {}) {
   const long = bytes(whole === null ? dir : whole);
   const which = byDefault ? "The folder by default," : "--out";
   const comma = byDefault ? "," : "";
   let said = "";
   if (long > OUT_MOST) {
-    said = `${which} ${cut(dir)}${comma} is ${long} bytes${whole === null ? "" : " as a whole path"}, and easybrandkit takes a folder of at most ${OUT_MOST}, as it makes paths up to ${OUT_ROOM} bytes longer in it and the system takes none past ${PATH_MOST}. Pick a folder with a shorter path${byDefault ? " with --out" : ""}.`;
+    said = `${which} ${cut(dir)}${comma} is ${long} bytes${whole === null ? "" : " as a whole path"}, and easybrandkit takes a folder of at most ${OUT_MOST}, as it makes paths up to ${OUT_ROOM} bytes longer in it and Linux takes none past ${PATH_MOST}. Pick a folder with a shorter path${byDefault ? " with --out" : ""}.`;
   } else {
     const name = longName(dir);
     if (name === undefined) return null;
-    said = `${byDefault ? `${which} ${cut(dir)}, would have a name of ${name.length} characters` : `--out holds a name of ${name.length} characters, ${cut(name)}`}, longer than the ${NAME_MOST} any disk takes in one name. Pick ${byDefault ? "a" : "another"} folder with --out.`;
+    said = `${byDefault ? `${which} ${cut(dir)}, would have a name of ${name.length} characters` : `--out holds a name of ${name.length} characters, ${cut(name)}`}, longer than the ${NAME_MOST} a disk takes in one name. Pick ${byDefault ? "a" : "another"} folder with --out.`;
   }
   // A folder given is an argument, whose refusal exits with 2 as any other's
   // does; the one by default comes of the address, refused with 1 as an
@@ -187,42 +188,17 @@ function look(at, dir) {
   }
 }
 
-// Whether the system says that a path, or a name in it, is too long, asked by
-// a look at it, which makes nothing.
-function tooLong(at) {
-  try {
-    fs.lstatSync(at, { throwIfNoEntry: false });
-    return false;
-  } catch (err) {
-    return err.code === "ENAMETOOLONG";
-  }
-}
-
 // Throws where the system or the disk would not take the folder target, a
-// whole path, with what a run makes in it: at is the last folder up that path
-// that is there, target itself where it is, and coming the names after it.
-// Until 0.5.0 such a folder ended the run in Node's words, some only once the
-// site was read.
-//
-// The whole path first, as the system answers the same for a path longer
-// than it takes, 1023 bytes on macOS, as for a name longer than its disk
-// takes: one as long as target with OWN_ROOM, but of names of one letter, so
-// a long path is never blamed on a name in it. A path past PATH_MOST by its
-// text was refused before (folderRefused()); a link in at can lead deeper
-// than that text says, and another system can take less.
-//
-// Then each name still to be made, right in at: how long a name may be is
-// the disk's own to say, 255 bytes on ext4 and 255 letters of UTF-16 on NTFS,
-// on Linux too. A look at the whole path stops at the first folder that is
-// not there, and says nothing of the names after it.
-function hasRoom(at, target, coming, dir) {
+// whole path, with `room` bytes more for what a run makes in it (paths.js
+// pastDisk()). A path past PATH_MOST by its text was refused before
+// (folderRefused()). Until 0.5.0 such a folder ended the run in Node's words,
+// some only once the site was read.
+function hasRoom(target, dir, room = OWN_ROOM) {
+  const past = pastDisk(target, room);
+  if (!past) return;
   const size = bytes(target);
-  const rest = size + OWN_ROOM - bytes(at);
-  if (tooLong(`${at}${`${path.sep}a`.repeat(rest >> 1)}${"a".repeat(rest % 2)}`)) {
-    throw new Error(`${cut(dir)} is ${size} bytes as a whole path, ${size + OWN_ROOM} with what easybrandkit makes in it, longer than the system takes. Pick a folder with a shorter path with --out.`);
-  }
-  const name = coming.find((each) => tooLong(path.join(at, each)));
-  if (name !== undefined) throw new Error(`The name ${cut(name)}, of ${bytes(name)} bytes, is longer than the disk that holds ${shownFrom(dir, at)} takes in one name. Pick another folder with --out.`);
+  if (past.long) throw new Error(`${cut(dir)} is ${size} bytes as a whole path, ${size + room} with what easybrandkit makes in it, longer than the system takes. Pick a folder with a shorter path with --out.`);
+  throw new Error(`The name ${cut(past.name)}, of ${bytes(past.name)} bytes, is longer than the disk that holds ${shownFrom(dir, past.at)} takes in one name. Pick another folder with --out.`);
 }
 
 // What the kit's folder holds, read before a run and again as its files go
@@ -244,8 +220,6 @@ function hasRoom(at, target, coming, dir) {
 // run's own lock).
 function checkDir(dir, { facts = false, saving = false } = {}) {
   const target = path.resolve(dir);
-  // The names of the path that are not there yet, the kit's folder's last.
-  const coming = [];
   for (let at = target; ; at = path.dirname(at)) {
     const stat = look(at, dir);
     if (stat) {
@@ -260,13 +234,12 @@ function checkDir(dir, { facts = false, saving = false } = {}) {
         }
       }
       if (!real.isDirectory()) throw new Error(`${shownFrom(dir, at)} is a file, not a folder. Pick a folder with --out.`);
-      hasRoom(at, target, coming, dir);
+      hasRoom(target, dir);
       // A folder up the path: the run makes the rest, on its disk.
       if (at !== target) return null;
       break;
     }
     if (path.dirname(at) === at) return null;
-    coming.unshift(path.basename(at));
   }
   // A folder this user may list but not open: nothing in it can be read or
   // moved. Windows has no such folder.
@@ -322,7 +295,12 @@ function checkDir(dir, { facts = false, saving = false } = {}) {
   if (pages && !pages.isDirectory()) {
     throw Object.assign(new Error(`${path.join(dir, "pages")} is ${pages.isSymbolicLink() ? "a link" : "a file"}, and --facts saves the text of each page it reads in a folder by that name. Move it away, or pick another folder with --out.`), { earlierKit: dir });
   }
-  return [...new Set([...kitFiles(old), ...KIT_NAMES])];
+  // The earlier kit's files go aside into the run's part folder, where a long
+  // name of one makes a longer path than any of the new kit's.
+  const files = new Set([...kitFiles(old), ...KIT_NAMES]);
+  const longest = names.reduce((most, name) => (files.has(name) ? Math.max(most, bytes(name)) : most), 0);
+  if (roomFor(longest) > OWN_ROOM) hasRoom(target, dir, roomFor(longest));
+  return [...files];
 }
 
 module.exports = { checkDir, defaultFolder, folderRefused };

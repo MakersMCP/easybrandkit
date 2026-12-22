@@ -1885,7 +1885,7 @@ test("a refusal writes only the head of the value it shows: no list of all its c
       [{ url: "acme.com", out: ["kit", { x: big }] }, `--out takes a text, not ["kit",{"x":"${"a".repeat(47)}...`],
       [{ url: { [big]: 1 } }, `url takes the website's address as a text, not {"${"a".repeat(58)}...`],
       [{ url: "acme.com", "named-by": "ftp://" + big.slice(0, 8000) }, `--named-by takes the web address that named the site, as a store listing's: ftp://${"a".repeat(94)}... is not one`],
-      [{ url: "acme.com", out: big }, `--out ${"a".repeat(100)}... is 4194304 bytes, and easybrandkit takes a folder of at most ${OUT_MOST}, as it makes paths up to 305 bytes longer in it and the system takes none past ${OUT_MOST + 305}. Pick a folder with a shorter path.`],
+      [{ url: "acme.com", out: big }, `--out ${"a".repeat(100)}... is 4194304 bytes, and easybrandkit takes a folder of at most ${OUT_MOST}, as it makes paths up to 305 bytes longer in it and Linux takes none past ${OUT_MOST + 305}. Pick a folder with a shorter path.`],
     ]) {
       assert.throws(() => build(readObject(object)), (err) => err.message === said, said);
     }
@@ -2568,8 +2568,11 @@ test("the canary of I9: runs given through --params -, --params-once and --param
 // What the strace above sees, in the README's words: the browser still asks
 // the system to start a stand-in with a page's mailto: address, or the name
 // of a scheme of the page's, on its command line, and the system refuses at
-// once. A tool that records the execs that fail sees it there.
-test("the README says a stand-in is still tried with the page's address on its command line, which a record of the execs that fail would see", () => {
+// once. A tool that records the arguments of a start that fails sees it
+// there. Linux's audit is none such: it writes a start's arguments once the
+// start has worked, and of one that fails the program's path, the folder and
+// the caller's own command line.
+test("the README says a stand-in is still tried with the page's address on its command line, which a record of the arguments of a start that fails would see", () => {
   const readme = fs.readFileSync(path.join(__dirname, "..", "README.md"), "utf8").replace(/\s+/g, " ");
-  assert.ok(readme.includes("When such an address reaches the browser, as a frame's `mailto:` or one of a scheme of the page's own does, the browser still tries a stand-in with the address, or the scheme's name, on its command line; the start fails at once, so no program runs, no process holds it and no other user can see it, but a tool that records the starts that fail, as strace or an audit rule on execve does, would see it, so a machine that runs the kit for others must not log execve for the users the kit runs as."), "README");
+  assert.ok(readme.includes("When such an address reaches the browser, as a frame's `mailto:` or one of a scheme of the page's own does, the browser still tries a stand-in with the address, or the scheme's name, on its command line; the start fails at once, so no program runs, no process holds it and no other user can see it, but a tool that records the arguments of a start that fails, as strace or an eBPF tracer such as execsnoop does, would see it, so a machine that runs the kit for others must not log a start's arguments for the users the kit runs as."), "README");
 });
