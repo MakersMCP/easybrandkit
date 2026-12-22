@@ -12,7 +12,7 @@ const http = require("node:http");
 const os = require("node:os");
 const path = require("node:path");
 const test = require("node:test");
-const { launch, openPage, navigate } = require("../skills/easybrandkit/scripts/lib/chrome");
+const { launch, openPage, navigate, inOwnWorld } = require("../skills/easybrandkit/scripts/lib/chrome");
 const { findLogos, captureLogos, saveVector } = require("../skills/easybrandkit/scripts/lib/logos");
 const { makeKit } = require("../skills/easybrandkit/scripts/lib/kit");
 const { setTimeLimit } = require("../skills/easybrandkit/scripts/lib/time");
@@ -152,6 +152,9 @@ const INLINE = {
   "a clip path, a mask and a filter of its own by a style sheet": '<svg width="160" height="60"><defs><clipPath id="c1"><circle cx="30" cy="30" r="24"/></clipPath><mask id="m1"><rect x="60" width="50" height="60" fill="#fff"/><circle cx="85" cy="30" r="12"/></mask><filter id="f1"><feColorMatrix type="hueRotate" values="120"/></filter></defs><rect class="clipped" width="60" height="60" fill="#be123c"/><rect class="masked" x="60" width="50" height="60" fill="#4338ca"/><rect class="turned" x="115" y="5" width="40" height="50" fill="#ea580c"/></svg>',
   "a picture in it": `<svg width="60" height="60" viewBox="0 0 8 8"><image width="8" height="8" xlink:href="${PNG}"></image></svg>`,
   "a link within its text": '<svg width="200" height="60" font-family="sans-serif" font-size="24"><text x="4" y="40">by <a href="/">Acme</a> <tspan dy="4">Inc</tspan></text></svg>',
+  "parts under content-visibility: hidden, which one browser hides and another draws": '<svg width="200" height="60" font-size="24"><rect width="200" height="60" fill="#ccc"/><g class="later"><circle cx="20" cy="30" r="14"/></g><text class="later" x="40" y="40">Ac</text><use class="later" href="#sprite-logo" x="75" width="30" height="50"/><svg class="later" x="110"><circle cx="15" cy="30" r="14"/></svg><a class="later"><circle cx="155" cy="30" r="14"/></a><switch class="later"><circle cx="184" cy="20" r="9"/></switch><text x="170" y="58"><tspan class="later">m</tspan>e</text><rect class="later" x="1" width="9" height="9"/></svg>',
+  "a text the page clips and texts it turns": '<svg width="200" height="60" font-size="16"><text class="clip" x="20" y="40" stroke="#be123c" stroke-width="14">Ac</text><text class="down" x="100" y="4">Acme</text><g class="down"><text x="150" y="4">Inc</text><text class="level" x="60" y="20">by</text></g></svg>',
+  "a form in it whose field has the name of what the browser calls the part around one": '<svg width="60" height="60"><rect width="50" height="50" fill="#0369a1"/><foreignObject width="9" height="9"><form><input type="hidden" name="parentNode"></form></foreignObject></svg>',
 };
 const AROUND = `<style>
   body{margin:0;background:#fff}
@@ -160,6 +163,7 @@ const AROUND = `<style>
   .mark{color:#0f766e;--soft:.4}.ink{fill:currentColor}.narrow{display:none}.soft{fill:#0f766e;fill-opacity:var(--soft);stroke:#111;stroke-width:2px}
   .far{fill:url("/page.html#grad")}
   .clipped{clip-path:url(#c1)}.masked{mask:url(#m1)}.turned{filter:url("#f1")}
+  .later{content-visibility:hidden}.clip{contain:paint}.down{-epub-writing-mode:vertical-rl}.level{writing-mode:horizontal-tb}
 </style>
 <svg width="0" height="0" style="position:absolute"><symbol id="sprite-logo" viewBox="0 0 10 10"><path d="M5 0L10 10H0z"/><rect x="4" y="5" width="2" height="3" style="fill:#fff;cursor:pointer"/></symbol><linearGradient id="grad"><stop stop-color="#7c3aed"/><stop offset="1" stop-color="#f59e0b"/></linearGradient></svg>`;
 
@@ -286,6 +290,9 @@ test("a logo that would be another picture without what goes has no vector, and 
   // What hides, clips, sizes or turns a part, which up to 0.5.1 went without a
   // word: the first part of each was drawn whole. Of the properties
   // Chrome 155 has that the list had not, these were found to change a part.
+  // Not each changes one in every browser, as Chrome 159 draws what a group
+  // under content-visibility: hidden holds: one that does not here is told.
+  const told = [];
   for (const [style, body] of [
     ["content-visibility:hidden", '<g style="S"><circle r="30" fill="red"/></g>'],
     ["content-visibility:hidden", '<text style="S" y="30" font-size="30">Ac</text>'],
@@ -296,14 +303,28 @@ test("a logo that would be another picture without what goes has no vector, and 
     const text = file(`${rect}${body.replace("S", style)}`);
     const { svg, notes } = await shop.save("p", text);
     assert.deepEqual(notes, [], text);
+    assert.ok(svg.includes(` style="${style}"`), svg);
     assert.equal((await compared(shop, text, svg)).differ, 0, text);
-    assert.ok((await compared(shop, text, file(`${rect}${body.replace("S", "")}`))).differ > 100, `${style} changes nothing here`);
+    if ((await compared(shop, text, file(`${rect}${body.replace("S", "")}`))).differ > 100) told.push(style);
+    else t.diagnostic(`${body.replace("S", style)} is drawn here as it is without the style`);
   }
-  // In a page: what a group, a text or a <use> holds is hidden, a shape is not.
-  await shop.show(`<!doctype html><title>x</title><style>.later{content-visibility:hidden}</style><p>x</p><svg width="60" height="40">${rect}<defs><circle id="c" r="30" fill="red"/></defs><g class="later"><circle r="30" fill="red"/></g><text class="later" y="30" font-size="30">Ac</text><use class="later" href="#c"/><rect class="later" x="50" width="9" height="9" fill="red"/></svg>`);
-  const shown = await shop.save("body > svg");
-  assert.deepEqual(shown.notes, []);
-  assert.equal((await compared(shop, file(`${rect}<rect x="50" width="9" height="9" fill="red"/>`), shown.svg)).differ, 0, shown.svg);
+  assert.notEqual(told.length, 0);
+  // In a page, whose vector has the styles on its parts no more, a part whose
+  // inside the page may hide goes by the browser's own answer, here one given
+  // for it: hidden, as Chrome 155 has it, and drawn, as Chrome 159 has it. A
+  // shape is there all the same. A text keeps both of its styles, and nothing
+  // says what changes nothing in it.
+  await shop.show(`<!doctype html><title>x</title><style>svg *{contain:paint}.later{content-visibility:hidden}.both{mix-blend-mode:multiply}</style><p>x</p><svg width="60" height="40">${rect}<defs><circle id="c" r="30" fill="red"/></defs><g class="later"><circle r="30" fill="red"/></g><text class="later" y="30" font-size="30">Ac</text><use class="later" href="#c"/><rect class="later" x="50" width="9" height="9" fill="red"/><text class="both" y="30">Ac</text></svg>`);
+  const page = await shop.evaluate("document.documentElement.outerHTML");
+  for (const [drawn, kept] of [["false", ["rect"]], ["true", ["g", "text", "use", "rect"]]]) {
+    await inOwnWorld(shop.cdp, (contextId) => shop.cdp.send("Runtime.evaluate", { expression: `Element.prototype.checkVisibility = () => ${drawn}`, contextId }));
+    const shown = await shop.save("body > svg");
+    assert.deepEqual(shown.notes, []);
+    assert.deepEqual([...shown.svg.matchAll(/<(\w+) class="later"/g)].map((m) => m[1]), kept, shown.svg);
+    assert.match(shown.svg, /<text class="both"[^>]* style="mix-blend-mode:multiply;contain:paint">Ac</);
+    assert.doesNotMatch(shown.svg.replace(/<text [^>]*>/g, ""), /contain|writing-mode/);
+  }
+  assert.equal(await shop.evaluate("document.documentElement.outerHTML"), page);
   // A picture at an address, for which an <img> draws the sign of a broken
   // one: that sign is no part of the logo.
   const { svg, notes } = await shop.save("p", file(`${rect}<image width="20" height="20" href="https://acme.example/shine.png"/>`));

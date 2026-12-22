@@ -1314,8 +1314,8 @@ const SVG_FILE = `async function (text) {
   ${cssKept}
   ${attributeKept}
   var NOT_DRAWN = /^(defs|symbol|clippath|mask|pattern|marker|lineargradient|radialgradient|filter)$/;
-  var INHERITED = ["fill", "fill-opacity", "fill-rule", "stroke", "stroke-width", "stroke-opacity", "stroke-linecap", "stroke-linejoin", "stroke-miterlimit", "stroke-dasharray", "stroke-dashoffset", "visibility", "clip-rule", "color", "font-family", "font-size", "font-weight", "font-style", "letter-spacing", "text-anchor", "dominant-baseline", "paint-order"];
-  var OWN = { "opacity": "1", "clip-path": "none", "mask": "none", "filter": "none", "stop-color": "rgb(0, 0, 0)", "stop-opacity": "1", "mix-blend-mode": "normal" };
+  var INHERITED = ["fill", "fill-opacity", "fill-rule", "stroke", "stroke-width", "stroke-opacity", "stroke-linecap", "stroke-linejoin", "stroke-miterlimit", "stroke-dasharray", "stroke-dashoffset", "visibility", "clip-rule", "color", "font-family", "font-size", "font-weight", "font-style", "letter-spacing", "text-anchor", "dominant-baseline", "writing-mode", "paint-order"];
+  var OWN = { "opacity": "1", "clip-path": "none", "mask": "none", "filter": "none", "stop-color": "rgb(0, 0, 0)", "stop-opacity": "1", "mix-blend-mode": "normal", "contain": "none" };
   // An address of the page itself with an id names a part of the drawing.
   var here = document.URL.split("#")[0];
   var local = function (v) { return String(v).replace(/url\\((["']?)([^"')]*)#([^"')]+)\\1\\)/g, function (all, quote, address, id) { return !address || address === here ? "url(#" + id + ")" : all; }); };
@@ -1331,8 +1331,12 @@ const SVG_FILE = `async function (text) {
     root = source.cloneNode(true);
     var from = parts(source);
     var to = parts(root);
+    // Asked of the browser's own interface: a drawing can hold a form in a
+    // foreignObject, which gives its field named parentNode for it, and the
+    // walk up from that field went on without end.
+    var parentOf = Object.getOwnPropertyDescriptor(Node.prototype, "parentNode").get;
     var unused = function (el) {
-      for (var p = el.parentNode; p && p !== source; p = p.parentNode) if (NOT_DRAWN.test(String(p.localName).toLowerCase())) return true;
+      for (var p = parentOf.call(el); p && p !== source; p = parentOf.call(p)) if (NOT_DRAWN.test(String(p.localName).toLowerCase())) return true;
       return false;
     };
     // Each part's look goes on as plain attributes (fill="#f7f8f8"), which
@@ -1343,23 +1347,41 @@ const SVG_FILE = `async function (text) {
     // own fill and stroke, for readers that skip what the root passes down.
     var DRAWN = /^(path|rect|circle|ellipse|line|polyline|polygon|text|tspan|textpath|use)$/;
     var PAINT = /^(fill|stroke)/;
-    var INITIAL = { "fill": "rgb(0, 0, 0)", "fill-opacity": "1", "fill-rule": "nonzero", "stroke": "none", "stroke-width": "1px", "stroke-opacity": "1", "stroke-linecap": "butt", "stroke-linejoin": "miter", "stroke-miterlimit": "4", "stroke-dasharray": "none", "stroke-dashoffset": "0px", "visibility": "visible", "clip-rule": "nonzero", "font-style": "normal", "font-weight": "400", "font-size": "16px", "letter-spacing": "normal", "text-anchor": "start", "dominant-baseline": "auto", "paint-order": "normal" };
-    var TYPE = /^(font-|letter-spacing|text-anchor|dominant-baseline)/;
+    var INITIAL = { "fill": "rgb(0, 0, 0)", "fill-opacity": "1", "fill-rule": "nonzero", "stroke": "none", "stroke-width": "1px", "stroke-opacity": "1", "stroke-linecap": "butt", "stroke-linejoin": "miter", "stroke-miterlimit": "4", "stroke-dasharray": "none", "stroke-dashoffset": "0px", "visibility": "visible", "clip-rule": "nonzero", "font-style": "normal", "font-weight": "400", "font-size": "16px", "letter-spacing": "normal", "text-anchor": "start", "dominant-baseline": "auto", "writing-mode": "horizontal-tb", "paint-order": "normal" };
+    var TYPE = /^(font-|letter-spacing|text-anchor|dominant-baseline|writing-mode)/;
     var hex = function (v) {
       var m = /^rgb\\((\\d+), (\\d+), (\\d+)\\)$/.exec(v);
       return m ? "#" + [m[1], m[2], m[3]].map(function (n) { return ("0" + Number(n).toString(16)).slice(-2); }).join("") : v;
     };
     var hasText = source.getElementsByTagName("text").length > 0;
+    // content-visibility hides all that is in a group, a text, a <use> and
+    // their like in Chrome 155, and nothing of a shape or a picture. In Chrome
+    // 159 it hides nothing in a group either. So the browser is asked, by parts
+    // made for it, one in the other. What a <use> shows cannot be asked for: it
+    // goes as a group does.
+    var HOLDS = /^(g|a|switch|svg|use|text|tspan|textPath)$/;
+    var answers = {};
+    var hides = function (kind) {
+      if (kind in answers) return answers[kind];
+      var made = (kind === "text" ? ["svg", "text", "tspan"] : /^t/.test(kind) ? ["svg", "text", kind, "tspan"] : ["svg", kind === "use" ? "g" : kind, "g"]).map(function (name) { return document.createElementNS(NS, name); });
+      made.reduce(function (within, el) {
+        el.style.setProperty("all", "initial", "important");
+        return within.appendChild(el);
+      }, document.documentElement);
+      made[made.length - 2].style.setProperty("content-visibility", "hidden", "important");
+      var inner = made[made.length - 1];
+      answers[kind] = !(inner.checkVisibility && inner.checkVisibility());
+      made[0].remove();
+      return answers[kind];
+    };
     var gone = [];
     for (var i = 0; i < from.length; i++) {
       // An animation has no look, and its fill says how it ends.
       if (/^(animate|animateTransform|animateMotion|set)$/.test(from[i].localName)) continue;
       var cs = getComputedStyle(from[i]);
-      // content-visibility hides all that is in a group, a text, a <use> or
-      // an <svg>, and nothing of a shape or a picture (Chrome 155).
-      var hidden = cs.display === "none" || (/^(g|text|tspan|use|svg)$/.test(from[i].localName) && cs.getPropertyValue("content-visibility") === "hidden");
+      var hidden = cs.display === "none" || (HOLDS.test(from[i].localName) && cs.getPropertyValue("content-visibility") === "hidden" && hides(from[i].localName));
       if (i > 0 && hidden && !unused(from[i])) { gone.push(to[i]); continue; }
-      var up = i > 0 ? getComputedStyle(from[i].parentNode) : null;
+      var up = i > 0 ? getComputedStyle(parentOf.call(from[i])) : null;
       var look = {};
       var drawn = i > 0 && DRAWN.test(String(from[i].localName).toLowerCase());
       INHERITED.forEach(function (prop) {
@@ -1370,6 +1392,8 @@ const SVG_FILE = `async function (text) {
       });
       Object.keys(OWN).forEach(function (prop) {
         var v = cs.getPropertyValue(prop);
+        // Of a drawing's parts, only a text is clipped by it.
+        if (prop === "contain" && from[i].localName !== "text") return;
         if (v && v !== OWN[prop]) look[prop] = v;
       });
       // What the page set (a class, fill="currentColor", fill="var(--text)")
@@ -1379,11 +1403,14 @@ const SVG_FILE = `async function (text) {
         if (at.value.indexOf("var(") !== -1) to[i].removeAttribute(at.name);
       });
       to[i].removeAttribute("style");
+      // Two of them are no attributes of a drawing.
+      var styles = [];
       Object.keys(look).forEach(function (prop) {
         var v = hex(local(look[prop]));
-        if (prop === "mix-blend-mode") to[i].setAttribute("style", prop + ":" + v);
+        if (prop === "mix-blend-mode" || prop === "contain") styles.push(prop + ":" + v);
         else to[i].setAttribute(prop, v);
       });
+      if (styles.length) to[i].setAttribute("style", styles.join(";"));
     }
     gone.forEach(function (el) { if (el.parentNode) el.parentNode.removeChild(el); });
     var box = source.getBoundingClientRect();
