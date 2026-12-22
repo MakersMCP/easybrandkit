@@ -37,10 +37,10 @@ const xmlText = (text) =>
 // it, the user's own or a site's, adds a line or turns the line around.
 const oneLine = (text) => String(text === undefined || text === null ? "" : text).replace(/[\u0000-\u001f\u007f-\u009f]+/g, " ").replace(TURNS, "?");
 
-// A value as one line of JSON, with each of those characters, which
-// JSON.stringify writes as they are, escaped as \u and its code, as JSON
-// reads them back.
-const toJson = (value) => JSON.stringify(value).replace(/[\u007f-\u009f\u061c\u200e\u200f\u2028-\u202e\u2066-\u2069]/g, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`);
+// A value as JSON, on one line or with indent as JSON.stringify takes it,
+// with each of those characters, which JSON.stringify writes as they are,
+// escaped as \u and its code, as JSON reads them back.
+const toJson = (value, indent) => JSON.stringify(value, null, indent).replace(/[\u007f-\u009f\u061c\u200e\u200f\u2028-\u202e\u2066-\u2069]/g, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`);
 
 // Text a site wrote without the characters that do not show, which can hide
 // words from a person who reads the kit while an agent reads them, or turn
@@ -57,15 +57,25 @@ const toJson = (value) => JSON.stringify(value).replace(/[\u007f-\u009f\u061c\u2
 // Japanese names need it, Mongolian's free variation selectors after a
 // Mongolian letter, and its vowel separator between two. One after any other
 // character, or a run of them, which can carry bytes no screen shows, goes.
-// The zero width joiner and non joiner stay, one at a time, after a letter
-// outside ASCII, a mark such as a virama, an emoji or an emoji's skin tone,
-// as Persian, the scripts of India and emoji need them. Each text is cleaned
-// as a whole, so one that starts with a joiner or a selector loses it, as a
-// text node of a page does whose letter ends the node before it. Its patterns
-// are all in it, so the page model of --facts runs this very function in the
-// page, in a JavaScript world of the kit's own
-// (see facts.js PAGE_MODEL).
+// The zero width joiner and non joiner stay, one at a time, beside a letter,
+// a mark or a digit of a script that needs them, those written from right to
+// left, those of India and South East Asia and Mongolian, as Persian parts a
+// word with one after a digit or a Latin name too, and a joiner stays between
+// two parts of an emoji. Beside Latin, Greek, Cyrillic or Chinese and the
+// marks and signs those share with such a script they show nothing, so a row
+// of them there would spell what no screen shows, and they go. Each text is
+// cleaned as a whole, so one that starts with a selector loses it, as a text
+// node of a page does whose letter ends the node before it. Its patterns are
+// all in it, so the page model of --facts runs this very function in the
+// page, in a JavaScript world of the kit's own (see facts.js PAGE_MODEL).
 function withoutHidden(text) {
+  // Made once, as a page has thousands of texts.
+  if (!withoutHidden.needless) {
+    const scripts = "Arabic Hebrew Syriac Thaana Nko Adlam Mandaic Mongolian Phags_Pa Devanagari Bengali Gurmukhi Gujarati Oriya Tamil Telugu Kannada Malayalam Sinhala Tibetan Myanmar Khmer Balinese Javanese Chakma Meetei_Mayek Newa Tirhuta".split(" ");
+    const of = (names) => names.map((name) => `\\p{Script_Extensions=${name}}`).join("");
+    const needs = `(?![\\p{Default_Ignorable_Code_Point}${of(["Latin", "Greek", "Cyrillic", "Han"])}])[${of(scripts)}]`;
+    withoutHidden.needless = new RegExp(`(?!(?<=${needs})|.(?=${needs})|(?<=[\\p{Extended_Pictographic}\\p{Emoji_Modifier}]\\ufe0f?)\\u200d(?=\\p{Extended_Pictographic}))[\\u200c\\u200d]`, "gu");
+  }
   return String(text)
     .replace(/\ufeff/g, " ")
     .replace(/(\u{1f3f4}\u{e0067}\u{e0062}(?:\u{e0065}\u{e006e}\u{e0067}|\u{e0073}\u{e0063}\u{e0074}|\u{e0077}\u{e006c}\u{e0073})\u{e007f})|[\u{e0000}-\u{e007f}]/gu, (all, flag) => flag || "")
@@ -73,7 +83,7 @@ function withoutHidden(text) {
     .replace(/(\p{Extended_Pictographic}|[#*0-9])([\ufe0e\ufe0f])|(\p{Ideographic})([\ufe00-\ufe0f\u{e0100}-\u{e01ef}])|[\ufe00-\ufe0f\u{e0100}-\u{e01ef}]/gu, (all, emoji, presentation, ideograph, variant) => (emoji ? emoji + presentation : ideograph ? ideograph + variant : ""))
     .replace(/((?=\p{L})\p{Script=Mongolian})([\u180b-\u180d\u180f])|((?=\p{L})\p{Script=Mongolian})\u180e(?=(?=\p{L})\p{Script=Mongolian})|[\u180b-\u180f]/gu, (all, letter, variant, before) => (letter ? letter + variant : before ? `${before}\u180e` : ""))
     .replace(/([\u200c\u200d])[\u200c\u200d]+/gu, "$1")
-    .replace(/(?<=[\u0000-\u007f])[\u200c\u200d]|(?<![\p{L}\p{M}\p{Extended_Pictographic}\p{Emoji_Modifier}])[\u200c\u200d]/gu, "");
+    .replace(withoutHidden.needless, "");
 }
 
 // Text a site wrote, with its control characters and the characters that do

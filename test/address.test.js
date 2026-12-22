@@ -8,6 +8,7 @@ const assert = require("node:assert/strict");
 const dns = require("node:dns");
 const os = require("node:os");
 const test = require("node:test");
+const { spawnSync } = require("node:child_process");
 const { isPublicAddress, heldIpv4, ownIp, kernel, interfacesUnread, notPublicByForm, refusedAddresses, guardFor, sameHost } = require("../skills/easybrandkit/scripts/lib/address");
 const CASES = require("./address-cases.json");
 
@@ -1437,4 +1438,155 @@ test("a request the kit makes itself connects only to an address the rule took, 
     throw Object.assign(new Error("getaddrinfo ENOTFOUND gone.acme.com"), { code: "ENOTFOUND" });
   });
   await assert.rejects(guardFor("https://gone.acme.com/").addressesFor("https://gone.acme.com/robots.txt"), (err) => err.code === "ENOTFOUND");
+});
+
+// The system's lookup runs on libuv's threads, on half of them at once, and
+// a name whose DNS gives no answer holds its thread for as long as the system
+// waits. Its 5 s were counted from when it was asked for, so a page that named
+// as many dead hosts as were looked up at once had the names after them, which
+// the DNS knows, refused as not found. In a process of its own, whose threads
+// are Node's 4, so two names at once, on a clock of the test's own, with a
+// lookup that answers after as long as the name says.
+test("a name has 5 s from the start of its own lookup, waits for its turn before that, and one that waits when the run's browser has gone is not looked up", () => {
+  const script = `
+const { mock } = require("node:test");
+mock.timers.enable({ apis: ["setTimeout", "Date"], now: 1_000_000 });
+const dns = require("dns");
+const asked = [];
+dns.promises.lookup = (host) => {
+  asked.push(host.split(".")[0]);
+  return new Promise((found) => setTimeout(found, Number(/\\d+/.exec(host)[0]) * 1_000, [{ address: "93.184.216.34", family: 4 }]));
+};
+const { guardFor } = require(${JSON.stringify(require.resolve("../skills/easybrandkit/scripts/lib/address"))});
+const { startProxy } = require(${JSON.stringify(require.resolve("../skills/easybrandkit/scripts/lib/proxy"))});
+const at = async (promise) => {
+  const started = Date.now();
+  let over = null;
+  promise.then((why) => (over = [why, (Date.now() - started) / 1_000]));
+  for (let i = 0; !over && i < 1_000; i++) {
+    await new Promise((turn) => setImmediate(turn));
+    if (!over) mock.timers.tick(100);
+  }
+  return over;
+};
+(async () => {
+  const guard = guardFor("https://acme.com/");
+  const other = guardFor("https://acme.com/");
+  const judge = (name) => at(guard.judge("https://" + name + ".test/"));
+  const said = {};
+  // Two at once: the third and the fourth wait for the first two, for as long
+  // as the system does, also past the 5 s of those.
+  await Promise.all(["dead10a", "dead10b", "late3", "quick0"].map(async (name) => (said[name] = await judge(name))));
+  const proxy = await startProxy(guard);
+  const waits = ["dead30a", "dead30b", "never1", "never2"].map((name) => guard.judge("https://" + name + ".test/"));
+  const another = other.judge("https://another1.test/");
+  await at(new Promise((done) => setTimeout(done, 200)));
+  proxy.close();
+  said.closed = await at(Promise.all(waits.slice(2)));
+  const before = [...asked];
+  // Asked for again after that, as by the browser the run starts next, it is
+  // looked up, and so is a name that waits for another run's rule.
+  said.again = await judge("never1");
+  said.another = await at(another);
+  process.stdout.write(JSON.stringify({ said, before, asked }));
+  process.exit(0);
+})();
+`;
+  const { UV_THREADPOOL_SIZE, ...env } = process.env;
+  const run = spawnSync(process.execPath, ["-e", script], { encoding: "utf8", timeout: 50_000, env });
+  assert.equal(run.status, 0, run.stderr);
+  const none = "is on a host whose name could not be looked up";
+  const { said, before, asked } = JSON.parse(run.stdout);
+  assert.deepEqual([said.dead10a, said.dead10b].map(([why, s]) => [why, Math.round(s)]), [[none, 5], [none, 5]]);
+  assert.deepEqual([said.late3, said.quick0].map(([why, s]) => [why, Math.round(s)]), [["", 13], ["", 10]]);
+  assert.deepEqual([said.closed[0], Math.round(said.closed[1])], [[none, none], 0]);
+  assert.deepEqual(before, ["dead10a", "dead10b", "late3", "quick0", "dead30a", "dead30b"]);
+  assert.equal(said.again[0], "");
+  assert.equal(said.another[0], "");
+  assert.deepEqual(asked, [...before, "another1", "never1"]);
+});
+
+// A page can name hundreds of dead hosts, and the names the kit asks for
+// itself stood behind them, past the run's own limit, so that a kit that was
+// made already was not saved. On the clock of the test above, with a time
+// limit of 30 s and 100 dead names, two at once.
+test("a name the kit asks for itself is looked up before those of the page, and none is waited for past the run's time limit", () => {
+  const script = `
+const { mock } = require("node:test");
+mock.timers.enable({ apis: ["setTimeout", "Date"], now: 1_000_000 });
+const dns = require("dns");
+const asked = [];
+dns.promises.lookup = (host) => {
+  asked.push(host.split(".")[0]);
+  return new Promise((found) => setTimeout(found, host.startsWith("dead") ? 10_000 : 0, [{ address: "93.184.216.34", family: 4 }]));
+};
+const { guardFor } = require(${JSON.stringify(require.resolve("../skills/easybrandkit/scripts/lib/address"))});
+require(${JSON.stringify(require.resolve("../skills/easybrandkit/scripts/lib/time"))}).setTimeLimit(30_000);
+const started = Date.now();
+const said = {};
+const keep = (name, promise) => promise.then((one) => (said[name] = [one.why === undefined ? one : one.why, (Date.now() - started) / 1_000]), (err) => (said[name] = [err.code, (Date.now() - started) / 1_000]));
+(async () => {
+  const guard = guardFor("https://acme.com/");
+  const all = [];
+  for (let i = 0; i < 100; i++) all.push(keep("dead" + i, guard.route("https://dead" + i + ".test/")));
+  all.push(keep("good", guard.route("https://good.test/")));
+  // What the browser asks of a frame's page is the page's own too.
+  all.push(keep("frame", guard.judge("https://dead100.test/", true)));
+  all.push(keep("own", guard.judge("https://own.test/")));
+  all.push(keep("robots", guard.addressesFor("https://robots.test/robots.txt").then(() => "")));
+  // One the page asked for first, and the kit then too.
+  all.push(keep("both", guard.judge("https://dead99.test/")));
+  let over = false;
+  Promise.all(all).then(() => (over = true));
+  for (let i = 0; !over && i < 10_000; i++) {
+    await new Promise((turn) => setImmediate(turn));
+    if (!over) mock.timers.tick(100);
+  }
+  process.stdout.write(JSON.stringify({ said, asked }));
+  process.exit(0);
+})();
+`;
+  const { UV_THREADPOOL_SIZE, ...env } = process.env;
+  const run = spawnSync(process.execPath, ["-e", script], { encoding: "utf8", timeout: 50_000, env });
+  assert.equal(run.status, 0, run.stderr);
+  const { said, asked } = JSON.parse(run.stdout);
+  const none = "is on a host whose name could not be looked up";
+  assert.deepEqual(asked.slice(0, 5), ["dead0", "dead1", "dead99", "own", "robots"]);
+  assert.deepEqual([said.own, said.robots].map(([why, s]) => [why, Math.round(s)]), [["", 10], ["", 10]]);
+  assert.deepEqual([said.both[0], Math.round(said.both[1])], [none, 15]);
+  // Every name has its answer by the limit, and those still waiting then are
+  // not looked up.
+  assert.equal(Object.keys(said).length, 105);
+  assert.deepEqual(Object.entries(said).filter(([, [, s]]) => s > 30.5), []);
+  assert.deepEqual([said.good, said.frame].map(([why, s]) => [why, Math.round(s)]), [[none, 30], [none, 30]]);
+  assert.ok(asked.length <= 9, asked.join(" "));
+});
+
+// A lookup under way keeps the process until the system gives it up, however
+// the process ends, as Node.js waits for its threads, so a run whose page
+// named many dead hosts lived on until the system had tried each of them, 16
+// at a time. In a process of its own, which ends by itself: a lookup stood in
+// for by a wait that holds the process as the system's does.
+test("a run's process ends without the lookup of the names that waited as its browser closed", () => {
+  const script = `
+const dns = require("dns");
+const asked = [];
+dns.promises.lookup = (host) => {
+  asked.push(host);
+  return new Promise((found, lost) => setTimeout(lost, 300, new Error("no answer")));
+};
+process.on("exit", () => process.stdout.write(JSON.stringify(asked)));
+const { guardFor } = require(${JSON.stringify(require.resolve("../skills/easybrandkit/scripts/lib/address"))});
+const { startProxy } = require(${JSON.stringify(require.resolve("../skills/easybrandkit/scripts/lib/proxy"))});
+(async () => {
+  const guard = guardFor("https://acme.com/");
+  const proxy = await startProxy(guard);
+  for (let i = 0; i < 40; i++) guard.judge("https://dead" + i + ".test/");
+  await new Promise((turn) => setImmediate(turn));
+  proxy.close();
+})();
+`;
+  const run = spawnSync(process.execPath, ["-e", script], { encoding: "utf8", timeout: 50_000, env: { ...process.env, UV_THREADPOOL_SIZE: "32" } });
+  assert.equal(run.status, 0, run.stderr);
+  assert.deepEqual(JSON.parse(run.stdout), Array.from({ length: 16 }, (_, i) => `dead${i}.test`));
 });

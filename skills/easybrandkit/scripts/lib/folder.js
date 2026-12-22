@@ -11,12 +11,22 @@ const fs = require("fs");
 const path = require("path");
 const { FACT_FILES } = require("./facts");
 const { listingOf } = require("./stores");
-const { OUT_ROOM, OUT_MOST, OWN_ROOM, roomFor, PART, KEPT, COMING, isRunName, swapping, shownFrom } = require("./run");
+const { throughLink } = require("./links");
+const { readSmall } = require("./out");
+const { OUT_ROOM, OUT_MOST, OWN_ROOM, PART, KEPT, COMING, isRunName, workOf, swapping, shownFrom } = require("./run");
 const { PATH_MOST, NAME_MOST, bytes, longName, pastDisk } = require("./paths");
-const { cut } = require("./params");
+const { cut, cutFront } = require("./params");
 
-// The files an earlier kit lists, by name only: a brand.json someone edited
-// cannot point a new kit's move outside the folder, or at a hidden file.
+// The names a kit gives the files its brand.json lists: logo-01.png and its
+// .svg, screen-01.png, card.png, and the icon, the screenshots and the
+// profile picture of each source kit.js SOURCE_ORDER names, as stores.js
+// imageInfo() tells their kind. The same in every release since 0.1.0.
+const LISTED = /^(?:logo-\d{2}\.(?:png|svg)|screen-\d{2}\.png|card\.png|(?:appstore|googleplay|x|youtube|linkedin|threads|pinterest)-(?:icon|profile|shot-\d{2})\.(?:png|jpg|webp))$/;
+
+// The files an earlier kit lists, by name only: a brand.json someone edited,
+// or that came with someone else's files, cannot point a new kit's move
+// outside the folder or at a file the kit does not write. One of any other
+// name is the user's own, and stays.
 function kitFiles(kit) {
   const files = [
     ...[].concat(kit.logos || []).flatMap((logo) => [logo && logo.file, logo && logo.svg]),
@@ -24,7 +34,7 @@ function kitFiles(kit) {
     kit.card && kit.card.file,
     ...[].concat(kit.stores || []).flatMap((source) => [].concat((source && source.assets) || []).map((asset) => asset && asset.file)),
   ];
-  return files.filter((file) => typeof file === "string" && file).map((file) => path.basename(file)).filter((file) => !file.startsWith("."));
+  return files.filter((file) => typeof file === "string" && file).map((file) => path.basename(file)).filter((file) => LISTED.test(file));
 }
 
 // The names every kit writes, whatever its brand.json lists.
@@ -32,10 +42,19 @@ const KIT_NAMES = ["brand.json", "BRAND.md", "_brand.yml", ...FACT_FILES];
 
 function readKit(dir) {
   try {
-    const kit = JSON.parse(fs.readFileSync(path.join(dir, "brand.json"), "utf8"));
+    const kit = JSON.parse(readSmall(path.join(dir, "brand.json")));
     return kit && kit.version === 1 ? kit : null;
   } catch {
     return null;
+  }
+}
+
+// Whether that is a folder itself, not a link to one.
+function isFolder(at) {
+  try {
+    return fs.lstatSync(at).isDirectory();
+  } catch {
+    return false;
   }
 }
 
@@ -43,7 +62,8 @@ function readKit(dir) {
 // putting its own kit in the folder: in the .earlier of that run's part
 // folder, when the run was killed while its files moved, or in the folder
 // its error named, when the moves could not be undone. Only those in the
-// kit's folder are looked at: one next to it could be another folder's.
+// kit's folder are looked at: one next to it could be another folder's. And
+// only folders: what is behind a link belongs elsewhere.
 function earlierAside(target) {
   let names = [];
   try {
@@ -52,8 +72,22 @@ function earlierAside(target) {
     return "";
   }
   for (const name of names) {
-    const at = PART.test(name) ? path.join(target, name, ".earlier") : KEPT.test(name) ? path.join(target, name) : "";
-    if (at && readKit(at)) return at;
+    const at = PART.test(name) ? path.join(workOf(path.join(target, name)), ".earlier") : KEPT.test(name) ? path.join(target, name) : "";
+    if (at && isFolder(path.join(target, name)) && isFolder(at) && readKit(at)) return at;
+  }
+  return "";
+}
+
+// The part folder there that another user's run left, or "": it is open to
+// that user alone, so whether the earlier kit waits in it cannot be seen.
+function shutAside(target) {
+  for (const name of fs.readdirSync(target).sort()) {
+    if (!PART.test(name)) continue;
+    try {
+      fs.lstatSync(path.join(target, name, ".earlier"), { throwIfNoEntry: false });
+    } catch (err) {
+      if (err.code === "EACCES" || err.code === "EPERM") return path.join(target, name);
+    }
   }
   return "";
 }
@@ -71,7 +105,7 @@ function broughtIn(target, aside) {
   const part = path.dirname(aside);
   let names;
   try {
-    names = JSON.parse(fs.readFileSync(path.join(part, COMING), "utf8"));
+    names = JSON.parse(readSmall(path.join(part, COMING)));
   } catch {
     return [];
   }
@@ -82,9 +116,9 @@ function broughtIn(target, aside) {
       return false;
     }
   };
-  // Only names of the kind a run writes down, none that leads out of the
-  // folder.
-  const plain = (name) => typeof name === "string" && (name === "pages/" || /^(pages\/)?[^./\\][^/\\]*$/.test(name));
+  // Only names a run writes, none that leads out of the folder and none of a
+  // file of the user's, which the refusal would have them remove.
+  const plain = (name) => typeof name === "string" && (name === "pages/" || KIT_NAMES.includes(name) || LISTED.test(name));
   return [].concat(names).filter((name, i, all) => plain(name) && all.indexOf(name) === i && there(path.join(target, name)) && !there(path.join(part, name)));
 }
 
@@ -99,7 +133,7 @@ function leftByKilled(target) {
     return [];
   }
   for (const name of names) {
-    const theirs = broughtIn(target, path.join(target, name, ".earlier"));
+    const theirs = broughtIn(target, path.join(workOf(path.join(target, name)), ".earlier"));
     if (theirs.length) return theirs;
   }
   return [];
@@ -189,16 +223,18 @@ function look(at, dir) {
 }
 
 // Throws where the system or the disk would not take the folder target, a
-// whole path, with `room` bytes more for what a run makes in it (paths.js
-// pastDisk()). A path past PATH_MOST by its text was refused before
-// (folderRefused()). Until 0.5.0 such a folder ended the run in Node's words,
-// some only once the site was read.
-function hasRoom(target, dir, room = OWN_ROOM) {
-  const past = pastDisk(target, room);
+// whole path, with OWN_ROOM bytes more for what a run makes in it (paths.js
+// pastDisk()); by its length alone below a link that leads nowhere (lost), as
+// no disk is there to ask for a name. A path past PATH_MOST by its text was
+// refused before (folderRefused()). Until 0.5.0 such a folder ended the run in
+// Node's words, some only once the site was read.
+function hasRoom(target, dir, { lost = false } = {}) {
+  const past = pastDisk(target, OWN_ROOM);
   if (!past) return;
   const size = bytes(target);
-  if (past.long) throw new Error(`${cut(dir)} is ${size} bytes as a whole path, ${size + room} with what easybrandkit makes in it, longer than the system takes. Pick a folder with a shorter path with --out.`);
-  throw new Error(`The name ${cut(past.name)}, of ${bytes(past.name)} bytes, is longer than the disk that holds ${shownFrom(dir, past.at)} takes in one name. Pick another folder with --out.`);
+  if (past.long) throw new Error(`${cut(dir)} is ${size} bytes as a whole path, ${size + OWN_ROOM} with what easybrandkit makes in it, longer than the system takes. Pick a folder with a shorter path with --out.`);
+  if (lost) return;
+  throw new Error(`The name ${cut(past.name)}, of ${bytes(past.name)} bytes, is longer than the disk that holds ${cut(shownFrom(dir, past.at))} takes in one name. Pick another folder with --out.`);
 }
 
 // What the kit's folder holds, read before a run and again as its files go
@@ -210,16 +246,20 @@ function hasRoom(target, dir, room = OWN_ROOM) {
 // file, and one the system or its disk does not take (hasRoom()); the refusal
 // of a folder whose earlier kit a run left in pieces says where its
 // brand.json and its page texts are, and which files that run brought in. A
-// link to a folder counts as that folder, and a link to nothing is refused, a
-// link to a name its disk does not take among them, as nothing can be there.
-// The part folders and the lock of runs do not count,
-// and nothing is changed. With facts, a pages there that is not a folder is
+// folder that is a link is refused, and one below a link that leads out of
+// the folder the run was started in or that another user made (links.js
+// throughLink()); one below any other link counts as the folder it leads to,
+// and one below a link to nothing is refused, a link to a name its disk does
+// not take among them, as nothing can be there. The part folders and the lock
+// of runs do not count, and nothing is changed. With facts, a pages there that is not a folder is
 // refused, since the kit does not write through it. A folder whose
 // brand.json is away while another run puts its kit in counts as a kit
 // (saving is false before a run, when the folder is read again under the
 // run's own lock).
 function checkDir(dir, { facts = false, saving = false } = {}) {
   const target = path.resolve(dir);
+  const link = throughLink(dir, { kit: "easybrandkit", shown: cutFront });
+  if (link) throw new Error(`Cannot write to ${cut(dir)}: ${link}.`);
   for (let at = target; ; at = path.dirname(at)) {
     const stat = look(at, dir);
     if (stat) {
@@ -228,6 +268,9 @@ function checkDir(dir, { facts = false, saving = false } = {}) {
         try {
           real = fs.statSync(at);
         } catch (err) {
+          // A path longer than the system takes is told as that first, whatever
+          // the link on its way.
+          hasRoom(target, dir, { lost: true });
           if (["ENOENT", "ENOTDIR", "ENAMETOOLONG"].includes(err.code)) throw new Error(`${shownFrom(dir, at)} is a link to ${fs.readlinkSync(at)}, which is not there. Pick a folder with --out.`);
           if (err.code === "ELOOP") throw new Error(`${shownFrom(dir, at)} is a link that does not lead to a folder. Pick a folder with --out.`);
           throw err;
@@ -289,18 +332,15 @@ function checkDir(dir, { facts = false, saving = false } = {}) {
     if (names.length === 0) return null;
     const theirs = leftByKilled(target);
     if (theirs.length) throw new Error(`${dir} holds no earlier brand kit, only what a run that did not finish putting its kit in place left there: ${listed(theirs)}. Remove ${theirs.length === 1 ? "it" : "them"} and run again, or pick another folder with --out.`);
+    const shut = shutAside(target);
+    if (shut) throw new Error(`${dir} is not empty and holds no brand.json, but the hidden folder ${shownFrom(dir, shut)} is another user's and can hold the earlier kit of a run that did not finish. Have that user run easybrandkit there again, or pick another folder with --out.`);
     throw new Error(`${dir} is not empty and holds no earlier brand kit. Pick another folder with --out.`);
   }
   const pages = facts && fs.lstatSync(path.join(target, "pages"), { throwIfNoEntry: false });
   if (pages && !pages.isDirectory()) {
     throw Object.assign(new Error(`${path.join(dir, "pages")} is ${pages.isSymbolicLink() ? "a link" : "a file"}, and --facts saves the text of each page it reads in a folder by that name. Move it away, or pick another folder with --out.`), { earlierKit: dir });
   }
-  // The earlier kit's files go aside into the run's part folder, where a long
-  // name of one makes a longer path than any of the new kit's.
-  const files = new Set([...kitFiles(old), ...KIT_NAMES]);
-  const longest = names.reduce((most, name) => (files.has(name) ? Math.max(most, bytes(name)) : most), 0);
-  if (roomFor(longest) > OWN_ROOM) hasRoom(target, dir, roomFor(longest));
-  return [...files];
+  return [...new Set([...kitFiles(old), ...KIT_NAMES])];
 }
 
 module.exports = { checkDir, defaultFolder, folderRefused };

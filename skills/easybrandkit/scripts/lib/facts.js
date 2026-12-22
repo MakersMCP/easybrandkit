@@ -28,7 +28,7 @@ const { metrics, walk, waitForContent, hideOverlays } = require("./page");
 const { CHALLENGE_TITLE } = require("./logos");
 const { findClaims, pageOf, textOf, lineOf, regionOf, tidy } = require("./claims");
 const { sleep, timeLeft } = require("./time");
-const { withoutHidden, siteText, cutText, plainText, md, mdAddress, noEndSlashes, fenceFor } = require("./text");
+const { withoutHidden, siteText, cutText, plainText, toJson, md, mdAddress, noEndSlashes, fenceFor } = require("./text");
 const version = require("./version");
 
 // The page as data, read once it has settled, in a JavaScript world of the
@@ -301,9 +301,10 @@ function robotsRules(text) {
   let group = null;
   let agentLine = false;
   for (const raw of String(text || "").split(/\r\n|\r|\n/)) {
-    if (raw.length > LONG_RULE) continue;
+    // Without its comment, which is no part of the rule, however long it is.
     const comment = raw.indexOf("#");
     const line = comment === -1 ? raw : raw.slice(0, comment);
+    if (line.length > LONG_RULE) continue;
     const colon = line.indexOf(":");
     const key = line.slice(0, colon === -1 ? 0 : colon).trim().toLowerCase();
     if (!/^[a-z-]+$/.test(key)) continue;
@@ -544,14 +545,20 @@ async function readFactPages(cdp, home, log, { role = "home", guard = guardFor(h
       skipped.push({ ...pick, reason: notOpen() });
       continue;
     }
+    const late = `too little of the run's time was left to read it, as a page past the home page is read only while ${PAGE_TIME / 1_000} s are left; give --timeout more seconds`;
     if (timeLeft() < PAGE_TIME) {
-      skipped.push({ ...pick, reason: `too little of the run's time was left to read it, as a page past the home page is read only while ${PAGE_TIME / 1_000} s are left; give --timeout more seconds` });
+      skipped.push({ ...pick, reason: late });
       continue;
     }
     // A menu page is opened only where the run's rule lets it: on the
     // scheme, host and port given, or on port 80 or 443 of the public
     // internet.
     const why = await guard.judge(pick.url);
+    // Its host's name can have had to wait for its turn to be looked up.
+    if (timeLeft() < PAGE_TIME) {
+      skipped.push({ ...pick, reason: late });
+      continue;
+    }
     if (why) {
       skipped.push({ ...pick, reason: `it ${why}` });
       continue;
@@ -830,10 +837,10 @@ function claimsOf(pages) {
 // facts.json, FACTS.md and the text of each page read, in pages/.
 async function writeFacts(dir, { name, site, generator, pages = [], skipped = [], lost = [] }) {
   const listed = [];
-  if (pages.length) fs.mkdirSync(path.join(dir, "pages"), { recursive: true });
+  if (pages.length) fs.mkdirSync(path.join(dir, "pages"));
   for (const page of pages) {
     const file = `pages/${page.role}.md`;
-    fs.writeFileSync(path.join(dir, file), pageMarkdown(page, generator));
+    fs.writeFileSync(path.join(dir, file), pageMarkdown(page, generator), { flag: "wx" });
     listed.push({ role: page.role, url: page.url, readAt: page.readAt, title: siteText(page.model.title || ""), file });
   }
   // With no page read there is nothing for the rules to go through, and so
@@ -854,8 +861,8 @@ async function writeFacts(dir, { name, site, generator, pages = [], skipped = []
     ...(error ? { claimsError: error } : {}),
     ...(error ? findClaims([]) : claims),
   };
-  fs.writeFileSync(path.join(dir, "facts.json"), JSON.stringify(facts, null, 2) + "\n");
-  fs.writeFileSync(path.join(dir, "FACTS.md"), factsMarkdown(facts));
+  fs.writeFileSync(path.join(dir, "facts.json"), toJson(facts, 2) + "\n", { flag: "wx" });
+  fs.writeFileSync(path.join(dir, "FACTS.md"), factsMarkdown(facts), { flag: "wx" });
   return facts;
 }
 

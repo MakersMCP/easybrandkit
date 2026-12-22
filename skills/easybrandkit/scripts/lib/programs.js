@@ -110,7 +110,7 @@ function leadsTo(at) {
     }
     let base;
     try {
-      base = fs.realpathSync(path.dirname(link));
+      base = fs.realpathSync.native(path.dirname(link));
     } catch {
       return "";
     }
@@ -163,7 +163,7 @@ function wrongWith(at) {
   }
   let real = at;
   try {
-    real = fs.realpathSync(at);
+    real = fs.realpathSync.native(at);
   } catch {
     // Looked at as given.
   }
@@ -373,7 +373,7 @@ function closedEarly(place, { output = "" } = {}) {
 // cannot be followed to something that is there.
 function realOf(at, or) {
   try {
-    return fs.realpathSync(at);
+    return fs.realpathSync.native(at);
   } catch {
     return or;
   }

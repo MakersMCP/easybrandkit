@@ -98,6 +98,12 @@ function cut(value, most = 100) {
   return chars.length > most ? `${chars.slice(0, most).join("")}...` : chars.join("");
 }
 
+// A path cut the other way round: its end tells which folder it is.
+function cutFront(at, most = 100) {
+  const chars = Array.from(at);
+  return chars.length > most ? `...${chars.slice(-most).join("")}` : at;
+}
+
 // A value JSON.parse gave, as JSON.stringify writes it and cut as above.
 // Only the head is written: each text and each name to the code units cut
 // takes in, and no further member once the writing is past them, so a list
@@ -249,7 +255,7 @@ function readInput(limits = LIMITS) {
 const WORDS = {
   ENOENT: "no such file",
   ENOTDIR: "no such file",
-  ENAMETOOLONG: "its name is too long",
+  ENAMETOOLONG: "its path or a name in it is too long",
   EACCES: "permission denied",
   EPERM: "permission denied",
   EISDIR: "it is a folder",
@@ -711,4 +717,4 @@ function endInTime(streams = [process.stdout, process.stderr], wait = 10000) {
   timer.unref();
 }
 
-module.exports = { spellingAt, paramsForm, takeParams, removedWords, writeAll, endInTime, readInput, readFile, removeFile, parsed, outOfBounds, why, cut, cutJson, LIMITS, DEEPEST, MEMBERS, VALUES };
+module.exports = { spellingAt, paramsForm, takeParams, removedWords, writeAll, endInTime, readInput, readFile, removeFile, parsed, outOfBounds, why, cut, cutFront, cutJson, LIMITS, DEEPEST, MEMBERS, VALUES };

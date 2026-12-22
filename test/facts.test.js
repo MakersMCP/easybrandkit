@@ -406,6 +406,10 @@ test("robots.txt: a line or a list too long for any real site is not read", () =
   const long = `/${"a".repeat(3000)}`;
   assert.deepEqual(robotsRules(`User-agent: *\nDisallow: ${long}\nDisallow: /b\n`).rules, [{ allow: false, path: "/b" }]);
   assert.equal(robotsRules(`User-agent: *\n${"Disallow: /x\n".repeat(12000)}`).rules.length, 10000);
+  // A comment is no part of the line's rule: one of any length leaves the
+  // rule, and the crawler a line names, as they are.
+  const words = ` # ${"why ".repeat(1000)}`;
+  assert.deepEqual(robotsRules(`User-agent: *${words}\nDisallow: /a${words}\n#${words}\nCrawl-delay: 2${words}\nDisallow: ${long}${words}\nDisallow: /b\n`), { rules: [{ allow: false, path: "/a" }, { allow: false, path: "/b" }], delay: 2 });
   // Still read as ever.
   assert.deepEqual(robotsRules("  USER-agent :  *  # all\n  disallow : /a # not /b\nnot a line\n: /c\n").rules, [{ allow: false, path: "/a" }]);
 });
@@ -576,8 +580,11 @@ test("a page that trips the rules costs its claims, and a page of many backticks
   assert.deepEqual(facts.skipped, []);
   assert.match(facts.claimsError, /not iterable/);
   const ticks = model("https://acme.test/", [el("p", {}, "` x ".repeat(190000))]);
-  await writeFacts(dir, { name: "Acme", site: "https://acme.test/", generator: "easybrandkit 0.0.0", pages: [page("home", ticks)] });
-  assert.match(fs.readFileSync(path.join(dir, "pages", "home.md"), "utf8"), /\n```text\n/);
+  // A folder of its own, as each run writes into a new one.
+  const second = path.join(dir, "second");
+  fs.mkdirSync(second);
+  await writeFacts(second, { name: "Acme", site: "https://acme.test/", generator: "easybrandkit 0.0.0", pages: [page("home", ticks)] });
+  assert.match(fs.readFileSync(path.join(second, "pages", "home.md"), "utf8"), /\n```text\n/);
 });
 
 // A page read for its facts without files of its own that the browser lost
@@ -620,10 +627,13 @@ test("a page read without files the browser lost is named in FACTS.md, facts.jso
     `The pricing page, https://acme.test/pricing, ${many}`,
     "Could not list the claims of https://acme.test/: the rules took too long.",
   ]);
-  const none = await writeFacts(dir, { name: "Acme", site: "https://acme.test/", generator: "easybrandkit 0.0.0", pages: [home], skipped: [] });
+  // A folder of its own, as each run writes into a new one.
+  const second = path.join(dir, "second");
+  fs.mkdirSync(second);
+  const none = await writeFacts(second, { name: "Acme", site: "https://acme.test/", generator: "easybrandkit 0.0.0", pages: [home], skipped: [] });
   assert.equal("lost" in none, false);
-  assert.equal("lost" in JSON.parse(fs.readFileSync(path.join(dir, "facts.json"), "utf8")), false);
-  assert.doesNotMatch(fs.readFileSync(path.join(dir, "FACTS.md"), "utf8"), /was read without/);
+  assert.equal("lost" in JSON.parse(fs.readFileSync(path.join(second, "facts.json"), "utf8")), false);
+  assert.doesNotMatch(fs.readFileSync(path.join(second, "FACTS.md"), "utf8"), /was read without/);
   assert.deepEqual(factsNotes(none), []);
   // What readFactPages keeps of a page's lost files: the first three by
   // address, and how many more; nothing for a page that lost none.
@@ -1155,6 +1165,16 @@ test("a menu page too large to take is told in words and the pages after it are 
     { role: "customers", url: "https://acme.test/customers", reason },
     { role: "about", url: "https://acme.test/about", reason },
   ]);
+  // So has one whose time went by while a page's host was looked up.
+  setTimeLimit(120_000);
+  const rule = guardFor("https://acme.test/");
+  const slow = { ...rule, judge: async (raw) => {
+    if (raw.endsWith("/pricing")) setTimeLimit(30_000);
+    return rule.judge(raw);
+  } };
+  ({ pages, skipped } = await readFactPages(tab(false), "https://acme.test/", () => {}, { guard: slow }));
+  assert.deepEqual(pages.map((one) => one.role), ["home"]);
+  assert.deepEqual(skipped.map((one) => [one.role, one.reason]), [["pricing", reason], ["customers", reason], ["about", reason]]);
   // The page the kit read is filed under a role of its own when asked, as
   // a page read as given is, and so is a reason not to read it.
   setTimeLimit(120_000);
@@ -1224,7 +1244,7 @@ test("--facts: when no page could be read, the summary sends no one to claims, a
   assert.ok(lines.includes("  Facts   not read: no page could be read"), stdout);
   assert.doesNotMatch(stdout, /none found/);
   assert.ok(lines.includes(`  Note    Did not read ${origin}/: its text could not be read.`), stdout);
-  assert.equal(lines.pop(), `${dir}/FACTS.md says no page could be read, and why.`);
+  assert.equal(lines.pop(), "FACTS.md there says no page could be read, and why.");
   const md = fs.readFileSync(path.join(dir, "FACTS.md"), "utf8");
   assert.match(md, /^# Acme facts\n\neasybrandkit \d+\.\d+\.\d+ tried to read <http:\/\/127\.0\.0\.1:\d+\/> on \d{4}-\d\d-\d\d, and no page could be read, so this file holds no claim\.\n/);
   assert.match(md, /\n## Pages read\n\nNo page could be read\.\n\nNot read: the home page, <http:\/\/127\.0\.0\.1:\d+\/>: its text could not be read\.\n/);

@@ -300,12 +300,15 @@ test("a picture that does not come is skipped, a host that cannot be found is to
   assert.equal(source.ok, true);
   assert.deepEqual(source.assets.map((asset) => asset.file), ["appstore-icon.png", "appstore-shot-01.png"]);
 
+  // Each read into a folder of its own, as each run writes into a new one.
+  const second = path.join(dir, "second");
+  fs.mkdirSync(second);
   const write = fs.writeFileSync;
   const full = t.mock.method(fs, "writeFileSync", function (file, ...rest) {
     if (path.basename(String(file)) === "appstore-shot-01.png") throw Object.assign(new Error("ENOSPC: no space left on device, write"), { code: "ENOSPC", syscall: "write" });
     return write.call(this, file, ...rest);
   });
-  await assert.rejects(stores.readSource(link, dir), (err) => err.code === "ENOSPC");
+  await assert.rejects(stores.readSource(link, second), (err) => err.code === "ENOSPC");
   full.mock.restore();
 
   found.mock.mockImplementation(async () => {
@@ -405,7 +408,9 @@ test("a listing's hosts are each looked up once, its pictures and its redirects 
     assert.deepEqual(dials, [[new URL(url).hostname, "17.253.144.10", 443]], url);
   }
   // A second listing read in the same run asks the DNS nothing more.
-  await stores.readSource(stores.classify("https://apps.apple.com/us/app/acme/id1234567890"), dir, guard);
+  const second = path.join(dir, "second");
+  fs.mkdirSync(second);
+  await stores.readSource(stores.classify("https://apps.apple.com/us/app/acme/id1234567890"), second, guard);
   assert.equal(found.mock.callCount(), 2);
 });
 

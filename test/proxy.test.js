@@ -166,6 +166,76 @@ test("a tunnel the rule takes carries its bytes both ways to the address it took
   assert.deepEqual(proxy.refused, []);
 });
 
+// The end of a body was lost where the site closed its side while the browser
+// still had some of it to read: now and then with a browser that only reads,
+// and in every run with one that writes as it reads, as HTTP/2 has it tell the
+// site how much it took. Many times over, as the first is a matter of moments.
+test("a tunnel hands over all the site sent before it closed its side, to a browser that reads slowly and to one that writes as it reads", { timeout: 120_000 }, async (t) => {
+  const size = 3_000_000;
+  const body = Buffer.alloc(size, "a");
+  const site = net.createServer((socket) => {
+    socket.on("error", () => {});
+    socket.once("data", () => socket.end(body));
+  });
+  site.listen(0, "127.0.0.1");
+  await once(site, "listening");
+  t.after(() => site.close());
+  dialHere(t, { "acme.test:443": site.address().port });
+  const proxy = await startProxy(ruleOf(() => ["93.184.216.34"]));
+  t.after(() => proxy.close());
+  const read = async (writes) => {
+    const { socket } = await tunnel(proxy, "acme.test:443");
+    let got = 0;
+    let how = "";
+    socket.on("end", () => (how = "end"));
+    socket.on("error", (err) => (how = err.code));
+    socket.on("data", (chunk) => {
+      got += chunk.length;
+      socket.pause();
+      if (writes) socket.write("took it");
+      setTimeout(() => socket.resume(), 1);
+    });
+    socket.write("the page, please");
+    await new Promise((resolve) => socket.on("close", resolve));
+    return [got, how];
+  };
+  for (const [writes, runs] of [[false, 40], [true, 10]]) {
+    for (let i = 0; i < runs; i++) assert.deepEqual(await read(writes), [size, "end"], `${writes ? "writing as it reads" : "reading alone"}, run ${i + 1}`);
+  }
+  assert.deepEqual(proxy.failed, []);
+});
+
+// What a browser still sends once the site has closed its side goes nowhere,
+// and unread it kept the proxy's end of the tunnel open until the run's end.
+test("a tunnel whose site has closed ends once the browser closes its side, also where the browser sent more first", { timeout: 30_000 }, async (t) => {
+  const site = net.createServer((socket) => {
+    socket.on("error", () => {});
+    socket.once("data", () => socket.end("bye"));
+  });
+  site.listen(0, "127.0.0.1");
+  await once(site, "listening");
+  t.after(() => site.close());
+  dialHere(t, { "acme.test:443": site.address().port });
+  const held = [];
+  const make = http.createServer;
+  t.mock.method(http, "createServer", (...given) => make(...given).on("connection", (socket) => held.push(socket)));
+  const proxy = await startProxy(ruleOf(() => ["93.184.216.34"]));
+  t.after(() => proxy.close());
+  for (let i = 0; i < 10; i++) {
+    const client = net.connect({ port: proxy.port, host: "127.0.0.1", allowHalfOpen: true });
+    client.on("error", () => {});
+    client.write("CONNECT acme.test:443 HTTP/1.1\r\nHost: acme.test:443\r\n\r\n");
+    await once(client, "data");
+    client.write("the page, please");
+    client.resume();
+    await once(client, "end");
+    client.write("one more thing");
+    client.end();
+  }
+  assert.equal(held.length, 10);
+  await Promise.all(held.map((socket) => socket.destroyed || once(socket, "close")));
+});
+
 // A browser can give a tunnel up at any point of it: Chrome closes its
 // connections as it builds its certificate verifier anew, and the run then
 // asks for its page once more (see chrome.js navigate). The proxy keeps

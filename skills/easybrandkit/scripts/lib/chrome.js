@@ -23,6 +23,8 @@ const { browserPlace, couldNotStart, endedEarly, closedEarly, systemWords, moreF
 const { wholePath } = require("./program");
 const { PATH_MOST, NAME_MOST, bytes, longName, wholeOf, pastDisk } = require("./paths");
 const { cut } = require("./params");
+const { gone } = require("./run");
+const { plainText } = require("./text");
 const { startProxy, keyOf, OWN_NAME } = require("./proxy");
 const { UNRESOLVED, REPORTS_HOST } = require("./address");
 
@@ -88,6 +90,31 @@ function tempOf(profile, temp) {
   if (!STAND_INS) return { ...env, TMPDIR: temp };
   const fits = (folder) => bytes(folder) + SOCKET_ROOM <= SOCKET_MAX;
   return { ...env, TMPDIR: fits(profile) ? profile : fits(temp) ? temp : "." };
+}
+
+// The mode of a file or a folder, as chmod takes it.
+const modeOf = (at) => fs.lstatSync(at).mode & 0o777;
+
+// A folder of the run's own in /tmp or /var/tmp for the browser's socket, in
+// place of what tempOf() names, or "" where that will do. mode is the one the
+// browser's profile was seen to have, which was made with 700. A disk that
+// gives every folder the same mode, as NTFS does as Linux mounts it, gives it
+// another, and there Chrome ends as it starts: it makes the folder of its
+// socket with 700 and stops where it does not have that. The folder goes with
+// the profile. Where neither place gives a folder 700, the browser is started
+// as before, and how it ends is told.
+function socketFolder(mode, places = ["/tmp", "/var/tmp"]) {
+  if (mode === 0o700 || process.platform === "win32") return "";
+  for (const place of places) {
+    try {
+      const made = fs.mkdtempSync(path.join(place, "easybrandkit-chrome-"));
+      if (modeOf(made) === 0o700) return made;
+      fs.rmdirSync(made);
+    } catch {
+      // Not there, or not this user's to write in.
+    }
+  }
+  return "";
 }
 
 // The refusal of a temp folder by its path's form alone, or null, held as a
@@ -171,10 +198,22 @@ function downloadsIn(profile, linked) {
       // Left out.
     }
   }
-  // The path in double quotes, with a backslash before a quote, a
-  // backslash, a $ or a backquote, as the file is read.
-  fs.writeFileSync(path.join(config, "user-dirs.dirs"), `XDG_DOWNLOAD_DIR="${downloads.replace(/["\\$`]/g, (c) => `\\${c}`)}"\n`);
+  fs.writeFileSync(path.join(config, "user-dirs.dirs"), downloadLine(downloads));
   return config;
+}
+
+// The line of user-dirs.dirs that names the browser's download folder: its
+// path in double quotes, with a backslash before a quote, a backslash, a $ or
+// a backquote, as the file is read. The browser reads the file by lines, 511
+// bytes at most at a time, and has no form for a line feed in a path, so a
+// path that has one, or that makes the line longer, was cut there, and the
+// first bytes of a download were written in the folder the part before it
+// names, outside the profile. Such a folder is named from the one the browser
+// runs in, which is its profile (see launch).
+const LINE_MOST = 511;
+function downloadLine(folder) {
+  const line = `XDG_DOWNLOAD_DIR="${folder.replace(/["\\$`]/g, (c) => `\\${c}`)}"\n`;
+  return folder.includes("\n") || bytes(line) > LINE_MOST ? 'XDG_DOWNLOAD_DIR="/proc/self/cwd/Downloads"\n' : line;
 }
 
 // The browsers this process has open, so that a run that is stopped can end
@@ -253,7 +292,7 @@ function removeTemps({ temp, before }) {
       const stat = fs.lstatSync(at);
       if (!stat.isDirectory() || (uid !== null && stat.uid !== uid)) continue;
       if (FETCHING.test(name)) {
-        fs.rmSync(at, { recursive: true, force: true });
+        removed(at);
         continue;
       }
       if (fs.readdirSync(at).length) continue;
@@ -394,6 +433,24 @@ const allGone = (processes) => processes.every(({ pid, start }) => startOf(pid) 
 
 const pause = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 
+// A folder of the browser's removed with what is in it, and whether it is
+// gone. That is looked at after each try (see run.js gone()), as an ending
+// browser removes files of its own there too. Tried again a little later each
+// time, for ms in all at most.
+function removed(at, ms = 2_000) {
+  const until = Date.now() + ms;
+  for (let wait = 20; ; wait = Math.min(2 * wait, 200)) {
+    try {
+      fs.rmSync(at, { recursive: true, force: true });
+    } catch {
+      // Something still writes in it, or no file is left to list it with.
+    }
+    if (gone(at)) return true;
+    if (Date.now() + wait > until) return false;
+    pause(wait);
+  }
+}
+
 // Each of a browser's processes that still runs, killed, and then each
 // process whose command line names its profile, as Chrome's helpers do:
 // they are found that way also once the browser has ended and they belong
@@ -504,8 +561,10 @@ async function launch({ width, height }, { guard = null } = {}) {
     // may not write in, as a TMPDIR can name one. No room on its disk is
     // told as that (see run.js toldPlainly).
     if (NO_ROOM.has(err.code)) throw err;
-    throw new Error(`${place.name} was not started: easybrandkit could not make the browser's profile in the temp folder, ${temp}: ${systemWords(err)}.${moreFiles(err) || ` Set ${TEMP} to a folder this user may write in.`}`);
+    throw new Error(`${place.name} was not started: easybrandkit could not make the browser's profile in the temp folder, ${cut(temp)}: ${systemWords(err)}.${moreFiles(err) || ` Set ${TEMP} to a folder this user may write in.`}`);
   }
+  // Where the browser makes its socket when the profile's disk keeps no mode.
+  const elsewhere = socketFolder(modeOf(profile));
   // The links made in its config folder (see downloadsIn).
   const linked = [];
   // What is made in the profile before the browser starts: on a disk with
@@ -518,12 +577,8 @@ async function launch({ width, height }, { guard = null } = {}) {
   // The profile removed. With no file left to open, a folder cannot be
   // listed, so what was made in it is removed by name.
   const dropProfile = () => {
-    try {
-      fs.rmSync(profile, { recursive: true, force: true });
-      return;
-    } catch {
-      // Too short of files to list it.
-    }
+    if (elsewhere) removed(elsewhere, 0);
+    if (removed(profile, 0)) return;
     const stands = path.join(profile, "stand-ins");
     const config = path.join(profile, "config");
     for (const file of [path.join(profile, "Default", "Preferences"), path.join(profile, "Local State"), path.join(profile, "easybrandkit-output"), ...HANDLERS.map((name) => path.join(stands, name)), ...linked.map((name) => path.join(config, name)), path.join(config, "user-dirs.dirs")]) {
@@ -636,7 +691,7 @@ async function launch({ width, height }, { guard = null } = {}) {
   // and any other folder named from the one a program starts in had it start
   // those from the folder the run was started in, so a program of such a
   // name put there ran.
-  const env = wholePath({ ...process.env, ...tempOf(profile, temp), BREAKPAD_DUMP_LOCATION: path.join(profile, "Crash Reports") });
+  const env = wholePath({ ...process.env, ...tempOf(profile, temp), ...(elsewhere ? { TMPDIR: elsewhere } : {}), BREAKPAD_DUMP_LOCATION: path.join(profile, "Crash Reports") });
   // What is in the run's temp folder of the browser's kind before it starts,
   // where it makes its own folders there too.
   const before = env.TMPDIR === temp ? tempNames(temp) : null;
@@ -951,7 +1006,7 @@ async function launch({ width, height }, { guard = null } = {}) {
   });
   // settings: what the user's settings put on the browser's command line,
   // in which no switch is read (see crashHandlerOf).
-  const entry = { child, profile, temp, before, proxy, settings: [temp, place.file] };
+  const entry = { child, profile, elsewhere, temp, before, proxy, settings: [temp, place.file] };
   open.add(entry);
   // Whether the browser has answered on its pipe: one that never has is not
   // asked to quit.
@@ -986,11 +1041,8 @@ async function launch({ width, height }, { guard = null } = {}) {
     endAll(processes, profile);
     open.delete(entry);
     removeSingleton(profile, entry.singleton);
-    try {
-      fs.rmSync(profile, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
-    } catch {
-      // Left for the system's temp clean-up.
-    }
+    // What cannot be removed is left for the system's temp clean-up.
+    for (const folder of [profile, elsewhere]) if (folder) removed(folder);
     const wait = removeTemps(entry);
     if (!wait) return;
     await sleep(wait);
@@ -1406,7 +1458,7 @@ function removeSingleton(profile, known = "") {
 function singletonOf(profile, temp) {
   try {
     const folder = path.dirname(fs.readlinkSync(path.join(profile, "SingletonSocket")));
-    return path.isAbsolute(folder) && TEMP_NAME.test(path.basename(folder)) && fs.realpathSync(path.dirname(folder)) === fs.realpathSync(temp) ? folder : "";
+    return path.isAbsolute(folder) && TEMP_NAME.test(path.basename(folder)) && fs.realpathSync.native(path.dirname(folder)) === fs.realpathSync.native(temp) ? folder : "";
   } catch {
     return "";
   }
@@ -1431,17 +1483,12 @@ function killBrowsers() {
   // Until they are gone, with any they started, a second at most each.
   for (const entry of ending) entry.processes = endAll(entry.processes, entry.profile);
   for (const { profile, singleton } of ending) removeSingleton(profile, singleton);
+  for (const { elsewhere } of ending) if (elsewhere) removed(elsewhere);
   // Once its processes are gone, nothing writes into a profile again. Where
   // they cannot be told, helpers can still write into it for a moment as
-  // they end: it is removed until it stays gone, half a second at most.
+  // they end: it is removed until it stays gone, half a second more at most.
   for (let round = 0; round < 5; round++) {
-    for (const { profile } of ending) {
-      try {
-        fs.rmSync(profile, { recursive: true, force: true, maxRetries: 2, retryDelay: 20 });
-      } catch {
-        // Tried again in the next round.
-      }
-    }
+    for (const { profile } of ending) removed(profile, round ? 0 : undefined);
     if (ending.every(({ processes }) => processes.length && allGone(processes))) break;
     pause(100);
     if (!ending.some(({ profile }) => fs.existsSync(profile))) break;
@@ -1589,6 +1636,24 @@ function pipeOf(input, output, most = MESSAGE_MOST) {
       input.write(`${JSON.stringify(session ? { id, method, params, sessionId: session } : { id, method, params })}\0`);
     });
   };
+  // A session the browser gave: a tab's, or that of a frame that runs apart
+  // from its page (frame), as guardFrames is told of one.
+  const sessionOf = (session) => {
+    let mark;
+    const ended = new Promise((done) => (mark = done));
+    sessions.set(session, mark);
+    return {
+      id: session,
+      // Settles once the tab has closed, or the browser has ended.
+      closed: ended,
+      send: (method, params = {}, timeoutMs = 30_000) => send(method, params, timeoutMs, session),
+      on(method, listener) {
+        const key = `${session} ${method}`;
+        listeners.set(key, [...(listeners.get(key) || []), listener]);
+      },
+      frame: sessionOf,
+    };
+  };
   // The kit's connection to a tab, waited for ms at most.
   const attach = async (targetId, ms) => {
     let session;
@@ -1600,17 +1665,8 @@ function pipeOf(input, output, most = MESSAGE_MOST) {
       throw browserSaid("The browser refused the kit's connection to its tab");
     }
     if (over) throw connectionClosed();
-    let mark;
-    const tabClosed = new Promise((done) => (mark = done));
-    sessions.set(session, mark);
     return {
-      // Settles once the tab has closed, or the browser has ended.
-      closed: tabClosed,
-      send: (method, params = {}, timeoutMs = 30_000) => send(method, params, timeoutMs, session),
-      on(method, listener) {
-        const key = `${session} ${method}`;
-        listeners.set(key, [...(listeners.get(key) || []), listener]);
-      },
+      ...sessionOf(session),
       // The tab closed, not waited for; the browser goes on.
       close() {
         if (sessions.has(session)) send("Target.closeTarget", { targetId }, 5_000).catch(() => {});
@@ -1659,11 +1715,33 @@ const LONG_ADDRESS = 300;
 // asked for, and its tab is marked signedExchanges, so that the run ends
 // there (see navigate). The first document a browser asks for is the page
 // the kit opens, so nothing of the site has been asked for by then.
+//
+// The answer to each such request is held too, before the browser reads it
+// (Fetch at its Response stage). One that redirects to an address that is
+// not a web address, as a 302 of the server's to mailto:, in the page, a
+// frame or a window, is not followed, on any system, and its address is kept
+// with its tab as a move the guard cancelled is (see guard and triedNotes).
+// Followed, it had
+// the browser hand the address to a program of the machine on macOS and
+// Windows. The tab's own page is given up there as if the page had stopped
+// it, so a page that has moved itself on to such a redirect stays as it was,
+// as it did when the browser went after the address. Every other answer goes
+// on as it came, one that failed too, and one that redirects to an address of
+// the browser's own, as file: or chrome:, which the browser refuses itself.
+// What a service worker of the site answers with is not held here, so a
+// redirect it hands on is followed.
 async function holdDocuments(pipe, tabs, judge, ms) {
   pipe.on("Fetch.requestPaused", async (paused) => {
     const url = String((paused.request && paused.request.url) || "");
     const page = tabs.get(paused.frameId);
     const tab = page || [...tabs.values()].pop();
+    if (paused.responseStatusCode !== undefined || paused.responseErrorReason !== undefined) {
+      const to = redirectOf(paused);
+      if (!to || webAddress(to) || BROWSERS_OWN.test(to)) return void pipe.send("Fetch.continueRequest", { requestId: paused.requestId }, HELD_ANSWER).catch(() => {});
+      if (tab && tab.tried) keepTried(tab, to, "cancelled");
+      if (page && page.answer) page.answer.leftTo ||= plainText(to, LONG_ADDRESS);
+      return void pipe.send("Fetch.failRequest", { requestId: paused.requestId, errorReason: "Aborted" }, HELD_ANSWER).catch(() => {});
+    }
     const fail = () => pipe.send("Fetch.failRequest", { requestId: paused.requestId, errorReason: page ? "BlockedByClient" : "Aborted" }, HELD_ANSWER).catch(() => {});
     let why = "";
     if (/^https?:/i.test(url)) {
@@ -1672,7 +1750,7 @@ async function holdDocuments(pipe, tabs, judge, ms) {
         return void fail();
       }
       try {
-        why = judge ? await judge(url) : "is not opened by a browser the kit gave no rule for the addresses it opens";
+        why = judge ? await judge(url, !page) : "is not opened by a browser the kit gave no rule for the addresses it opens";
       } catch {
         why = "could not be judged";
       }
@@ -1681,7 +1759,22 @@ async function holdDocuments(pipe, tabs, judge, ms) {
     if (tab) keepRefused(tab, { page: tab.page || "", url: url.slice(0, LONG_ADDRESS), why, main: Boolean(page) });
     fail();
   });
-  await pipe.send("Fetch.enable", { patterns: [{ urlPattern: "*", resourceType: "Document", requestStage: "Request" }] }, ms);
+  const documents = (requestStage) => ({ urlPattern: "*", resourceType: "Document", requestStage });
+  await pipe.send("Fetch.enable", { patterns: [documents("Request"), documents("Response")] }, ms);
+}
+
+// Where a document's answer, held before the browser reads it, redirects to:
+// the address its Location names, read against the request's, without its
+// fragment, as the browser names it, or "" for an answer that is no redirect.
+const REDIRECTS = new Set([301, 302, 303, 307, 308]);
+function redirectOf(paused) {
+  if (!REDIRECTS.has(paused.responseStatusCode)) return "";
+  const location = (paused.responseHeaders || []).find(({ name }) => String(name).toLowerCase() === "location");
+  try {
+    return location ? new URL(String(location.value), String((paused.request && paused.request.url) || "")).href.split("#")[0] : "";
+  } catch {
+    return "";
+  }
 }
 
 // Whether a request the browser holds asks for signed exchanges, by its
@@ -1826,6 +1919,8 @@ async function openPage(chrome, { width, height }) {
 // The kinds of address a page may go to: web pages, and the browser's own
 // documents, which no program of the machine opens.
 const WEB_SCHEME = /^(https?|data|blob|about|javascript|chrome-error):$/i;
+// Those the browser opens itself or refuses, and hands to no program.
+const BROWSERS_OWN = /^(file|filesystem|chrome|chrome-extension|devtools|view-source):/i;
 const webAddress = (raw) => {
   try {
     return WEB_SCHEME.test(new URL(raw).protocol);
@@ -1839,10 +1934,16 @@ const webAddress = (raw) => {
 // web address, by its script, a refresh, a form or a link, in the page or a
 // frame of the same site, is cancelled before the browser acts on it, on
 // every system, and the address is kept for the kit's notes. The page's own
-// scripts cannot reach this world. A frame's first address, a redirect, a
-// frame of another site, which runs apart, and a frame still on its first
-// about:blank, where the browser tells no move, reach the browser: on Linux
-// the cut session bus and the stand-ins take those (see launch).
+// scripts cannot reach this world. A frame of another site, which runs apart
+// from the page, gets the guard as it is attached to (guardFrames), and a
+// redirect to such an address that a server answers with is not followed (see
+// holdDocuments). A frame's first address, a frame still on its first
+// about:blank, one the page has written into among them, and one with no
+// origin of its own, as at a data: address or a sandboxed one, where the
+// browser tells no move, a frame of another origin, of the same site too,
+// that the page sends there, and a redirect a service worker hands on reach
+// the browser: on Linux the cut session bus and the stand-ins take those (see
+// launch).
 const GUARD_WORLD = "easybrandkit-guard";
 const GUARD = `(() => {
   if (typeof navigation === "undefined") return;
@@ -1859,60 +1960,109 @@ const GUARD = `(() => {
   });
 })();`;
 
+// An address that is not a web address, kept in the tab's list of those its
+// pages tried (cdp.tried, see guard), and how it came. The browser's own are
+// left out: it goes to one by itself, as to its viewer for a PDF in a frame.
+const keepTried = (cdp, url, how) => {
+  if (!webAddress(url) && !BROWSERS_OWN.test(url) && cdp.tried.length < 50) cdp.tried.push({ page: cdp.page || "", url: String(url).slice(0, 300), how });
+};
+
 // The guard in each new document of the tab, and what the tab says of the
 // rest: an address that is not a web address that the browser began to go
-// to in the page or a frame, one a document's redirect led to, in a frame of
-// another site too, and a window a page asked for with one, which the
-// browser does not open without a click. Each is kept in cdp.tried with the
-// page the kit had opened (cdp.page), the address and how it came.
+// to in the page or a frame, of another site too, one a document's redirect
+// led to where the browser went after it, and a window a page asked for with
+// one, which the browser does not open without a click. Each is kept in
+// cdp.tried with the page the kit had opened (cdp.page), the address and how
+// it came.
 async function guard(cdp) {
   cdp.tried = [];
-  const keep = (url, how) => {
-    if (!webAddress(url) && cdp.tried.length < 50) cdp.tried.push({ page: cdp.page || "", url: String(url).slice(0, 300), how });
+  const keep = (url, how) => keepTried(cdp, url, how);
+  const watch = (session) => {
+    session.on("Page.frameStartedNavigating", ({ url }) => keep(url, "started"));
+    session.on("Page.windowOpen", ({ url }) => keep(url, "window"));
   };
-  cdp.on("Page.frameStartedNavigating", ({ url }) => keep(url, "started"));
-  cdp.on("Page.windowOpen", ({ url }) => keep(url, "window"));
+  watch(cdp);
   // A redirect's new address comes as the next request of the same document.
   cdp.on("Network.requestWillBeSent", ({ type, request }) => {
     if (type === "Document" && request) keep(request.url, "started");
   });
   await cdp.send("Page.addScriptToEvaluateOnNewDocument", { source: GUARD, worldName: GUARD_WORLD });
+  cdp.frames = new Set();
+  guardFrames(cdp, cdp.frames, watch);
+  // A browser that does not take the call goes on without, as before.
+  await cdp.send("Target.setAutoAttach", ATTACH).catch((err) => {
+    if (err.timedOut || err.closed) throw err;
+  });
+}
+
+// The frames of other sites a session's page or frame has, each of which
+// runs apart from it, in a process of its own that the page's guard does not
+// reach. The browser holds each before it runs anything
+// (waitForDebuggerOnStart) and lets it go once it has the guard, which its
+// own moves then meet as the page's do; its own frames of other sites are
+// held in the same way. frames keeps the session of each while it is there,
+// and watch is told of it. Anything else held so, as a worker, is let go of
+// at once. A frame whose calls fail is let go of too, as it would wait for
+// good otherwise, and runs without the guard, as it did before.
+const ATTACH = { autoAttach: true, waitForDebuggerOnStart: true, flatten: true };
+function guardFrames(session, frames, watch) {
+  session.on("Target.attachedToTarget", ({ sessionId, targetInfo = {}, waitingForDebugger }) => {
+    if (!sessionId) return;
+    const frame = session.frame(sessionId);
+    const go = () => (waitingForDebugger ? frame.send("Runtime.runIfWaitingForDebugger", {}, 5_000).catch(() => {}) : Promise.resolve());
+    if (targetInfo.type !== "iframe") return void go().then(() => session.send("Target.detachFromTarget", { sessionId }, 5_000).catch(() => {}));
+    frames.add(frame);
+    watch(frame);
+    guardFrames(frame, frames, watch);
+    Promise.allSettled([
+      frame.send("Page.enable", {}, 5_000),
+      frame.send("Page.addScriptToEvaluateOnNewDocument", { source: GUARD, worldName: GUARD_WORLD }, 5_000),
+      frame.send("Target.setAutoAttach", ATTACH, 5_000),
+    ]).then(go);
+  });
+  session.on("Target.detachedFromTarget", ({ sessionId }) => {
+    for (const frame of frames) if (frame.id === sessionId) frames.delete(frame);
+  });
 }
 
 // The addresses the guard cancelled in the tab's page so far, in its frames
-// too, taken out of their worlds into cdp.tried. Called before the kit
-// leaves a page, and once it has read the last one. A frame that cannot be
-// asked, as one of another site that runs apart, keeps its own. It takes a
-// few seconds at most, and stops at a call the tab does not answer: a page
-// whose own script keeps its thread busy answers none of them.
+// too, those of other sites through their own sessions (cdp.frames), taken
+// out of their worlds into cdp.tried. Called before the kit leaves a page,
+// and once it has read the last one. A frame that cannot be asked keeps its
+// own. It takes a few seconds at most, and stops at a call a session does not
+// answer: a page whose own script keeps its thread busy answers none of them.
 async function triedSoFar(cdp) {
   if (!cdp.tried) return [];
   const until = Date.now() + Math.min(3_000, Math.max(1_000, timeLeft()));
   const waitLeft = () => Math.max(1, until - Date.now());
-  const ask = (method, params) => cdp.send(method, params, waitLeft());
-  try {
-    const { frameTree } = await ask("Page.getFrameTree", {});
-    const frames = [];
-    for (let next = [frameTree]; next.length && frames.length < 20; ) {
-      const node = next.shift();
-      frames.push(node.frame.id);
-      next.push(...(node.childFrames || []));
-    }
-    for (const frameId of frames) {
-      if (Date.now() >= until) break;
-      let cancelled = [];
-      try {
-        const { executionContextId } = await ask("Page.createIsolatedWorld", { frameId, worldName: GUARD_WORLD });
-        const { result } = await ask("Runtime.evaluate", { expression: "(globalThis.easybrandkitTried || []).splice(0, 20)", contextId: executionContextId, returnByValue: true });
-        if (Array.isArray(result && result.value)) cancelled = result.value;
-      } catch (err) {
-        if (err.timedOut || err.closed) break;
-        // A frame between two documents, or gone.
+  let asked = 0;
+  for (const session of [cdp, ...(cdp.frames || [])]) {
+    if (Date.now() >= until) break;
+    const ask = (method, params) => session.send(method, params, waitLeft());
+    try {
+      const { frameTree } = await ask("Page.getFrameTree", {});
+      const frames = [];
+      for (let next = [frameTree]; next.length && frames.length < 20; ) {
+        const node = next.shift();
+        frames.push(node.frame.id);
+        next.push(...(node.childFrames || []));
       }
-      for (const url of cancelled) if (typeof url === "string" && cdp.tried.length < 50) cdp.tried.push({ page: cdp.page || "", url: url.slice(0, 300), how: "cancelled" });
+      for (const frameId of frames) {
+        if (Date.now() >= until || asked++ >= 40) break;
+        let cancelled = [];
+        try {
+          const { executionContextId } = await ask("Page.createIsolatedWorld", { frameId, worldName: GUARD_WORLD });
+          const { result } = await ask("Runtime.evaluate", { expression: "(globalThis.easybrandkitTried || []).splice(0, 20)", contextId: executionContextId, returnByValue: true });
+          if (Array.isArray(result && result.value)) cancelled = result.value;
+        } catch (err) {
+          if (err.timedOut || err.closed) break;
+          // A frame between two documents, or gone.
+        }
+        for (const url of cancelled) if (typeof url === "string" && cdp.tried.length < 50) cdp.tried.push({ page: cdp.page || "", url: url.slice(0, 300), how: "cancelled" });
+      }
+    } catch {
+      // A session that does not answer, or has closed.
     }
-  } catch {
-    // A tab that does not answer, or has closed.
   }
   return cdp.tried;
 }
@@ -2175,7 +2325,7 @@ async function watchAnswer(cdp) {
     // own.
     if (statusCode >= 300 && statusCode < 400 && headers) {
       const location = Object.entries(headers).find(([key]) => key.toLowerCase() === "location");
-      if (location && /^[a-z][a-z0-9+.-]*:/i.test(String(location[1])) && !webAddress(String(location[1]).trim())) answer.leftTo = String(location[1]).trim().slice(0, 300);
+      if (location && /^[a-z][a-z0-9+.-]*:/i.test(String(location[1])) && !webAddress(String(location[1]).trim())) answer.leftTo = plainText(location[1], LONG_ADDRESS);
     }
   });
   cdp.on("Network.responseReceived", ({ type, frameId, response }) => {
@@ -2633,4 +2783,4 @@ async function inOwnWorld(cdp, use) {
   }
 }
 
-module.exports = { TEMP_ROOM, TEMP_MOST, tempRefused, tempOf, findChrome, launch, killBrowsers, removeTemps, crashHandlerOf, pipeOf, browserWait, openPage, navigate, triedSoFar, triedNotes, refusedNotes, proxyNotes, lostSheets, sheetLostUnder, lostSheetNotes, sheetLostFailure, lostPictures, pictureLostUnder, lostPictureNotes, pictureLostFailure, lostScripts, lostScriptNotes, lostForFacts, markRead, keptOut, takeMove, holdDocuments, inOwnWorld, pageFailed, noKit, busPath, HANDLERS, STAND_INS };
+module.exports = { TEMP_ROOM, TEMP_MOST, tempRefused, tempOf, socketFolder, findChrome, launch, killBrowsers, removeTemps, crashHandlerOf, pipeOf, browserWait, openPage, navigate, triedSoFar, triedNotes, refusedNotes, proxyNotes, lostSheets, sheetLostUnder, lostSheetNotes, sheetLostFailure, lostPictures, pictureLostUnder, lostPictureNotes, pictureLostFailure, lostScripts, lostScriptNotes, lostForFacts, markRead, keptOut, takeMove, holdDocuments, inOwnWorld, pageFailed, noKit, busPath, HANDLERS, STAND_INS };

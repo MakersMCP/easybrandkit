@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="200" height="60" viewBox="0 0 200 60">
+  <defs><style type="text/css"><![CDATA[
+    /* the wordmark's font */
+    @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;700&display=swap');
+    @font-face { font-family: "Acme Sans"; src: url("https://acme.example/fonts/acme.woff2") format("woff2"), url(/fonts/acme.woff) format("woff"); font-weight: 700; }
+    .word { font: 700 28px/1 Inter, "Acme Sans", sans-serif; fill: #0f172a; }
+    .mark { fill: #22c55e; }
+    .tex { fill: url(https://acme.example/paint.svg#p) #f43f5e; }
+  ]]></style></defs>
+  <circle class="mark" cx="30" cy="30" r="20"/>
+  <rect class="tex" x="170" y="10" width="20" height="40"/>
+  <text class="word" x="60" y="40">Acme</text>
+</svg>

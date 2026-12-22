@@ -1,0 +1,53 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Generator: Adobe Illustrator 24.0.1, SVG Export Plug-In . SVG Version: 6.00 Build 0)  -->
+<!DOCTYPE svg PUBLIC "-//W3C//DTD SVG 1.1//EN" "http://www.w3.org/Graphics/SVG/1.1/DTD/svg11.dtd" [
+	<!ENTITY ns_extend "http://ns.adobe.com/Extensibility/1.0/">
+	<!ENTITY ns_ai "http://ns.adobe.com/AdobeIllustrator/10.0/">
+	<!ENTITY ns_graphs "http://ns.adobe.com/Graphs/1.0/">
+	<!ENTITY ns_svg "http://www.w3.org/2000/svg">
+	<!ENTITY ns_xlink "http://www.w3.org/1999/xlink">
+]>
+<svg version="1.1" id="Layer_1" xmlns:x="&ns_extend;" xmlns:i="&ns_ai;" xmlns:graph="&ns_graphs;"
+	 xmlns="&ns_svg;" xmlns:xlink="&ns_xlink;" x="0px" y="0px" viewBox="0 0 240 80"
+	 style="enable-background:new 0 0 240 80;" xml:space="preserve">
+<style type="text/css">
+	.st0{fill:#0B5D3B;}
+	.st1{fill:url(#SVGID_1_);}
+	.st2{clip-path:url(#SVGID_3_);fill-rule:evenodd;clip-rule:evenodd;fill:#F2A900;}
+	.st3{fill:none;stroke:#0B5D3B;stroke-width:3;stroke-miterlimit:10;}
+</style>
+<metadata>
+	<sfw  xmlns="&ns_extend;">
+		<slices></slices>
+	</sfw>
+</metadata>
+<switch>
+	<foreignObject requiredExtensions="&ns_ai;" x="0" y="0" width="1" height="1">
+		<i:aipgfRef  xlink:href="#adobe_illustrator_pgf">
+		</i:aipgfRef>
+	</foreignObject>
+	<g i:extraneous="self">
+		<linearGradient id="SVGID_1_" gradientUnits="userSpaceOnUse" x1="8" y1="40" x2="72" y2="40">
+			<stop  offset="0" style="stop-color:#0B5D3B"/>
+			<stop  offset="1" style="stop-color:#6CC24A"/>
+		</linearGradient>
+		<circle class="st1" cx="40" cy="40" r="32"/>
+		<g>
+			<defs>
+				<rect id="SVGID_2_" x="24" y="30" width="32" height="40"/>
+			</defs>
+			<clipPath id="SVGID_3_">
+				<use xlink:href="#SVGID_2_"  style="overflow:visible;"/>
+			</clipPath>
+			<path class="st2" d="M40,16l24,48H16L40,16z M40,36l-8,16h16L40,36z"/>
+		</g>
+		<path class="st0" d="M92,20h12v28h20v12H92V20z"/>
+		<polyline class="st3" points="136,60 152,20 168,60 "/>
+	</g>
+</switch>
+<i:pgf  id="adobe_illustrator_pgf">
+	<![CDATA[
+	eJzsveuSHUeSJvYE/Q7QjhYQnHcQjLPBhWTHcMlt9nT3TM/Orq2FhjuFQAwAqpr3VvTa1hNLf
+	]]>
+</i:pgf>
+</svg>

@@ -36,12 +36,12 @@ const { brandYml } = require("./brandyml");
 const { readFactPages, writeFacts } = require("./facts");
 const { classify, listingOf, readSource } = require("./stores");
 const { setTimeLimit, timeLeft, outOfTime, sleep } = require("./time");
-const { SaveError, toldPlainly, removedFrom, startRun, discardRun, saveRun } = require("./run");
+const { SaveError, toldPlainly, removedFrom, makeFolder, dropNew, startRun, discardRun, saveRun } = require("./run");
 const { checkDir, defaultFolder, folderRefused } = require("./folder");
 const { wholeOf } = require("./paths");
 const { guardFor, refusedAddresses, readUrl, notPublicByForm, interfacesUnread } = require("./address");
 const { moreFiles } = require("./programs");
-const { plainText, md, mdAddress, mdLine, fenceFor } = require("./text");
+const { plainText, toJson, md, mdAddress, mdLine, fenceFor } = require("./text");
 const version = require("./version");
 
 // Logos are read from the desktop layout: a narrow screen shows the mobile
@@ -120,7 +120,7 @@ function homePageOf(raw) {
 // looked into.
 function prepareDir(dir) {
   const names = checkDir(dir);
-  fs.mkdirSync(dir, { recursive: true });
+  makeFolder(path.resolve(dir));
   if (!names) return;
   const pages = fs.lstatSync(path.join(dir, "pages"), { throwIfNoEntry: false });
   const pagesFolder = Boolean(pages && pages.isDirectory());
@@ -211,7 +211,7 @@ async function captureFirstScreen(cdp, dir) {
   const shot = await capture(cdp, 0, 0, m.width, m.viewportHeight, 2, false);
   const png = Buffer.from(shot.data || "", "base64");
   if (png.length < 24) return [];
-  fs.writeFileSync(path.join(dir, "screen-01.png"), png);
+  fs.writeFileSync(path.join(dir, "screen-01.png"), png, { flag: "wx" });
   return [{ file: "screen-01.png", width: png.readUInt32BE(16), height: png.readUInt32BE(20) }];
 }
 
@@ -337,7 +337,7 @@ async function readPage(url, dir, log, { alsoNamed = "", facts = false, deeper =
     log(`Cutting out ${found.marks.length === 1 ? "1 logo" : `${found.marks.length} logos`}`);
     // The addresses of the logos' pictures the page does not show.
     const unshown = [];
-    const logos = await captureLogos(cdp, found.marks, dir, m.width, m.height, unshown);
+    const logos = await captureLogos(cdp, found.marks, dir, m.width, m.height, unshown, (found.vectorNotes = []));
     // A page still showing its loader has no logo yet. An empty kit would
     // pass for a site without one.
     if (!logos.length && content === "no time") {
@@ -526,7 +526,7 @@ function writeMarkdown(kit, dir, { asRead = false } = {}) {
   if (media.length) lines.push("", "## Icons and preview images", "", ...media);
   if (kit.links.length) lines.push("", "## Links", "", ...kit.links.map((link) => `- ${md(link.type)}: ${mdAddress(link.url)}`));
   if (kit.notes.length) lines.push("", "## Notes", "", ...kit.notes.map((note) => `- ${mdLine(note)}`));
-  fs.writeFileSync(path.join(dir, "BRAND.md"), lines.join("\n") + "\n");
+  fs.writeFileSync(path.join(dir, "BRAND.md"), lines.join("\n") + "\n", { flag: "wx" });
 }
 
 // Stores and social networks wear their own brand. Read as a site, an App
@@ -703,7 +703,7 @@ async function makeKit(rawUrl, { dir, stores = true, facts = false, timeLimit = 
       } catch (err) {
         if (!err.pageFailed || page === asked || err.outOfTime) throw err;
         failed = err.pageFailed;
-        for (const name of fs.readdirSync(work)) if (!had.includes(name)) fs.rmSync(path.join(work, name), { recursive: true, force: true });
+        dropNew(run, had);
       }
       if (failed && !listing) read = await readPage(asked, work, log, { alsoNamed: appName, facts, deeper: true, guard, browser: take() });
     }
@@ -734,6 +734,7 @@ async function makeKit(rawUrl, { dir, stores = true, facts = false, timeLimit = 
       notes.push(`${some} not read: ${read.wordsUnread === "time" ? "the run's time ran out. Give it more time with --timeout." : "the browser tab stopped answering."}`);
     }
     if (read && !read.card) notes.push(`The card could not be drawn: ${read.cardError.split(work).join(path.resolve(target)).replace(/[.\s]+$/, "")}.`);
+    if (read) notes.push(...read.found.vectorNotes);
     if (read) notes.push(...lostSheetNotes(read.sheets, read.pageUrl, read.asked), ...pictureNotes, ...lostScriptNotes(read.scripts, read.pageUrl));
     if (read) notes.push(...triedNotes(read.tried, read), ...refusedNotes(read.refused, read.refusedMore), ...proxyNotes(read.asked, read.askedMore));
     if (facts && !read) notes.push(failed ? "No facts were read: the website it names could not be read." : "No facts were read: the listing names no website.");
@@ -763,11 +764,11 @@ async function makeKit(rawUrl, { dir, stores = true, facts = false, timeLimit = 
       stores: sources,
       notes: notes.map((note) => plainText(note, 2_000)),
     };
-    fs.writeFileSync(path.join(work, "brand.json"), JSON.stringify(kit, null, 2) + "\n");
+    fs.writeFileSync(path.join(work, "brand.json"), toJson(kit, 2) + "\n", { flag: "wx" });
     writeMarkdown(kit, work, { asRead });
     // The page's ground is not in brand.json: its list of colors can file
     // that color under the header or footer.
-    fs.writeFileSync(path.join(work, "_brand.yml"), brandYml(kit, { background: found.brand.background || "", site: read ? read.pageUrl : "" }));
+    fs.writeFileSync(path.join(work, "_brand.yml"), brandYml(kit, { background: found.brand.background || "", site: read ? read.pageUrl : "" }), { flag: "wx" });
     // FACTS.md says the home page was not read, and why, as BRAND.md does.
     if (facts && read && failed && !listing) read.factPages.skipped.unshift({ role: "home", url: page, reason: `it ${failed}` });
     const claims = facts && read ? await writeFacts(work, { name: kit.name, site: kit.url, generator: kit.generator, ...read.factPages }) : null;

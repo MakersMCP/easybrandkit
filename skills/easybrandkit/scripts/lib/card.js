@@ -91,7 +91,7 @@ async function renderCard(chrome, kit, dir) {
     const shot = await capture(cdp, 0, 0, CARD.width, CARD.height, CARD.scale, false, browserWait(CARD_WAIT));
     const png = Buffer.from(shot.data || "", "base64");
     if (png.length < 24) return null;
-    fs.writeFileSync(path.join(dir, "card.png"), png);
+    fs.writeFileSync(path.join(dir, "card.png"), png, { flag: "wx" });
     return { file: "card.png", width: png.readUInt32BE(16), height: png.readUInt32BE(20) };
   } finally {
     await chrome.closeTab(target);

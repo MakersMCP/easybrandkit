@@ -382,6 +382,7 @@ async function openingTab(address, { proxy = null } = {}) {
     "Preload.disable": {},
     "Page.enable": {},
     "Page.addScriptToEvaluateOnNewDocument": { identifier: "1" },
+    "Target.setAutoAttach": {},
     "Page.getFrameTree": { frameTree: { frame: { id: "main", loaderId: "blank", url: "about:blank" } } },
     "Network.enable": {},
     "Emulation.setDeviceMetricsOverride": {},

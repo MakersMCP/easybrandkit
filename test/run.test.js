@@ -15,11 +15,25 @@ const { once } = require("node:events");
 const test = require("node:test");
 const { startRun, discardRun, discardRuns, saveRun, toldPlainly, SaveError, STALE, LOCK, LOCK_STALE } = require("../skills/easybrandkit/scripts/lib/run");
 const { checkDir } = require("../skills/easybrandkit/scripts/lib/folder");
+const { cut } = require("../skills/easybrandkit/scripts/lib/params");
 const { partedTemp } = require("./temp-skip");
 
 const CLI = path.resolve(__dirname, "../skills/easybrandkit/scripts/easybrandkit.js");
 
 const hash = (body) => crypto.createHash("sha1").update(body).digest("hex").slice(0, 8);
+
+// A long path as a refusal names a link: its end, where the link's name is.
+const end = (at) => (at.length > 100 ? `...${at.slice(-100)}` : at);
+
+// What a folder that is a link itself is refused with.
+const LINKED = "it is a link, and easybrandkit writes to no folder that is one: give the folder it leads to as --out";
+
+// A part folder's name.
+const PART_NAME = /^\.easybrandkit-part-\d+-[0-9a-f]{8}$/;
+// The name of the one folder in it, which holds all a run makes (run.work),
+// and one such name.
+const WORK_NAME = /^\.work-[0-9a-f]{16}$/;
+const WORK = ".work-0123456789abcdef";
 
 // The tokens other runs write in their locks, eight hex digits as a run
 // writes its own (run.js): a first run's, and that of a run that takes the
@@ -108,8 +122,11 @@ test("a new folder: the part folder sits next to it and becomes it when the run 
   const parent = tempParent(t);
   const dir = path.join(parent, "new", "acme");
   const run = startRun(dir, checkDir(dir));
-  assert.equal(path.dirname(run.work), path.join(parent, "new"));
-  assert.match(path.basename(run.work), /^\.easybrandkit-part-\d+-[0-9a-f]{8}$/);
+  const part = path.dirname(run.work);
+  assert.equal(path.dirname(part), path.join(parent, "new"));
+  assert.match(path.basename(part), PART_NAME);
+  assert.match(path.basename(run.work), WORK_NAME);
+  assert.deepEqual(fs.readdirSync(part), [path.basename(run.work)], "all it makes is in one folder there");
   assert.equal(fs.existsSync(dir), false, "nothing at the kit's folder while the run works");
   writeFiles(run.work, FRESH);
   await saveRun(run, earlierOf(dir));
@@ -118,26 +135,379 @@ test("a new folder: the part folder sits next to it and becomes it when the run 
   assert.deepEqual(filesOf(dir).map((line) => line.split(" ")[0]), ["BRAND.md", "_brand.yml", "brand.json", "card.png", "logo-01.png"]);
 });
 
-test("a part folder gets the mode any folder made there gets, so a default ACL is not masked", { skip: posixOnly }, async (t) => {
+test("a part folder is open to the user who runs the kit alone, and the kit's folder it gives, its files and its pages have the mode, the group's bit and the default ACL any folder and file made there get", { skip: posixOnly }, async (t) => {
   const parent = tempParent(t);
-  const umask = process.umask(0o022);
+  const umask = process.umask(0o002);
   t.after(() => process.umask(umask));
-  const mode = (at) => fs.statSync(at).mode & 0o7777;
-  // What a folder made there gets: 0755 under this umask, or what a default
-  // ACL on the temp folder gives, which takes the umask's place.
-  fs.mkdirSync(path.join(parent, "plain"));
-  const want = mode(path.join(parent, "plain"));
+  // As getfacl tells them where it is there, which gives the mode too.
+  const facl = spawnSync("getfacl", ["--version"], { encoding: "utf8" }).status === 0;
+  const access = (at) => `${(fs.statSync(at).mode & 0o7777).toString(8)} ${facl ? spawnSync("getfacl", ["-cpn", at], { encoding: "utf8" }).stdout : ""}`;
+  // A folder whose group each folder made in it takes, and one with a
+  // default ACL that lets another user in, which a mode given to a folder
+  // made there masks.
+  const places = [["plain", () => {}], ["of a group", (at) => fs.chmodSync(at, 0o2775)]];
+  const acl = (at) => spawnSync("setfacl", ["-d", "-m", "u:54321:rwx,g::r-x,m::rwx,o::---", at], { encoding: "utf8" });
+  if (facl && acl(parent).status === 0) {
+    spawnSync("setfacl", ["-k", parent]);
+    places.push(["with a default ACL", acl]);
+  } else t.diagnostic("no setfacl, or a disk that keeps no ACL: a default ACL is not tried");
+  for (const [name, set] of places) {
+    const at = path.join(parent, name);
+    fs.mkdirSync(at);
+    set(at);
+    // What a folder and a file made there get, and what each gets in it.
+    writeFiles(at, { "like/file": "x", "like/pages/file": "x" });
+    const [folder, file, pages, page] = ["like", "like/file", "like/pages", "like/pages/file"].map((one) => access(path.join(at, one)));
+    for (const there of [false, true]) {
+      const dir = path.join(at, there ? "there" : "fresh");
+      if (there) writeFiles(dir, kitOf("earlier", ["logo-01.png"]));
+      const run = startRun(dir, checkDir(dir));
+      for (const one of [path.dirname(run.work), run.work]) {
+        assert.equal(fs.statSync(one).mode & 0o777, 0o700, `${name}: the part folder`);
+        if (facl) assert.match(access(one), /\ngroup::r[w-]x.*\nmask::---|\ngroup::---/, `${name}: no one else is let in`);
+      }
+      // As kit.js and facts.js write them.
+      fs.mkdirSync(path.join(run.work, "pages"));
+      for (const [one, body] of Object.entries({ ...FRESH, "pages/home.md": "new" })) fs.writeFileSync(path.join(run.work, one), body, { flag: "wx" });
+      await saveRun(run, earlierOf(dir));
+      const got = ["", "logo-01.png", "brand.json", "pages", "pages/home.md"].map((one) => access(path.join(dir, one)));
+      assert.deepEqual(got, [folder, file, file, pages, page], `${name}, ${there ? "over an earlier kit" : "a new folder"}`);
+      assert.deepEqual(fs.readdirSync(dir).filter((one) => one.startsWith(".")), []);
+    }
+    assert.deepEqual(fs.readdirSync(at).sort(), ["fresh", "like", "there"], name);
+  }
+});
+
+test("a folder or a link that comes in the place of the part folder just made is not written in, and nothing in it or behind it is removed", { skip: posixOnly }, async (t) => {
+  const parent = tempParent(t);
   const dir = path.join(parent, "kit");
   writeFiles(dir, EARLIER);
-  const inside = startRun(dir, checkDir(dir));
-  assert.equal(mode(inside.work), want, "inside a kit's folder that is there");
-  discardRun(inside);
-  const fresh = path.join(parent, "fresh");
-  const run = startRun(fresh, checkDir(fresh));
-  assert.equal(mode(run.work), want, "next to the folder a run makes");
+  const mine = path.join(parent, "mine");
+  writeFiles(mine, { "logo-01.png": "mine" });
+  const before = filesOf(dir);
+  const refused = `No folder could be made in ${dir} (something else took the place of the folder made there). Pick a folder you can write in with --out.`;
+  const mkdir = fs.mkdirSync;
+  // As another user who may write in the kit's folder could, right after the
+  // part folder is made: a link to a folder of this user's.
+  let work = "";
+  t.mock.method(fs, "mkdirSync", function (at, options) {
+    const made = mkdir.call(this, at, options);
+    if (path.dirname(String(at)) !== dir) return made;
+    work = at;
+    fs.rmdirSync(at);
+    fs.symlinkSync(mine, at);
+    return made;
+  });
+  assert.throws(() => startRun(dir, checkDir(dir)), (err) => err.message === refused);
+  assert.deepEqual(filesOf(mine), [`logo-01.png ${hash("mine")}`]);
+  fs.unlinkSync(work);
+  assert.deepEqual(filesOf(dir), before);
+  t.mock.restoreAll();
+  // A folder of that user's own, whose owner is another than that of a folder
+  // made in it; this user cannot make one, so the look at it is played.
+  const lstat = fs.lstatSync;
+  let theirs = (at) => PART_NAME.test(path.basename(at));
+  t.mock.method(fs, "lstatSync", (at, ...rest) => {
+    const s = lstat(at, ...rest);
+    return s && theirs(String(at)) ? Object.assign(s, { uid: 54321 }) : s;
+  });
+  assert.throws(() => startRun(dir, checkDir(dir)), (err) => err.message === refused);
+  const left = fs.readdirSync(dir).filter((name) => PART_NAME.test(name));
+  assert.equal(left.length, 1, "a folder that is not this user's is left as it is");
+  assert.deepEqual(fs.readdirSync(path.join(dir, left[0])), []);
+  fs.rmdirSync(path.join(dir, left[0]));
+  assert.deepEqual(filesOf(dir), before);
+  // A disk that gives every file one owner, another than this user, as one
+  // mounted for another user: the run saves its kit there as before.
+  theirs = (at) => at.startsWith(dir);
+  const run = startRun(dir, checkDir(dir));
   writeFiles(run.work, FRESH);
-  await saveRun(run, earlierOf(fresh));
-  assert.equal(mode(fresh), want, "the kit's folder it becomes");
+  await saveRun(run, earlierOf(dir));
+  assert.equal(fs.readFileSync(path.join(dir, "BRAND.md"), "utf8"), "new");
+});
+
+test("a removal that leaves its folder, as Node 24's does when another program clears it too, is tried again", (t) => {
+  const parent = tempParent(t);
+  const dir = path.join(parent, "kit");
+  const run = startRun(dir, checkDir(dir));
+  writeFiles(run.work, FRESH);
+  const rm = fs.rmSync;
+  let left = 2;
+  t.mock.method(fs, "rmSync", function (at, ...rest) {
+    if (at === run.work && left-- > 0) return undefined;
+    return rm.call(this, at, ...rest);
+  });
+  discardRun(run);
+  assert.deepEqual(fs.readdirSync(parent), []);
+  // One that never goes ends all the same.
+  t.mock.restoreAll();
+  const stuck = startRun(dir, checkDir(dir));
+  t.mock.method(fs, "rmSync", () => {});
+  discardRun(stuck);
+  assert.deepEqual(fs.readdirSync(parent), [path.basename(path.dirname(stuck.work))]);
+  t.mock.restoreAll();
+});
+
+// Discards a run in parent whose files cannot be removed the first times:
+// rmSync ends with the code said, "" as Node 24's does for a folder in use,
+// and rmdirSync with code. Gives how many times rmSync was tried.
+function discardedLate(t, parent, { said, code, times }) {
+  const dir = path.join(parent, "kit");
+  const run = startRun(dir, checkDir(dir));
+  writeFiles(run.work, FRESH);
+  const { rmSync, rmdirSync } = fs;
+  let tried = 0;
+  t.mock.method(fs, "rmSync", function (at, ...rest) {
+    if (at === run.work && ++tried <= times) throw Object.assign(new Error("not removed"), { code: said });
+    return rmSync.call(this, at, ...rest);
+  });
+  t.mock.method(fs, "rmdirSync", function (at, ...rest) {
+    if (at === run.work && tried <= times) throw Object.assign(new Error("not removed"), { code });
+    return rmdirSync.call(this, at, ...rest);
+  });
+  discardRun(run);
+  t.mock.restoreAll();
+  return tried;
+}
+
+test("a part folder in use is removed once it is let go of, also where Node 24 gives an error with no code", (t) => {
+  const parent = tempParent(t);
+  for (const said of ["", "EBUSY"]) {
+    assert.equal(discardedLate(t, parent, { said, code: "EBUSY", times: 2 }), 3, said);
+    assert.deepEqual(fs.readdirSync(parent), [], said);
+  }
+});
+
+test("a part folder this user may not remove is tried once, and again only on Windows, which says so of a file a virus scanner reads", (t) => {
+  const on = Object.getOwnPropertyDescriptor(process, "platform");
+  t.after(() => Object.defineProperty(process, "platform", on));
+  for (const [platform, tries] of [["linux", 1], ["darwin", 1], ["win32", 3]]) {
+    Object.defineProperty(process, "platform", { ...on, value: platform });
+    for (const said of ["", "EACCES", "EPERM"]) {
+      const parent = tempParent(t);
+      assert.equal(discardedLate(t, parent, { said, code: said || "EACCES", times: 2 }), tries, `${platform} ${said}`);
+      assert.equal(fs.readdirSync(parent).length, tries === 1 ? 1 : 0, `${platform} ${said}`);
+    }
+  }
+});
+
+test("a kit that goes in whole where no folder is: a run killed at any of its moves leaves no part of a kit at that name, and files that cannot come back from a failed move save nothing", async (t) => {
+  const parent = tempParent(t);
+  const names = Object.keys(FRESH).length;
+  for (let count = 1; count <= names + 1; count++) {
+    const out = path.join(parent, `killed-${count}`);
+    fs.mkdirSync(out);
+    const dir = path.join(out, "kit");
+    killedRun(parent, dir, FRESH, { stage: "whole", count });
+    if (count <= names) assert.equal(fs.existsSync(dir), false, `killed at move ${count}`);
+    else assert.deepEqual(filesOf(dir).map((line) => line.split(" ")[0]), Object.keys(FRESH).sort((a, b) => (a < b ? -1 : 1)), "killed right after the last");
+    // The next run is not held up by what that one left.
+    assert.ok(count <= names ? checkDir(dir) === null : checkDir(dir).includes("logo-01.png"));
+    const next = startRun(dir, checkDir(dir));
+    writeFiles(next.work, FRESH);
+    await saveRun(next, earlierOf(dir));
+    assert.ok(fs.existsSync(path.join(dir, "brand.json")));
+  }
+  const dir = path.join(parent, "late");
+  const run = startRun(dir, checkDir(dir));
+  writeFiles(run.work, FRESH);
+  const rename = fs.renameSync;
+  const broken = (from, to) => Object.assign(new Error(`EIO: i/o error, rename '${from}' -> '${to}'`), { code: "EIO", syscall: "rename" });
+  t.mock.method(fs, "renameSync", function (from, to) {
+    // Another run's kit comes there as this one's goes in, and one of the
+    // files cannot be moved back.
+    if (to === dir) {
+      writeFiles(dir, kitOf("theirs", ["logo-01.png"]));
+      throw broken(from, to);
+    }
+    if (path.basename(path.dirname(String(from))) === ".new" && path.basename(String(from)) === "logo-01.png") throw broken(from, to);
+    return rename.call(this, from, to);
+  });
+  await assert.rejects(saveRun(run, earlierOf(dir)), (err) => err instanceof SaveError && err.message === `The new kit could not be put in ${dir}: its folder could not be moved (EIO). Nothing there was changed.`);
+  discardRun(run);
+  t.mock.restoreAll();
+  assert.equal(fs.readFileSync(path.join(dir, "BRAND.md"), "utf8"), "theirs");
+  assert.ok(fs.existsSync(path.join(dir, "logo-01.png")));
+});
+
+// What the system says of the owner of the paths `whose` names, as of files
+// another user put in a folder they may write in too, which this user cannot
+// make.
+const ANOTHER = 54321;
+function ownedBy(t, whose) {
+  for (const name of ["lstatSync", "statSync"]) {
+    const real = fs[name];
+    t.mock.method(fs, name, (at, ...rest) => {
+      const s = real(at, ...rest);
+      const uid = s && whose(path.resolve(String(at)));
+      return uid === undefined || !s ? s : Object.assign(s, { uid: typeof s.uid === "bigint" ? BigInt(uid) : uid });
+    });
+  }
+}
+
+test("a link never leads a run's files, or its removal of the earlier kit's, elsewhere: an --out that is a link is refused before any work wherever it leads, and so is one below a link in the folder the run was started in that leads out of it; a link that stays in that folder, and one of the user's on the way to it, are gone through", { skip: posixOnly }, async (t) => {
+  const parent = tempParent(t);
+  const project = path.join(parent, "project");
+  const elsewhere = path.join(parent, "elsewhere");
+  writeFiles(path.join(elsewhere, "kit"), EARLIER);
+  fs.mkdirSync(path.join(project, "real"), { recursive: true });
+  const before = filesOf(elsewhere);
+  fs.symlinkSync(path.join(elsewhere, "kit"), path.join(project, "kit"));
+  fs.symlinkSync("../elsewhere", path.join(project, "out"));
+  fs.symlinkSync("real", path.join(project, "inside"));
+  fs.symlinkSync("project", path.join(parent, "alias"));
+  fs.symlinkSync("project/out", path.join(parent, "users"));
+  const noChrome = path.join(parent, "no-chrome");
+  const from = (cwd, out) => spawnSync(process.execPath, [CLI, "http://127.0.0.1:9/", ...(out ? ["--out", out] : [])], { cwd, encoding: "utf8", env: { ...process.env, CHROME_PATH: noChrome } });
+  const leads = "a link that leads out of the folder easybrandkit runs in: give the folder by its real path as --out";
+  // One of the user's own that leads there through the project's.
+  const users = path.join("..", "users");
+  // One a long way down, of which the refusal still says which it is.
+  const deep = path.join("n".repeat(60), "m".repeat(60));
+  fs.mkdirSync(path.join(project, deep), { recursive: true });
+  fs.symlinkSync(elsewhere, path.join(project, deep, "far"));
+  for (const [cwd, out, why] of [
+    [project, "kit", LINKED],
+    [project, "kit/", LINKED],
+    [parent, path.join(project, "kit"), LINKED],
+    [project, "inside", LINKED],
+    [project, "out/kit", `out, on its way, is ${leads}`],
+    [project, "out/new/kit", `out, on its way, is ${leads}`],
+    [project, path.join(project, "out", "kit"), `${end(path.join(project, "out"))}, on its way, is ${leads}`],
+    [project, path.join(parent, "alias", "out", "kit"), `${end(path.join(parent, "alias", "out"))}, on its way, is ${leads}`],
+    [project, path.join(deep, "far", "kit"), `...${"n".repeat(35)}/${"m".repeat(60)}/far, on its way, is ${leads}`],
+    [project, path.join(users, "kit"), `${users}, on its way, leads through ${leads}`],
+  ]) {
+    const run = from(cwd, out);
+    assert.equal(run.status, 1, `${out}: ${run.stderr}`);
+    assert.equal(run.stderr, `easybrandkit: Cannot write to ${cut(out)}: ${why}.\n`);
+    assert.deepEqual(filesOf(elsewhere), before, out);
+  }
+  // The folder by default is held to it too.
+  fs.symlinkSync("../elsewhere/kit", path.join(project, "easybrandkit-127.0.0.1"));
+  assert.equal(from(project).stderr, `easybrandkit: Cannot write to easybrandkit-127.0.0.1: ${LINKED}.\n`);
+  assert.deepEqual(filesOf(elsewhere), before);
+  for (const [cwd, out, made] of [
+    [project, "inside/kit", path.join(project, "real", "kit")],
+    [path.join(parent, "alias"), "own", path.join(project, "own")],
+    [elsewhere, path.join(parent, "alias", "third"), path.join(project, "third")],
+  ]) {
+    assert.match(from(cwd, out).stderr, /^easybrandkit: No Chrome, /, out);
+    const back = process.cwd();
+    process.chdir(cwd);
+    try {
+      const run = startRun(out, checkDir(out));
+      writeFiles(run.work, FRESH);
+      await saveRun(run, earlierOf(out));
+    } finally {
+      process.chdir(back);
+    }
+    assert.ok(fs.existsSync(path.join(made, "brand.json")), out);
+  }
+});
+
+test("a link another user put on the way to the kit's folder is not gone through where the folder it is in is not theirs; one of the system's, or of the user the folder belongs to, is", { skip: posixOnly }, (t) => {
+  const parent = tempParent(t);
+  const shared = path.join(parent, "shared");
+  const link = path.join(shared, "way");
+  fs.mkdirSync(shared);
+  fs.mkdirSync(path.join(parent, "real"));
+  fs.symlinkSync(path.join(parent, "real"), link);
+  const out = path.join(link, "kit");
+  let owners = [ANOTHER, undefined];
+  ownedBy(t, (at) => (at === link ? owners[0] : at === shared ? owners[1] : undefined));
+  assert.throws(() => checkDir(out), (err) => err.message === `Cannot write to ${cut(out)}: ${end(link)}, on its way, is a link another user made: give the folder by its real path as --out.`);
+  for (owners of [[0, undefined], [ANOTHER, ANOTHER], [undefined, undefined]]) assert.equal(checkDir(out), null);
+});
+
+test("a link that comes at the kit's folder while the site is read is not gone through as the files go in, where a folder was and where none was", { skip: posixOnly }, async (t) => {
+  const parent = tempParent(t);
+  const elsewhere = path.join(parent, "elsewhere");
+  writeFiles(elsewhere, EARLIER);
+  const before = filesOf(elsewhere);
+  const dir = path.join(parent, "kit");
+  for (const there of [false, true]) {
+    if (there) writeFiles(dir, EARLIER);
+    const run = startRun(dir, checkDir(dir));
+    writeFiles(run.work, FRESH);
+    if (there) fs.renameSync(dir, path.join(parent, "moved"));
+    fs.symlinkSync(elsewhere, dir);
+    await assert.rejects(saveRun(run, earlierOf(dir)), (err) => err instanceof SaveError && err.message === `The new kit was not put in ${dir}: ${LINKED}. Nothing there was changed.`);
+    discardRun(run);
+    assert.deepEqual(filesOf(elsewhere), before);
+    fs.unlinkSync(dir);
+  }
+});
+
+// Every name a kit lists in its brand.json, as each release since 0.1.0 has
+// given them: six logos at most, one first screen, the card, and of each
+// source the kit reads an icon, five screenshots or a profile picture.
+const SOURCES = { appstore: true, googleplay: true, x: false, youtube: false, linkedin: false, threads: false, pinterest: false };
+const TWO = (n) => String(n).padStart(2, "0");
+const GIVEN = [
+  ...[1, 2, 3, 4, 5, 6].flatMap((n) => [`logo-${TWO(n)}.png`, `logo-${TWO(n)}.svg`]),
+  "screen-01.png",
+  "card.png",
+  ...Object.entries(SOURCES).flatMap(([type, store]) => (store ? ["icon", ...[1, 2, 3, 4, 5].map((n) => `shot-${TWO(n)}`)] : ["profile"]).flatMap((kind) => ["png", "jpg", "webp"].map((ext) => `${type}-${kind}.${ext}`))),
+];
+
+test("a new kit takes the place of an earlier one's files of every name a release has given, and of no other its brand.json lists: that one is the user's and stays", async (t) => {
+  const parent = tempParent(t);
+  const dir = path.join(parent, "kit");
+  // What a brand.json someone else wrote, or one edited by hand, could list.
+  const theirs = ["README.md", "photo.raw", "logo.png", "logo-1.png", "logo-01.png.bak", "logo-01.jpg", "my-card.png", "screen-01.webp", "appstore-shot.png", "x-profile.gif", "n".repeat(255), "facebook-icon.png"];
+  const brand = {
+    version: 1,
+    logos: [...GIVEN.filter((name) => name.endsWith(".png") && name.startsWith("logo-")).map((file) => ({ file, svg: file.replace(".png", ".svg") })), ...theirs.slice(0, 6).map((file) => ({ file, svg: `../${file}` }))],
+    screenshots: [{ file: "screen-01.png" }, ...theirs.slice(6).map((file) => ({ file }))],
+    card: { file: "card.png" },
+    stores: Object.keys(SOURCES).map((type) => ({ type, assets: GIVEN.filter((name) => name.startsWith(`${type}-`)).map((file) => ({ file })) })),
+  };
+  const pages = ["home", "given", "pricing", "customers", "security", "integrations", "about"].map((role) => `pages/${role}.md`);
+  const kit = Object.fromEntries([...GIVEN, "BRAND.md", "_brand.yml", "FACTS.md", "facts.json", ...pages].map((name) => [name, "old"]));
+  writeFiles(dir, { ...kit, "brand.json": JSON.stringify(brand), ...Object.fromEntries(theirs.map((name) => [name, "mine"])) });
+  const run = startRun(dir, checkDir(dir));
+  writeFiles(run.work, FRESH);
+  await saveRun(run, earlierOf(dir));
+  assert.deepEqual(filesOf(dir), filesOf(dir).filter((line) => !line.endsWith(hash("old"))), "the earlier kit is gone whole");
+  assert.deepEqual(fs.readdirSync(dir).sort(), [...Object.keys(FRESH), ...theirs].sort());
+  for (const name of theirs) assert.equal(fs.readFileSync(path.join(dir, name), "utf8"), "mine", name);
+});
+
+test("a named pipe, a link or a file past 16 MiB under the name of brand.json, of the lock or of the list a killed run leaves is not read: the run is not held, and it counts as no kit and no text", { skip: posixOnly }, (t) => {
+  const parent = tempParent(t);
+  // In a process of its own, as a read of such a pipe holds the one that
+  // reads for good.
+  const look = (dir) => {
+    const r = spawnSync(process.execPath, ["-e", 'const { checkDir } = require(process.argv[1]); try { console.log(JSON.stringify(checkDir(process.argv[2]))); } catch (err) { console.log(err.message); }', require.resolve("../skills/easybrandkit/scripts/lib/folder"), dir], { encoding: "utf8", timeout: 20_000, killSignal: "SIGKILL" });
+    assert.equal(r.signal, null, `${dir}: held`);
+    return r.stdout.trim();
+  };
+  const pipe = (at) => assert.equal(spawnSync("mkfifo", [at]).status, 0);
+  const brand = kitOf("earlier", ["logo-01.png"])["brand.json"];
+  const real = path.join(parent, "real.json");
+  fs.writeFileSync(real, brand);
+  for (const [name, put] of [["pipe", pipe], ["link", (at) => fs.symlinkSync(real, at)], ["large", (at) => fs.writeFileSync(at, brand + " ".repeat(16 << 20))]]) {
+    const dir = path.join(parent, name);
+    fs.mkdirSync(dir);
+    put(path.join(dir, "brand.json"));
+    assert.equal(look(dir), `${dir} is not empty and holds no earlier brand kit. Pick another folder with --out.`);
+  }
+  // The largest that is read.
+  const most = path.join(parent, "most");
+  writeFiles(most, { "brand.json": brand + " ".repeat((16 << 20) - brand.length) });
+  assert.ok(look(most).includes("logo-01.png"));
+  // The lock, told by its age then, and the list.
+  const locked = path.join(parent, "locked");
+  writeFiles(locked, { [`.easybrandkit-part-${endedPid()}-0a1b2c3d/.earlier/brand.json`]: brand });
+  pipe(path.join(locked, LOCK));
+  assert.ok(look(locked).startsWith("["), "made a moment ago, it counts as a run's at work");
+  const old = new Date(Date.now() - 60_000);
+  fs.utimesSync(path.join(locked, LOCK), old, old);
+  assert.match(look(locked), /^.* holds no brand\.json: a run that did not finish/);
+  const [part] = fs.readdirSync(locked).filter((name) => PART_NAME.test(name));
+  pipe(path.join(locked, part, ".coming"));
+  assert.match(look(locked), /^.* holds no brand\.json: a run that did not finish/);
 });
 
 test("a disk that fills up while a run makes the folders above its kit leaves none of them", (t) => {
@@ -162,6 +532,49 @@ test("a disk that fills up while a run makes the folders above its kit leaves no
   assert.deepEqual(filesOf(parent), ["a/", "a/b/", `a/b/theirs.txt ${hash("theirs")}`]);
 });
 
+// Node.js's mkdirSync with recursive goes on without end there, which held the
+// run for good, so the run is a process of its own with a time limit. The
+// program CHROME_PATH names is one that can be started, as the browser is
+// looked for before the folder is made, and it is never started.
+test("a folder two levels or more below one that takes none, as /proc, is refused at once in the kit's words, and prepareDir ends there too", { skip: process.platform !== "linux" && "only Linux has such a /proc" }, (t) => {
+  const parent = tempParent(t);
+  const ended = (args) => {
+    const r = spawnSync(process.execPath, args, { cwd: parent, encoding: "utf8", timeout: 20_000, killSignal: "SIGKILL", env: { ...process.env, CHROME_PATH: process.execPath } });
+    assert.equal(r.signal, null, `${args.at(-1)}: held`);
+    return r;
+  };
+  for (const out of ["/proc/kits", "/proc/kits/a", "/proc/kits/a/b/c"]) {
+    const r = ended([CLI, "http://127.0.0.1:9/", "--out", out]);
+    assert.deepEqual([r.status, r.stderr], [1, `easybrandkit: No folder could be made in /proc (ENOENT), so ${out} cannot be made there. Pick a folder you can write in with --out.\n`]);
+  }
+  const kit = require.resolve("../skills/easybrandkit/scripts/lib/kit");
+  assert.equal(ended(["-e", "try { require(process.argv[1]).prepareDir(process.argv[2]); } catch (err) { console.log(err.code); }", kit, "/proc/kits/a"]).stdout, "ENOENT\n");
+});
+
+test("a folder three levels deep in an empty one is made, the first of them by another run meanwhile or not, and what the run made is removed again when it fails, and nothing else", async (t) => {
+  const parent = tempParent(t);
+  const dir = path.join(parent, "a", "b", "kit");
+  const run = startRun(dir, checkDir(dir));
+  assert.equal(path.dirname(path.dirname(run.work)), path.join(parent, "a", "b"));
+  discardRun(run);
+  assert.deepEqual(fs.readdirSync(parent), []);
+  const saved = startRun(dir, checkDir(dir));
+  writeFiles(saved.work, FRESH);
+  await saveRun(saved, earlierOf(dir));
+  assert.ok(fs.existsSync(path.join(dir, "brand.json")));
+  const mkdir = fs.mkdirSync;
+  const other = path.join(parent, "other");
+  t.mock.method(fs, "mkdirSync", function (at, options) {
+    if (at === other && !options) mkdir(at);
+    return mkdir.call(this, at, options);
+  });
+  const late = startRun(path.join(other, "b", "kit"), null);
+  t.mock.restoreAll();
+  assert.equal(path.dirname(path.dirname(late.work)), path.join(other, "b"));
+  discardRun(late);
+  assert.deepEqual(filesOf(other), [], "the other run's folder stays, empty");
+});
+
 test("the earlier kit goes as .replaced, so a part folder that could not be removed is no earlier kit left in pieces", async (t) => {
   const parent = tempParent(t);
   const dir = path.join(parent, "kit");
@@ -177,16 +590,16 @@ test("the earlier kit goes as .replaced, so a part folder that could not be remo
   await saveRun(run, earlierOf(dir));
   held.mock.restore();
   discardRun(run);
-  assert.deepEqual(fs.readdirSync(run.work).sort(), [".coming", ".replaced"]);
+  assert.deepEqual(fs.readdirSync(run.work).sort(), [".coming", ".new", ".replaced"]);
   // Once its process has gone and it is old, the next run removes it.
   const left = path.join(dir, `.easybrandkit-part-${endedPid()}-0a1b2c3d`);
-  fs.renameSync(run.work, left);
+  fs.renameSync(path.dirname(run.work), left);
   const old = new Date(Date.now() - STALE - 60_000);
   const age = (at, depth) => {
     if (depth > 0 && fs.lstatSync(at).isDirectory()) for (const name of fs.readdirSync(at)) age(path.join(at, name), depth - 1);
     fs.lutimesSync(at, old, old);
   };
-  age(left, 3);
+  age(left, 4);
   const next = startRun(dir, checkDir(dir));
   writeFiles(next.work, FRESH);
   await saveRun(next, earlierOf(dir));
@@ -204,7 +617,7 @@ test("a run that does not end well removes its part folder and the folders it ma
   writeFiles(dir, EARLIER);
   const before = filesOf(dir);
   const second = startRun(dir, checkDir(dir));
-  assert.equal(path.dirname(second.work), dir, "inside a folder that is there");
+  assert.equal(path.dirname(path.dirname(second.work)), dir, "inside a folder that is there");
   writeFiles(second.work, FRESH);
   discardRun(second);
   assert.deepEqual(filesOf(dir), before);
@@ -303,7 +716,7 @@ test("an earlier file that cannot be put back stays where the error says, and no
   folderMoves = false;
   const second = startRun(dir, checkDir(dir));
   writeFiles(second.work, { ...FRESH, "screen-01.png": "new" });
-  const aside = path.join(dir, path.basename(second.work), ".earlier");
+  const aside = path.join(second.work, ".earlier");
   await assert.rejects(saveRun(second, earlierOf(dir)), (err) => err.message.endsWith(` Some files of the earlier kit could not be put back; they are in ${aside}.`));
   discardRun(second);
   assert.equal(fs.readFileSync(path.join(aside, "BRAND.md"), "utf8"), "old");
@@ -606,10 +1019,10 @@ test("a folder read between two other runs' saves is not taken for one a killed 
   const brand = path.join(dir, "brand.json");
   const lock = path.join(dir, LOCK);
   const live = JSON.stringify({ pid: livePid(t), host: os.hostname(), token: SECOND });
-  const read = fs.readFileSync;
+  const read = fs.openSync;
   const reading = (answer) => {
     let reads = 0;
-    return t.mock.method(fs, "readFileSync", function (file, ...rest) {
+    return t.mock.method(fs, "openSync", function (file, ...rest) {
       if (file === brand && answer(++reads)) throw Object.assign(new Error(`ENOENT: no such file or directory, open '${file}'`), { code: "ENOENT", syscall: "open", path: file });
       return read.call(this, file, ...rest);
     });
@@ -788,12 +1201,33 @@ test("the part folder of a run killed outright: left alone while it may be at wo
   // Killed as its files were being swapped: the earlier kit is in its .earlier.
   const swapping = path.join(dir, `.easybrandkit-part-${gone}-0a1b2c40`);
   const beside = path.join(parent, `.easybrandkit-part-${gone}-0a1b2c41`);
-  for (const at of [dead, fresh, live, beside]) writeFiles(at, { "logo-01.png": "half" });
-  writeFiles(swapping, { "logo-01.png": "half", ".earlier/brand.json": "old" });
+  for (const at of [dead, fresh, live, beside]) writeFiles(at, { [`${WORK}/logo-01.png`]: "half" });
+  writeFiles(swapping, { [`${WORK}/logo-01.png`]: "half", [`${WORK}/.earlier/brand.json`]: "old" });
+  // One a run killed at its first step left, with nothing in it yet.
+  const empty = path.join(dir, `.easybrandkit-part-${gone}-0a1b2c45`);
+  fs.mkdirSync(empty);
+  // One with the mode any folder has, a private folder of the user's that was
+  // given such a name, with a file under a kit's name in it, one with a file
+  // of the user's beside the run's folder, and a link of such a name.
+  const older = path.join(dir, `.easybrandkit-part-${gone}-0a1b2c43`);
+  writeFiles(older, { [`${WORK}/logo-01.png`]: "mine" });
+  const theirs = path.join(dir, `.easybrandkit-part-${gone}-0a1b2c46`);
+  writeFiles(theirs, { "logo-01.png": "mine", "letters/one.txt": "mine" });
+  const both = path.join(dir, `.easybrandkit-part-${gone}-0a1b2c47`);
+  writeFiles(both, { "logo-01.png": "mine", [`${WORK}/logo-01.png`]: "half" });
+  for (const at of [dead, fresh, live, swapping, beside, empty, theirs, both]) fs.chmodSync(at, 0o700);
+  fs.chmodSync(older, 0o755);
+  const elsewhereToo = path.join(parent, "mine");
+  writeFiles(elsewhereToo, { "logo-01.png": "mine" });
+  fs.chmodSync(elsewhereToo, 0o700);
+  const linked = path.join(dir, `.easybrandkit-part-${gone}-0a1b2c44`);
+  fs.symlinkSync(elsewhereToo, linked, "junction");
   const old = new Date(Date.now() - STALE - 60_000);
-  for (const at of [dead, live, swapping, beside]) {
-    for (const file of ["logo-01.png", ".earlier/brand.json", ".earlier", ""]) if (fs.existsSync(path.join(at, file))) fs.utimesSync(path.join(at, file), old, old);
-  }
+  const age = (at) => {
+    if (fs.lstatSync(at).isDirectory()) for (const name of fs.readdirSync(at)) age(path.join(at, name));
+    fs.utimesSync(at, old, old);
+  };
+  for (const at of [dead, live, swapping, beside, empty, older, theirs, both, elsewhereToo]) age(at);
   assert.ok(checkDir(dir).includes("brand.json"), "part folders do not count");
   const run = startRun(dir, checkDir(dir));
   writeFiles(run.work, FRESH);
@@ -801,15 +1235,42 @@ test("the part folder of a run killed outright: left alone while it may be at wo
   discardRun(run);
   assert.equal(fs.existsSync(dead), false, "stale: its process is gone and nothing changed in it for long");
   assert.equal(fs.existsSync(beside), false, "stale, next to the kit's folder");
+  assert.equal(fs.existsSync(empty), false, "stale, with nothing in it");
   assert.equal(fs.existsSync(fresh), true, "changed a moment ago");
   assert.equal(fs.existsSync(live), true, "its process runs");
-  assert.equal(fs.existsSync(path.join(swapping, ".earlier", "brand.json")), true, "it holds an earlier kit");
+  assert.equal(fs.existsSync(path.join(swapping, WORK, ".earlier", "brand.json")), true, "it holds an earlier kit");
+  if (process.platform !== "win32") assert.equal(fs.existsSync(path.join(older, WORK, "logo-01.png")), true, "not as a run makes it");
+  const kept = ["letters/", `letters/one.txt ${hash("mine")}`, `logo-01.png ${hash("mine")}`];
+  assert.deepEqual(filesOf(theirs), kept, "no run made what is in it");
+  assert.deepEqual(filesOf(both), kept.slice(-1), "what a run made in it goes, and nothing else");
+  assert.equal(fs.lstatSync(linked).isSymbolicLink(), true, "a link");
+  assert.equal(fs.existsSync(path.join(elsewhereToo, "logo-01.png")), true);
+
+  // One of another user's stays, and on a disk that gives every folder the
+  // same mode, as NTFS does, a run's own is told by its owner alone.
+  if (process.platform !== "win32") {
+    const lstat = fs.lstatSync;
+    const parts = (at) => [PART_NAME, WORK_NAME].some((name) => name.test(path.basename(String(at))));
+    for (const [play, stays] of [[(s, at) => (at === older ? { uid: ANOTHER, mode: (s.mode & ~0o777) | 0o700 } : {}), true], [(s) => ({ mode: s.mode | 0o777 }), false]]) {
+      t.mock.method(fs, "lstatSync", (at, ...rest) => {
+        const s = lstat(at, ...rest);
+        return s && parts(at) ? Object.assign(s, play(s, at)) : s;
+      });
+      const run = startRun(dir, checkDir(dir));
+      writeFiles(run.work, FRESH);
+      await saveRun(run, earlierOf(dir));
+      t.mock.restoreAll();
+      assert.equal(fs.existsSync(older), stays);
+      assert.deepEqual([filesOf(theirs), filesOf(both)], [kept, kept.slice(-1)]);
+    }
+  }
 
   // Next to a folder that a run makes, once its part folder has become it.
   const elsewhere = path.join(parent, "elsewhere");
   const besideNew = path.join(elsewhere, `.easybrandkit-part-${gone}-0a1b2c42`);
-  writeFiles(besideNew, { "logo-01.png": "half" });
-  for (const file of ["logo-01.png", ""]) fs.utimesSync(path.join(besideNew, file), old, old);
+  writeFiles(besideNew, { [`${WORK}/logo-01.png`]: "half" });
+  fs.chmodSync(besideNew, 0o700);
+  age(besideNew);
   const made = startRun(path.join(elsewhere, "acme"), checkDir(path.join(elsewhere, "acme")));
   writeFiles(made.work, FRESH);
   await saveRun(made, earlierOf(path.join(elsewhere, "acme")));
@@ -887,11 +1348,41 @@ test("a folder that a run killed while its files moved left without brand.json i
   const other = path.join(parent, "other");
   writeFiles(other, { "notes.txt": "mine", [`.easybrandkit-part-${gone}-0a1b2c3d/.earlier/notes.txt`]: "half", "backup/brand.json": EARLIER["brand.json"] });
   assert.throws(() => checkDir(other), (err) => err.message === `${other} is not empty and holds no earlier brand kit. Pick another folder with --out.`);
+  // Nor does one behind a link, which no run makes: a kit elsewhere is not to
+  // be moved back into this folder.
+  const elsewhere = path.join(parent, "elsewhere");
+  writeFiles(elsewhere, { ...EARLIER, ".earlier/brand.json": EARLIER["brand.json"] });
+  const ours = `.easybrandkit-part-${gone}-0a1b2c3d`;
+  for (const at of [ours, path.join(ours, ".earlier"), path.basename(keptFolder)]) {
+    const planted = fs.mkdtempSync(path.join(parent, "planted-"));
+    writeFiles(planted, { "notes.txt": "mine" });
+    fs.mkdirSync(path.dirname(path.join(planted, at)), { recursive: true });
+    fs.symlinkSync(elsewhere, path.join(planted, at), "junction");
+    assert.throws(() => checkDir(planted), (err) => err.message === `${planted} is not empty and holds no earlier brand kit. Pick another folder with --out.`, at);
+  }
+});
+
+test("a folder that a killed run of another user left without its kit is refused with who can put it back", { skip: posixOnly || (process.getuid() === 0 && "root opens every folder") }, (t) => {
+  const parent = tempParent(t);
+  const dir = path.join(parent, "kit");
+  const part = path.join(dir, `.easybrandkit-part-${endedPid()}-0a1b2c3d`);
+  writeFiles(dir, { "notes.txt": "mine", [`${path.basename(part)}/.earlier/brand.json`]: EARLIER["brand.json"] });
+  // As a part folder of another user's, which is open to that user alone.
+  fs.chmodSync(part, 0);
+  try {
+    assert.throws(() => checkDir(dir), (err) => err.message === `${dir} is not empty and holds no brand.json, but the hidden folder ${part} is another user's and can hold the earlier kit of a run that did not finish. Have that user run easybrandkit there again, or pick another folder with --out.`);
+    // While nothing of the user's is beside it, the folder counts as empty.
+    fs.rmSync(path.join(dir, "notes.txt"));
+    assert.equal(checkDir(dir), null);
+  } finally {
+    fs.chmodSync(part, 0o700);
+  }
 });
 
 // A run in a process of its own that kills itself (SIGKILL) in the middle of
 // its moves: right after the count-th file has gone aside into .earlier, or
-// has come into the kit's folder, page texts too. With earlier, the kit's
+// has come into the kit's folder, page texts too, or, "whole", right after
+// its count-th move of any kind. With earlier, the kit's
 // folder is not there as the run starts, so its part folder is made next to
 // it, and that kit comes into the folder while the run works, as another
 // run's would.
@@ -922,7 +1413,7 @@ function killedRun(parent, dir, files, { stage, count, earlier = null }) {
       '  const part = /[\\\\/]\\.easybrandkit-part-[^\\\\/]+[\\\\/]/;',
       '  const aside = /[\\\\/]\\.earlier[\\\\/]/.test(String(to));',
       '  const coming = part.test(String(from)) && !/[\\\\/]\\.earlier[\\\\/]/.test(String(from)) && !part.test(String(to));',
-      '  if ((stage === "aside" ? aside : coming) && --left === 0) process.kill(process.pid, "SIGKILL");',
+      '  if ((stage === "whole" || (stage === "aside" ? aside : coming)) && --left === 0) process.kill(process.pid, "SIGKILL");',
       "};",
       "saveRun(run, () => checkDir(dir, { saving: true }) || []);",
       "",
@@ -939,7 +1430,7 @@ function killedRun(parent, dir, files, { stage, count, earlier = null }) {
 function refusedAfterKill(dir, broughtIn = "", { pages = false } = {}) {
   const part = fs.readdirSync(dir).find((name) => name.startsWith(".easybrandkit-part-"));
   assert.ok(part, `a part folder in ${dir}: ${fs.readdirSync(dir).join(" ")}`);
-  const aside = path.join(dir, part, ".earlier");
+  const aside = path.join(dir, part, fs.readdirSync(path.join(dir, part)).find((name) => WORK_NAME.test(name)), ".earlier");
   const remove = broughtIn ? `remove ${broughtIn}, which that run brought in too, ` : "";
   const back = pages ? `Move the files in ${path.join(aside, "pages")} back into ${path.join(dir, "pages")}, and the other files in ${aside} back into ${dir}` : `Move them back into ${dir}`;
   const said = `${dir} holds no brand.json: a run that did not finish putting its kit in place left the earlier kit's brand.json in ${aside}, with the files it had moved aside. ${back}, replacing any files of the same name there, which are that run's, ${remove}and run again.`;
@@ -1085,15 +1576,15 @@ test("a run that started before its kit's folder was there and is killed as its 
   }
 });
 
-test("the list of files a killed run brought in names nothing outside the kit's folder", (t) => {
+test("the list of files a killed run brought in names nothing outside the kit's folder, and no file a kit does not write", (t) => {
   const parent = tempParent(t);
   const dir = path.join(parent, "kit");
   const part = path.join(dir, `.easybrandkit-part-${endedPid()}-0a1b2c3d`);
-  writeFiles(part, { ".earlier/brand.json": kitOf("earlier", ["logo-01.png"])["brand.json"], ".coming": JSON.stringify(["../outside.txt", "pages/../../outside.txt", ".hidden", 7, "logo-02.png"]) });
-  writeFiles(dir, { "logo-02.png": "theirs", ".hidden": "x" });
+  writeFiles(part, { ".earlier/brand.json": kitOf("earlier", ["logo-01.png"])["brand.json"], ".coming": JSON.stringify(["../outside.txt", "pages/../../outside.txt", ".hidden", 7, "thesis.docx", "pages/draft.md", "logo-02.png", "pages/home.md"]) });
+  writeFiles(dir, { "logo-02.png": "theirs", ".hidden": "x", "thesis.docx": "mine", "pages/draft.md": "mine", "pages/home.md": "theirs" });
   writeFiles(parent, { "outside.txt": "mine" });
   assert.throws(() => checkDir(dir), (err) => {
-    assert.match(err.message, /, remove logo-02\.png, which that run brought in too, and run again\.$/);
+    assert.match(err.message, /, remove logo-02\.png and pages\/home\.md, which that run brought in too, and run again\.$/);
     return true;
   });
 });
@@ -1217,8 +1708,9 @@ test("the CLI says what a failed run leaves, on the error's own line, and --help
   assert.equal(fresh.status, 1);
   assert.equal(fresh.stderr, `easybrandkit: ${none}\n`);
   assert.deepEqual(fs.readdirSync(parent), ["kit"]);
-  // A file, a folder below a file, and a link to nothing, also written with
-  // a slash at its end, are no folders.
+  // A file, a folder below a file, and one below a link to nothing are no
+  // folders, and a link itself, also written with a slash at its end, is
+  // written to by no run, wherever it leads.
   const notes = path.join(dir, "notes.txt");
   for (const out of [notes, path.join(notes, "kit"), path.join(notes, "kit", "deeper")]) {
     const file = cli("--out", out);
@@ -1229,14 +1721,17 @@ test("the CLI says what a failed run leaves, on the error's own line, and --help
   for (const out of [path.join(parent, "dangling"), `${path.join(parent, "dangling")}${path.sep}`]) {
     const link = cli("--out", out);
     assert.equal(link.status, 1);
-    assert.equal(link.stderr, `easybrandkit: ${out} is a link to ${path.join(parent, "nowhere", "real")}, which is not there. Pick a folder with --out.\n`);
+    assert.equal(link.stderr, `easybrandkit: Cannot write to ${cut(out)}: ${LINKED}.\n`);
   }
+  const below = cli("--out", path.join(parent, "dangling", "kit"));
+  assert.equal(below.status, 1);
+  assert.equal(below.stderr, `easybrandkit: ${path.join(parent, "dangling")} is a link to ${path.join(parent, "nowhere", "real")}, which is not there. Pick a folder with --out.\n`);
   // Two links that lead to each other.
   if (process.platform !== "win32") {
     fs.symlinkSync("loop-b", path.join(parent, "loop-a"));
     fs.symlinkSync("loop-a", path.join(parent, "loop-b"));
-    // At the folder itself, or on the way to it.
-    for (const out of [path.join(parent, "loop-a"), path.join(parent, "loop-a", "x"), path.join(parent, "loop-a", "x", "y")]) {
+    // On the way to the folder.
+    for (const out of [path.join(parent, "loop-a", "x"), path.join(parent, "loop-a", "x", "y")]) {
       const loop = cli("--out", out);
       assert.equal(loop.status, 1);
       assert.equal(loop.stderr, `easybrandkit: ${path.join(parent, "loop-a")} is a link that does not lead to a folder. Pick a folder with --out.\n`);

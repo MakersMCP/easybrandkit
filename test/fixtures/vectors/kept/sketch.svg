@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg width="120px" height="48px" viewBox="0 0 120 48" version="1.1" xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" xmlns:sketch="http://www.bohemiancoding.com/sketch/ns">
+    <!-- Generator: Sketch 63.1 (92452) - https://sketch.com -->
+    <title>logo/acme</title>
+    <desc>Created with Sketch.</desc>
+    <defs>
+        <polygon id="path-1" points="0 0 40 0 40 40 0 40"></polygon>
+        <radialGradient cx="50%" cy="0%" fx="50%" fy="0%" r="100%" id="radialGradient-3"><stop stop-color="#FFE259" offset="0%"></stop><stop stop-color="#FFA751" offset="100%"></stop></radialGradient>
+    </defs>
+    <g id="Page-1" stroke="none" stroke-width="1" fill="none" fill-rule="evenodd" sketch:type="MSPage">
+        <g id="logo" transform="translate(4.000000, 4.000000)" sketch:type="MSLayerGroup">
+            <mask id="mask-2" fill="white">
+                <use xlink:href="#path-1"></use>
+            </mask>
+            <use id="Mask" fill="url(#radialGradient-3)" xlink:href="#path-1"></use>
+            <path d="M20,-10 L60,30 L20,70 L-20,30 Z" id="Shape" fill="#D53F8C" opacity="0.500000" mask="url(#mask-2)"></path>
+            <path d="M56,8 L104,8 M56,20 L92,20 M56,32 L100,32" stroke="#2D3748" stroke-width="4" stroke-linecap="round" sketch:type="MSShapeGroup"></path>
+        </g>
+    </g>
+</svg>

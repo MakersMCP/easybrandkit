@@ -15,7 +15,7 @@ const path = require("node:path");
 const test = require("node:test");
 const { spawnSync } = require("node:child_process");
 const { readArgv, readObject, build, USAGE, OUT_MOST } = require("../skills/easybrandkit/scripts/easybrandkit");
-const { OUT_ROOM, OWN_ROOM, roomFor, startRun, saveRun } = require("../skills/easybrandkit/scripts/lib/run");
+const { OUT_ROOM, OWN_ROOM, startRun, saveRun } = require("../skills/easybrandkit/scripts/lib/run");
 const { TEMP_ROOM, TEMP_MOST, tempOf } = require("../skills/easybrandkit/scripts/lib/chrome");
 const { checkDir, defaultFolder, folderRefused } = require("../skills/easybrandkit/scripts/lib/folder");
 const { makeKit, normalizeUrl } = require("../skills/easybrandkit/scripts/lib/kit");
@@ -151,10 +151,9 @@ const judged = (read) => {
   }
 };
 
-test("the room a run needs in the kit's folder is its longest path there, counted from the code, its part folder with an earlier kit's file of a name of 255 bytes in .replaced, and the kit's folder takes what that leaves of Linux's longest path; the temp folder's room is the browser's profile with its longest stand-in; all of them the same on macOS and Windows; the README, SKILL.md and the help give the numbers and the refusals' words", () => {
+test("the room a run keeps in the kit's folder is that of its part folder with a file of a name of 255 bytes in .replaced, and what it needs there its longest path, counted from the code, with the longest name a kit gives, and the kit's folder takes what the first leaves of Linux's longest path; the temp folder's room is the browser's profile with its longest stand-in; all of them the same on macOS and Windows; the README, SKILL.md and the help give the numbers and the refusals' words", () => {
   assert.equal(OUT_ROOM, bytes(`/.easybrandkit-part-4294967295-0123abcd/.replaced/${"n".repeat(255)}`));
-  assert.equal(OWN_ROOM, bytes("/.easybrandkit-part-4294967295-0123abcd/.replaced/googleplay-shot-01.webp"));
-  assert.equal(roomFor(200), bytes(`/.easybrandkit-part-4294967295-0123abcd/.replaced/${"n".repeat(200)}`));
+  assert.equal(OWN_ROOM, bytes("/.easybrandkit-part-4294967295-0123abcd/.work-0123456789abcdef/.replaced/googleplay-shot-01.webp"));
   assert.equal(TEMP_ROOM, bytes("/easybrandkit-chrome-XXXXXX/stand-ins/sensible-browser"));
   assert.deepEqual([OUT_MOST + OUT_ROOM, TEMP_MOST + TEMP_ROOM], [PATH_MOST, PATH_MOST]);
   assert.deepEqual([PATH_MOST, OUT_MOST, TEMP_MOST], [4095, 3790, 4041]);
@@ -280,7 +279,7 @@ test("a name too long for the disk it would go on is told by that disk, once the
   for (const [fits, over] of [["\u00e9".repeat(127) + "a", "\u00e9".repeat(128)], ["\u{1f642}".repeat(63) + "abc", "\u{1f642}".repeat(64)]]) {
     assert.deepEqual([bytes(fits), bytes(over)], [255, 256]);
     const dir = folder();
-    const said = (where) => `The name ${cut(over)}, of 256 bytes, is longer than the disk that holds ${where} takes in one name. Pick another folder with --out.`;
+    const said = (where) => `The name ${cut(over)}, of 256 bytes, is longer than the disk that holds ${cut(where)} takes in one name. Pick another folder with --out.`;
     for (const out of [over, path.join(over, "kit"), path.join("new", over), path.join("new", "deeper", over, "kit")]) {
       takenThen({ url: URL_GIVEN, out: path.join(dir, out) }, said(dir));
       takenThen({ url: URL_GIVEN, out }, said("."), { cwd: dir });
@@ -298,6 +297,9 @@ test("a name too long for the disk it would go on is told by that disk, once the
     const start = path.join(dir, fits, fits);
     fs.mkdirSync(start, { recursive: true });
     takenThen({ url: URL_GIVEN, out: "kit" }, none, { cwd: start });
+    // The folder that is there is named as the name is, cut to 100 characters.
+    takenThen({ url: URL_GIVEN, out: path.join(start, over) }, said(start));
+    assert.ok(said(start).length < 400);
   }
 });
 
@@ -331,7 +333,7 @@ test("a folder whose whole path, with what a run makes in it, is longer than the
   if (countsBytes) {
     const over = "\u00e9".repeat(128);
     const dir = folder();
-    takenThen({ url: URL_GIVEN, out: path.join(dir, over) }, `The name ${cut(over)}, of 256 bytes, is longer than the disk that holds ${dir} takes in one name. Pick another folder with --out.`, { preload });
+    takenThen({ url: URL_GIVEN, out: path.join(dir, over) }, `The name ${cut(over)}, of 256 bytes, is longer than the disk that holds ${cut(dir)} takes in one name. Pick another folder with --out.`, { preload });
   }
   assert.deepEqual(fs.readdirSync(deep), []);
   // One that is there, and the one by default, from folders at the edge.
@@ -345,32 +347,36 @@ test("a folder whose whole path, with what a run makes in it, is longer than the
     takenThen({ url: URL_GIVEN }, words(name, size), { cwd: start, preload });
     for (const at of [there, start]) assert.deepEqual(fs.readdirSync(at), []);
   }
-  // One that holds an earlier kit, whose file goes aside as the new kit goes
-  // in: the longest name of those that are there counts, not of one its
-  // brand.json lists alone or of the user's own.
+  // One that holds an earlier kit: no file of a longer name than a kit gives
+  // goes aside, whatever its brand.json lists, so none takes more room.
   const held = exact(folder(), 800);
   const listed = [174, 250].map((n) => `${"l".repeat(n - 4)}.png`);
   put(held, { "brand.json": JSON.stringify({ version: 1, logos: listed.map((file) => ({ file })) }), [listed[0]]: "old", [`${"u".repeat(215)}.txt`]: "mine" });
   const goesOn = `${none} The kit already in ${held} is as it was.`;
-  assert.equal(800 + roomFor(174), 1024);
-  takenThen({ url: URL_GIVEN, out: held }, `${cut(held)} is 800 bytes as a whole path, 1024 with what easybrandkit makes in it, longer than the system takes. Pick a folder with a shorter path with --out.`, { preload });
-  takenThen({ url: URL_GIVEN, out: held }, goesOn);
-  fs.renameSync(path.join(held, listed[0]), path.join(held, listed[0].slice(1)));
-  put(held, { "brand.json": JSON.stringify({ version: 1, logos: [{ file: listed[0].slice(1) }, { file: listed[1] }] }) });
   takenThen({ url: URL_GIVEN, out: held }, goesOn, { preload });
   assert.equal(fs.readdirSync(held).length, 3);
+  // Below a link that leads nowhere, a path too long for the system is told
+  // by its length, not by the link, and one that has room by the link.
+  const start = folder();
+  fs.symlinkSync("nowhere", path.join(start, "link"));
+  const past = path.join(start, "link", ...Array(4).fill("n".repeat(250)));
+  takenThen({ url: URL_GIVEN, out: past }, said(past, bytes(past)), { preload });
+  takenThen({ url: URL_GIVEN, out: path.join(start, "link", "kit") }, `${path.join(start, "link")} is a link to nowhere, which is not there. Pick a folder with --out.`, { preload });
 });
 
 // A link's text is any text, so one can lead to a name its disk does not
 // take. Nothing can be there, and the look along the link ended the run in
 // Node's words, "ENAMETOOLONG: name too long, stat '...'".
-test("a link that leads to a name its disk does not take is told as one to a folder that is not there, as the folder given, on the way to it and through another link, and so is one in CHROME_PATH; a folder given past such a name and back is the one it leads to", { skip: posixOnly }, () => {
+test("a link that leads to a name its disk does not take is told as one to a folder that is not there, on the way to the folder given and through another link, and as a link where it is the folder given, and so is one in CHROME_PATH; a folder given past such a name and back is the one it leads to", { skip: posixOnly }, () => {
   const name = "\u65e5".repeat(99);
   const dir = folder();
   fs.symlinkSync(name, path.join(dir, "link"));
   fs.symlinkSync("link", path.join(dir, "further"));
   const lost = (at, to) => `${at} is a link to ${to}, which is not there. Pick a folder with --out.`;
-  for (const out of ["link", "link/kit", "link/new/kit"]) {
+  const linked = (out) => `Cannot write to ${cut(out)}: it is a link, and easybrandkit writes to no folder that is one: give the folder it leads to as --out.`;
+  takenThen({ url: URL_GIVEN, out: "link" }, linked("link"), { cwd: dir });
+  takenThen({ url: URL_GIVEN, out: path.join(dir, "link") }, linked(path.join(dir, "link")));
+  for (const out of ["link/kit", "link/new/kit"]) {
     takenThen({ url: URL_GIVEN, out }, lost("link", name), { cwd: dir });
     takenThen({ url: URL_GIVEN, out: path.join(dir, out) }, lost(path.join(dir, "link"), name));
   }
@@ -392,10 +398,10 @@ test("makeKit() refuses a folder by its path's form in the same words, for code 
   assert.deepEqual(fs.readdirSync(dir), []);
 });
 
-// The files of a kit, those of an earlier one among them, one of which its
-// brand.json gives a name of 255 bytes, as one the user gave a logo.
+// The files of a kit, those of an earlier one among them, and one of the
+// user's own whose name of 255 bytes its brand.json lists as a logo.
 const LONG = `${"n".repeat(251)}.png`;
-const EARLIER = { "brand.json": JSON.stringify({ version: 1, logos: [{ file: LONG }], card: { file: "card.png" } }), "BRAND.md": "old", "card.png": "old", [LONG]: "old", "pages/integrations.md": "old", "notes.txt": "mine" };
+const EARLIER = { "brand.json": JSON.stringify({ version: 1, logos: [{ file: LONG }], card: { file: "card.png" }, stores: [{ assets: [{ file: "googleplay-shot-01.webp" }] }] }), "BRAND.md": "old", "card.png": "old", "googleplay-shot-01.webp": "old", [LONG]: "mine", "pages/integrations.md": "old", "notes.txt": "mine" };
 const FRESH = { "brand.json": JSON.stringify({ version: 1, logos: [{ file: "logo-01.png" }] }), "BRAND.md": "new", "logo-01.png": "new", "googleplay-shot-01.webp": "new", "pages/integrations.md": "new" };
 const put = (dir, files) => {
   for (const [name, body] of Object.entries(files)) {
@@ -404,7 +410,7 @@ const put = (dir, files) => {
   }
 };
 
-test("a kit goes whole into a folder of OUT_MOST bytes over an earlier kit whose file has a name of 255 bytes, nothing left beside it and the user's file as it was, and the longest path the run makes there is the longest the system takes, so the room is no more than a run needs", { skip: posixOnly }, async (t) => {
+test("a kit goes whole into a folder of OUT_MOST bytes over an earlier kit, nothing left beside it and the user's files as they were, one of a name of 255 bytes that its brand.json lists among them, and the longest path the run makes there is within the room it needs", { skip: posixOnly }, async (t) => {
   const above = folder();
   const at = exact(above, OUT_MOST);
   // The part folder's name with a process's id of the most digits, as one
@@ -418,7 +424,7 @@ test("a kit goes whole into a folder of OUT_MOST bytes over an earlier kit whose
   let longest = 0;
   const { rmSync } = fs;
   t.mock.method(fs, "rmSync", (gone, options) => {
-    if (path.basename(gone).startsWith(".easybrandkit-part-")) for (const name of fs.readdirSync(gone, { recursive: true })) longest = Math.max(longest, bytes(path.join(gone, name)));
+    if (path.basename(gone).startsWith(".work-")) for (const name of fs.readdirSync(gone, { recursive: true })) longest = Math.max(longest, bytes(path.join(gone, name)));
     return rmSync(gone, options);
   });
   Object.defineProperty(process, "pid", { value: 4294967295, configurable: true });
@@ -429,8 +435,10 @@ test("a kit goes whole into a folder of OUT_MOST bytes over an earlier kit whose
   } finally {
     Object.defineProperty(process, "pid", { value: pid, configurable: true });
   }
-  assert.equal(longest, PATH_MOST);
-  assert.deepEqual(fs.readdirSync(at).sort(), [...Object.keys(FRESH).filter((name) => !name.includes("/")), "notes.txt", "pages"].sort());
+  assert.equal(longest, OUT_MOST + OWN_ROOM);
+  assert.ok(longest <= PATH_MOST);
+  assert.deepEqual(fs.readdirSync(at).sort(), [...Object.keys(FRESH).filter((name) => !name.includes("/")), LONG, "notes.txt", "pages"].sort());
+  assert.equal(fs.readFileSync(path.join(at, LONG), "utf8"), "mine");
   assert.equal(fs.readFileSync(path.join(at, "notes.txt"), "utf8"), "mine");
   assert.equal(fs.readFileSync(path.join(at, "pages", "integrations.md"), "utf8"), "new");
 });
@@ -508,7 +516,7 @@ test("a temp folder the browser's profile cannot be made in stops the run before
   fs.symlinkSync("\u65e5".repeat(99), path.join(dir, "link"));
   const cases = [["nothing", "no such file or directory (ENOENT)"], ["afile", "not a directory (ENOTDIR)"], ["shut", "permission denied (EACCES)"]];
   if (countsBytes) cases.push(["link", "name too long (ENAMETOOLONG)"]);
-  const words = (temp, said) => `chrome was not started: easybrandkit could not make the browser's profile in the temp folder, ${temp}: ${said}. Set TMPDIR to a folder this user may write in.`;
+  const words = (temp, said) => `chrome was not started: easybrandkit could not make the browser's profile in the temp folder, ${cut(temp)}: ${said}. Set TMPDIR to a folder this user may write in.`;
   const run = (name, said, options = {}) => {
     for (const [TMPDIR, cwd] of [[path.join(dir, name), root], [`./${name}`, dir]]) takenThen({ url: URL_GIVEN, out: path.join(dir, "kit") }, said, { ...options, cwd, env: { CHROME_PATH: chrome, TMPDIR } });
   };

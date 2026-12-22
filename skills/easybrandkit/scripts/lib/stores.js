@@ -406,7 +406,7 @@ async function readSource(link, dir, guard = guardFor(null)) {
       const suffix = image.kind === "screenshot" ? `shot-${String(++shot).padStart(2, "0")}` : image.kind;
       const file = `${link.type}-${suffix}.${info.ext}`;
       try {
-        fs.writeFileSync(path.join(dir, file), body);
+        fs.writeFileSync(path.join(dir, file), body, { flag: "wx" });
       } catch (err) {
         notWritten = err;
         throw err;

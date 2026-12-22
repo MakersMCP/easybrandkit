@@ -1,0 +1,337 @@
+"use strict";
+
+// The hidden folder a run works in, when its name comes to stand for
+// something else while the run goes on, as it can where others may write in
+// the folder around it. Each run here is gone through once for every call of
+// node:fs it makes: right before that call the folder is given another name,
+// and a folder of the user's, or a link to one, takes its place. Whichever
+// call it is, the user's folder keeps every file as it was and gets none, what
+// the run made is gone, and the kit's folder holds the whole new kit when the
+// run ended well, and the whole earlier one when it did not. With the hidden
+// folder held open, as on Linux, and by names alone, as on other systems.
+
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const os = require("node:os");
+const path = require("node:path");
+const { spawnSync } = require("node:child_process");
+const test = require("node:test");
+const { startRun, discardRun, saveRun, dropNew, sweep, removedFrom, toldPlainly, STALE } = require("../skills/easybrandkit/scripts/lib/run");
+const { checkDir } = require("../skills/easybrandkit/scripts/lib/folder");
+
+const PART_NAME = /^\.easybrandkit-part-\d+-[0-9a-f]{8}$/;
+
+// The calls of node:fs that take a path, as they are.
+const real = Object.fromEntries(Object.entries(fs).filter(([name, call]) => name.endsWith("Sync") && typeof call === "function" && !/^(f(chmod|chown|datasync|stat|sync|truncate|utimes)|close|readv?|writev?)Sync$/.test(name)));
+
+const root = fs.mkdtempSync(path.join(path.resolve(os.tmpdir()), "ebk-hold-"));
+test.after(() => fs.rmSync(root, { recursive: true, force: true }));
+// Node.js loads what rmSync works with when it is first called, with the calls
+// as they are then, which are not to be those that watched() puts there.
+fs.mkdirSync(path.join(root, "first"));
+fs.rmSync(path.join(root, "first"), { recursive: true });
+
+function writeFiles(dir, files) {
+  for (const [file, body] of Object.entries(files)) {
+    real.mkdirSync(path.dirname(path.join(dir, file)), { recursive: true });
+    real.writeFileSync(path.join(dir, file), body);
+  }
+}
+
+// Every file, folder and link in dir, each file with its words; null when
+// there is no dir.
+function filesOf(dir, rel = "") {
+  if (!fs.existsSync(dir)) return null;
+  const found = {};
+  for (const entry of fs.readdirSync(path.join(dir, rel), { withFileTypes: true })) {
+    const name = path.posix.join(rel, entry.name);
+    if (entry.isDirectory()) Object.assign(found, { [name]: "a folder" }, filesOf(dir, name));
+    else found[name] = entry.isSymbolicLink() ? "a link" : fs.readFileSync(path.join(dir, name), "utf8");
+  }
+  return found;
+}
+
+// A folder made as private and as old, with all in it, as one that a killed
+// run left has to be before a later run removes it.
+function aged(dir) {
+  const old = new Date(Date.now() - STALE - 60_000);
+  const age = (at) => {
+    if (fs.statSync(at).isDirectory()) for (const name of fs.readdirSync(at)) age(path.join(at, name));
+    fs.utimesSync(at, old, old);
+  };
+  fs.chmodSync(dir, 0o700);
+  age(dir);
+  return dir;
+}
+
+const kitOf = (words, logos) => ({
+  "brand.json": JSON.stringify({ version: 1, words, logos: logos.map((file) => ({ file })) }),
+  ...Object.fromEntries(logos.map((file) => [file, words])),
+  "pages/home.md": words,
+});
+const EARLIER = { ...kitOf("old", ["logo-01.png"]), "pages/mine.txt": "mine" };
+const FRESH = kitOf("new", ["logo-01.png"]);
+// The user's own folder: a file under a name no run gives, and some under
+// names a run gives in a folder of its own.
+const MINE = Object.fromEntries(["diary.txt", "brand.json", "logo-01.png", "pages/home.md", ".earlier/brand.json", ".new/logo-01.png"].map((file) => [file, "mine"]));
+
+// What the kit's folder holds with the earlier kit in it, and with the new
+// one, alone or where the earlier one was.
+const pages = { pages: "a folder" };
+const KEPT = { ...pages, ...EARLIER };
+const NEW = { ...pages, ...FRESH };
+const REPLACED = { ...NEW, "pages/mine.txt": "mine" };
+
+// Does work with node:fs watched. From when the hidden folder has been made,
+// the second one where which is 2, or from the start for the one given, each
+// call that names a path in home, or a folder held open, counts, and right
+// before the one with the number change that folder gets another name, and
+// mine, or a link to it, takes its place. Without open, no folder can be held
+// open.
+async function watched({ home, hidden, which, change, mine, link, open }, work) {
+  const seen = { calls: 0, hidden, away: "" };
+  let made = 0;
+  const counts = (at) => typeof at === "string" && (at.startsWith("/proc/self/fd/") || at === home || at.startsWith(home + path.sep));
+  for (const name of Object.keys(real)) {
+    const call = (...args) => {
+      if (name === "openSync" && !open && args[1] & fs.constants.O_DIRECTORY) throw Object.assign(new Error("EMFILE: too many open files, open"), { code: "EMFILE", syscall: "open" });
+      if (seen.hidden && args.slice(0, 2).some(counts) && ++seen.calls === change) {
+        seen.away = path.join(path.dirname(seen.hidden), "moved");
+        // Not there any more once the run has removed it.
+        if (real.existsSync(seen.hidden)) real.renameSync(seen.hidden, seen.away);
+        if (link) real.symlinkSync(mine, seen.hidden, "junction");
+        else real.renameSync(mine, seen.hidden);
+      }
+      const given = real[name](...args);
+      if (name === "mkdirSync" && !seen.hidden && PART_NAME.test(path.basename(args[0])) && ++made === which) seen.hidden = args[0];
+      return given;
+    };
+    fs[name] = Object.assign(call, real[name]);
+  }
+  try {
+    seen.said = (await work(seen)) || "";
+  } finally {
+    Object.assign(fs, real);
+  }
+  return seen;
+}
+
+// The user's folder or a link to it, with the hidden folder held open or by
+// names alone: all four, or two that have each once.
+const WAYS = [[false, true], [true, true], [false, false], [true, false]].map(([link, open]) => ({ link, open: open && process.platform === "linux" }));
+const TWO = WAYS.slice(1, 3);
+
+// Goes through every call that work makes for a kit in dir, in each way, and
+// gives what it said, each once, with HOME for the folder dir is in. ready
+// makes what is there before it, and gives the hidden folder when that is
+// there already. holds gives what dir is to hold after it, null for no folder.
+// work may call what it is given where it goes on in another way than a run
+// gone through before it, and the calls up to there are not gone through again.
+async function throughCalls({ ways = WAYS, ready, work, holds, which = 1 }) {
+  const told = new Set();
+  for (const { link, open } of ways) {
+    const home = fs.mkdtempSync(path.join(root, "home-"));
+    const [dir, mine] = [path.join(home, "kit"), path.join(home, "mine")];
+    writeFiles(mine, MINE);
+    aged(mine);
+    const before = filesOf(mine);
+    for (let change = 0, calls = 0, from = 1; change <= calls; change = Math.max(change + 1, from)) {
+      const hidden = (ready && ready(dir)) || "";
+      const seen = await watched({ home, hidden, which, change, mine, link, open }, (now) => work(dir, () => (now.from = now.calls + 1)));
+      if (!change) ({ calls, from = 1 } = seen);
+      const here = `${open ? "held open" : "by names"}, ${link ? "a link" : "a folder"} at call ${change} of ${calls}, ${seen.said || "ended well"}`;
+      assert.deepEqual(filesOf(change && !link ? seen.hidden : mine), before, `the user's folder, ${here}`);
+      if (!change) assert.equal(fs.existsSync(seen.hidden), false, `the hidden folder, ${here}`);
+      else if (link) assert.equal(fs.lstatSync(seen.hidden).isSymbolicLink(), true, `the link, ${here}`);
+      // An empty folder may stay under the other name, and what is in one that
+      // this run did not make.
+      if (!hidden && fs.existsSync(seen.away)) assert.deepEqual(filesOf(seen.away), {}, `the hidden folder, ${here}`);
+      // Out of the way, before what is left is looked at.
+      if (change && !link) fs.renameSync(seen.hidden, mine);
+      else fs.rmSync(seen.hidden, { force: true });
+      fs.rmSync(path.join(path.dirname(seen.hidden), "moved"), { recursive: true, force: true });
+      assert.deepEqual(filesOf(dir), holds(seen.said), `the kit's folder, ${here}`);
+      assert.deepEqual(fs.readdirSync(home).filter((name) => name !== "kit"), ["mine"], `beside the kit's folder, ${here}`);
+      if (seen.said) told.add(seen.said.replaceAll(dir, "DIR").replaceAll(home, "HOME"));
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  }
+  return [...told].sort();
+}
+
+const notMoved = () => Object.assign(new Error("EIO: i/o error, rename"), { code: "EIO", syscall: "rename" });
+
+// A run that puts a kit in dir as the kit goes through one, with words in
+// place of pictures. It fails once its files are made (fails), or the earlier
+// kit comes to dir only then (comes), or the last of its files does not go in
+// (back), for which reached is called. moving is asked before each other move
+// of a file. With its files made, drops takes them out again, and linked puts
+// a link to that folder in the place of the run's own. Gives what it says when
+// it does not end well.
+async function make(dir, { fails, comes, back, reached = () => {}, moving = () => {}, drops, linked } = {}) {
+  const rename = fs.renameSync;
+  let run = null;
+  try {
+    run = startRun(dir, checkDir(dir));
+    fs.mkdirSync(path.join(run.work, "pages"));
+    for (const [file, body] of Object.entries(FRESH)) fs.writeFileSync(path.join(run.work, file), body, { flag: "wx" });
+    if (fails) throw new Error("the site sent nothing");
+    if (comes) writeFiles(dir, EARLIER);
+    if (linked) {
+      real.renameSync(run.work, `${run.work}-was`);
+      real.symlinkSync(linked, run.work, "junction");
+    }
+    if (drops) dropNew(run, []);
+    fs.renameSync = (from, to) => {
+      if (back && to === path.join(dir, "brand.json") && path.dirname(from) === run.work) {
+        reached();
+        throw notMoved();
+      }
+      moving(from, to);
+      return rename(from, to);
+    };
+    await saveRun(run, () => checkDir(dir, { saving: true }) || []);
+    return "";
+  } catch (err) {
+    const removed = run && removedFrom(run);
+    if (removed && err.syscall) return removed.said;
+    return run ? toldPlainly(err, run).message : err.message;
+  } finally {
+    Object.assign(fs, { renameSync: rename });
+    if (run) discardRun(run);
+  }
+}
+
+const earlier = (dir) => writeFiles(dir, EARLIER);
+const NOT_MADE = "No folder could be made in DIR (something else took the place of the folder made there). Pick a folder you can write in with --out.";
+const NOT_MADE_HOME = "No folder could be made in HOME (something else took the place of the folder made there), so DIR cannot be made there. Pick a folder you can write in with --out.";
+const NOT_SAVED = "Something else took the place of the hidden folder the new kit was made in, so no kit was saved.";
+const NOT_PUT = "The new kit could not be put in DIR: something else took the place of the hidden folder it was made in.";
+const AS_IT_WAS = "The kit already there is as it was.";
+
+test("a run over an earlier kit, with something else in the place of its hidden folder from any of its calls on, touches nothing there and leaves one whole kit", async () => {
+  const told = await throughCalls({ ready: earlier, work: (dir) => make(dir), holds: (said) => (said ? KEPT : REPLACED) });
+  assert.deepEqual(told, [NOT_MADE, NOT_SAVED, `${NOT_PUT} ${AS_IT_WAS}`]);
+});
+
+test("so does one that fails, and one whose files go back", async () => {
+  const failed = await throughCalls({ ready: earlier, work: (dir) => make(dir, { fails: true }), holds: () => KEPT });
+  assert.deepEqual(failed, [NOT_MADE, NOT_SAVED, "the site sent nothing"]);
+  const back = await throughCalls({ ready: earlier, work: (dir, reached) => make(dir, { back: true, reached }), holds: () => KEPT });
+  assert.deepEqual(back, [`The new kit could not be put in DIR: brand.json could not be moved (EIO). ${AS_IT_WAS}`, `${NOT_PUT} ${AS_IT_WAS}`]);
+});
+
+test("so does one that makes its kit's folder, and one whose kit's folder comes there while it works, with either of its hidden folders", async () => {
+  const made = await throughCalls({ ways: TWO, work: (dir) => make(dir), holds: (said) => (said ? null : NEW) });
+  assert.deepEqual(made, [NOT_MADE_HOME, NOT_SAVED, `${NOT_PUT} Nothing there was changed.`]);
+  const first = await throughCalls({ ways: TWO, work: (dir) => make(dir, { comes: true }), holds: (said) => (!said ? REPLACED : said.includes("could not be put") ? KEPT : null) });
+  assert.deepEqual(first, [NOT_MADE_HOME, NOT_SAVED, `${NOT_PUT} Nothing there was changed.`]);
+  const second = await throughCalls({ ways: TWO, work: (dir) => make(dir, { comes: true }), holds: (said) => (said ? KEPT : REPLACED), which: 2 });
+  assert.deepEqual(second, [NOT_SAVED, "The new kit could not be put in DIR: something else took the place of the folder made there. Nothing there was changed.", `${NOT_PUT} ${AS_IT_WAS}`]);
+});
+
+test("the hidden folder of a killed run, with something else in its place from any call of its removal on: nothing there is touched", async () => {
+  const pid = spawnSync(process.execPath, ["-p", "process.pid"], { encoding: "utf8" }).stdout.trim();
+  const ready = (dir) => {
+    writeFiles(dir, EARLIER);
+    const hidden = path.join(dir, `.easybrandkit-part-${pid}-0a1b2c3d`);
+    writeFiles(hidden, { ".work-0123456789abcdef/logo-01.png": "half" });
+    return aged(hidden);
+  };
+  const s = fs.statSync(root);
+  assert.deepEqual(await throughCalls({ ready, work: (dir) => sweep(dir, { dev: s.dev, uid: s.uid, mode: 0o700 }), holds: () => KEPT }), []);
+});
+
+test("the kit's own folder, with something else in its place from any call of a run on: nothing there is touched, and each file of the earlier kit is in its folder or in the hidden one there", async () => {
+  for (const { link, open } of TWO) {
+    const home = fs.mkdtempSync(path.join(root, "home-"));
+    const [dir, mine] = [path.join(home, "kit"), path.join(home, "mine")];
+    writeFiles(mine, MINE);
+    const before = filesOf(mine);
+    for (let change = 0, calls = 0; change <= calls; change += 1) {
+      writeFiles(dir, EARLIER);
+      const seen = await watched({ home, hidden: dir, change, mine, link, open }, () => make(dir, { back: true }));
+      if (!change) calls = seen.calls;
+      const here = `${link ? "a link" : "a folder"} at call ${change} of ${calls}, ${seen.said}`;
+      assert.deepEqual(filesOf(change && !link ? dir : mine), before, `the user's folder, ${here}`);
+      const there = Object.entries(filesOf(change ? seen.away : dir));
+      for (const [file, words] of Object.entries(EARLIER)) assert.ok(there.some(([name, body]) => body === words && (name === file || name.endsWith(`/.earlier/${file}`))), `${file}, ${here}`);
+      if (change && !link) fs.renameSync(dir, mine);
+      for (const at of [dir, seen.away || dir]) fs.rmSync(at, { recursive: true, force: true });
+    }
+  }
+});
+
+test("a link in the place of the run's own folder, whose name others may read where the disk keeps no modes: nothing is moved or removed through it, and the kit's folder stays as it was", async () => {
+  const wayIn = "The new kit could not be put in DIR: something else took the place of the folder made there. Nothing there was changed.";
+  for (const [there, how, words] of [[true, {}, NOT_SAVED], [true, { drops: true }, NOT_SAVED], [false, {}, `${NOT_PUT} Nothing there was changed.`], [false, { drops: true }, NOT_SAVED], [false, { comes: true }, wayIn]]) {
+    const home = fs.mkdtempSync(path.join(root, "home-"));
+    const [dir, mine] = [path.join(home, "kit"), path.join(home, "mine")];
+    if (there) writeFiles(dir, EARLIER);
+    writeFiles(mine, MINE);
+    const before = filesOf(mine);
+    const said = await make(dir, { ...how, linked: mine });
+    const here = `${there ? "over an earlier kit" : "a new one"}, ${Object.keys(how)}`;
+    assert.equal(said.replaceAll(dir, "DIR"), words, here);
+    assert.deepEqual(filesOf(mine), before, here);
+    const kit = Object.entries(filesOf(dir) || {}).filter(([name]) => !name.startsWith(".easybrandkit-part-"));
+    assert.deepEqual(Object.fromEntries(kit), there || how.comes ? KEPT : {}, here);
+  }
+});
+
+test("pages/ in the kit's folder that becomes a link right before any of the moves: nothing behind it is taken, and each file of the earlier kit is in the kit's folder, in the folder kept for it or in the pages/ that was there", async () => {
+  // Without a home.md where one goes in, which a move would replace.
+  for (const back of [false, true]) {
+    for (let change = 1, moves = change; change <= moves; change += 1) {
+      const home = fs.mkdtempSync(path.join(root, "home-"));
+      const [dir, mine, was] = ["kit", "mine", "pages"].map((name) => path.join(home, name));
+      const theirs = path.join(dir, "pages");
+      writeFiles(dir, EARLIER);
+      moves = 0;
+      let before = null;
+      const said = await make(dir, {
+        back,
+        moving: (from, to) => {
+          if (++moves !== change) return;
+          writeFiles(mine, { "notes.txt": "mine", ...(path.dirname(to) === theirs ? {} : { "home.md": "mine" }) });
+          before = filesOf(mine);
+          real.renameSync(theirs, was);
+          real.symlinkSync(mine, theirs, "junction");
+        },
+      });
+      const here = `${back ? "back" : "in"}, move ${change} of ${moves}, ${said}`;
+      assert.deepEqual(filesOf(mine), before, here);
+      const left = [...Object.entries(filesOf(dir)), ...Object.entries(filesOf(was)).map(([name, body]) => [`pages/${name}`, body])];
+      if (said) for (const [file, words] of Object.entries(EARLIER)) assert.ok(left.some(([name, body]) => body === words && (name === file || /^easybrandkit-kept-/.test(name) && name.endsWith(`/${file}`))), `${file}, ${here}`);
+    }
+  }
+});
+
+test("a new file that does not go back is removed where it is, also on a disk that gives a file another number as it moves, and what has come in its place by then stays", async (t) => {
+  t.after(() => Object.assign(fs, real));
+  for (const [other, numbered] of [[false, false], [false, true], [true, false]]) {
+    const home = fs.mkdtempSync(path.join(root, "home-"));
+    const dir = path.join(home, "kit");
+    writeFiles(dir, EARLIER);
+    const file = path.join(dir, "logo-01.png");
+    let number = 0n;
+    fs.lstatSync = (at, options) => {
+      const s = real.lstatSync(at, options);
+      return s && numbered && options && options.bigint ? Object.assign(s, { ino: ++number }) : s;
+    };
+    const said = await make(dir, {
+      back: true,
+      moving: (from, to) => {
+        if (from !== file || path.basename(path.dirname(to)) === ".earlier") return;
+        if (!other) throw notMoved();
+        if (fs.readFileSync(file, "utf8") !== "new") return;
+        // Another file, not the new one written over.
+        fs.writeFileSync(`${file}.mine`, "mine");
+        real.renameSync(`${file}.mine`, file);
+      },
+    });
+    const kept = String(fs.readdirSync(dir).find((name) => name.startsWith("easybrandkit-kept-")));
+    assert.equal(said, `The new kit could not be put in ${dir}: brand.json could not be moved (EIO). ${other ? `Some files of the earlier kit could not be put back; they are in ${path.join(dir, kept)}.` : AS_IT_WAS}`);
+    assert.deepEqual(filesOf(dir), other ? { ...KEPT, "logo-01.png": "mine", [kept]: "a folder", [`${kept}/logo-01.png`]: "old", [`${kept}/pages`]: "a folder" } : KEPT);
+  }
+});

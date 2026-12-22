@@ -180,7 +180,8 @@ const UNREADABLE = "is not an address easybrandkit can read";
 //                took, and those a server reset before it answered:
 //                { n, key, code }, the last 100, key being host:port and n
 //                counting them from 1, failedCount being the last n
-//   close()      stops it and every connection it holds
+//   close()      stops it and every connection it holds, and lets go of the
+//                names that still wait for their lookup (see address.js letGo)
 function startProxy(guard) {
   const token = crypto.randomBytes(12).toString("hex");
   const sockets = new Set();
@@ -404,7 +405,15 @@ function startProxy(guard) {
     upstream.pipe(socket);
     socket.pipe(upstream);
     socket.on("close", () => upstream.destroy());
-    upstream.on("close", () => socket.destroy());
+    // The site closed its side: the browser gets the end only after all that
+    // came before it, and what the browser still sends is read and dropped
+    // until it closes its side too, or close ends it. A connection closed at
+    // once, or with bytes of the browser's unread, as HTTP/2 sends them while
+    // a body comes, loses what the browser has not read of that body.
+    upstream.on("close", () => {
+      socket.end();
+      socket.resume();
+    });
   };
 
   const server = http.createServer({ maxHeaderSize: HEADER_MOST });
@@ -426,6 +435,7 @@ function startProxy(guard) {
     proxy.closed = true;
     server.close();
     for (const socket of sockets) socket.destroy();
+    if (guard && guard.letGo) guard.letGo();
   };
   return new Promise((resolve, reject) => {
     server.once("error", reject);

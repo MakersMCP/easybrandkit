@@ -1,0 +1,108 @@
+<?xml version="1.0" encoding="UTF-8" standalone="no"?>
+<!-- Created with Inkscape (http://www.inkscape.org/) -->
+<svg
+   width="240"
+   height="80"
+   viewBox="0 0 240 80"
+   version="1.1"
+   id="svg5"
+   inkscape:version="1.2.2 (b0a8486541, 2022-12-01)"
+   sodipodi:docname="logo.svg"
+   xmlns:inkscape="http://www.inkscape.org/namespaces/inkscape"
+   xmlns:sodipodi="http://sodipodi.sourceforge.net/DTD/sodipodi-0.dtd"
+   xmlns:xlink="http://www.w3.org/1999/xlink"
+   xmlns="http://www.w3.org/2000/svg"
+   xmlns:svg="http://www.w3.org/2000/svg"
+   xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"
+   xmlns:cc="http://creativecommons.org/ns#"
+   xmlns:dc="http://purl.org/dc/elements/1.1/">
+  <sodipodi:namedview
+     id="namedview7"
+     pagecolor="#ffffff"
+     showgrid="false"
+     inkscape:zoom="0.75"
+     inkscape:current-layer="layer1">
+    <inkscape:grid type="xygrid" id="grid10" />
+  </sodipodi:namedview>
+  <defs
+     id="defs2">
+    <linearGradient
+       inkscape:collect="always"
+       id="linearGradient1001">
+      <stop
+         style="stop-color:#d40055;stop-opacity:1;"
+         offset="0"
+         id="stop997" />
+      <stop
+         style="stop-color:#5500d4;stop-opacity:0.6;"
+         offset="1"
+         id="stop999" />
+    </linearGradient>
+    <linearGradient
+       inkscape:collect="always"
+       xlink:href="#linearGradient1001"
+       id="linearGradient1003"
+       x1="10"
+       y1="10"
+       x2="70"
+       y2="70"
+       gradientUnits="userSpaceOnUse" />
+    <inkscape:path-effect effect="spiro" id="path-effect1" is_visible="true" />
+    <filter
+       style="color-interpolation-filters:sRGB"
+       inkscape:label="Drop Shadow"
+       id="filter1200"
+       x="-0.2"
+       y="-0.2"
+       width="1.4"
+       height="1.4">
+      <feFlood flood-opacity="0.5" flood-color="rgb(0,0,0)" result="flood" id="feFlood1190" />
+      <feComposite in="flood" in2="SourceGraphic" operator="in" result="composite1" id="feComposite1192" />
+      <feGaussianBlur in="composite1" stdDeviation="2" result="blur" id="feGaussianBlur1194" />
+      <feOffset dx="3" dy="3" result="offset" id="feOffset1196" />
+      <feComposite in="SourceGraphic" in2="offset" operator="over" result="composite2" id="feComposite1198" />
+    </filter>
+  </defs>
+  <metadata
+     id="metadata5">
+    <rdf:RDF>
+      <cc:Work
+         rdf:about="">
+        <dc:format>image/svg+xml</dc:format>
+        <dc:type
+           rdf:resource="http://purl.org/dc/dcmitype/StillImage" />
+      </cc:Work>
+    </rdf:RDF>
+  </metadata>
+  <g
+     inkscape:label="Layer 1"
+     inkscape:groupmode="layer"
+     id="layer1">
+    <path
+       id="rect111"
+       style="fill:url(#linearGradient1003);stroke:#1a1a1a;stroke-width:2;stroke-dasharray:none;stroke-dashoffset:-0.8;paint-order:stroke fill markers;filter:url(#filter1200);-inkscape-stroke:none"
+       sodipodi:nodetypes="cccc"
+       inkscape:connector-curvature="0"
+       inkscape:path-effect="#path-effect1"
+       d="M 10,10 H 70 V 70 H 10 Z" />
+    <ellipse
+       style="fill:#ffcc00;fill-opacity:0.8;stroke:none"
+       sodipodi:type="arc"
+       cx="110"
+       cy="40"
+       rx="24"
+       ry="16"
+       inkscape:transform-center-x="3"
+       transform="rotate(-20,110,40)" />
+    <text
+       xml:space="preserve"
+       style="font-style:normal;font-weight:bold;font-size:28px;line-height:1.25;font-family:sans-serif;-inkscape-font-specification:'sans-serif Bold';fill:#1a1a1a"
+       x="146"
+       y="50"
+       id="text222"><tspan
+         sodipodi:role="line"
+         id="tspan220"
+         x="146"
+         y="50">Acme</tspan></text>
+  </g>
+</svg>

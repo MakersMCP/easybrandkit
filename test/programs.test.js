@@ -503,6 +503,28 @@ test("a browser installed as a snap or a Flatpak is told from its path", (t) => 
   if (fs.existsSync("/usr/bin/snap")) assert.equal(ownSandbox(link("snapd", fs.realpathSync("/usr/bin/snap"))), true, "a link to where /usr/bin/snap leads");
 });
 
+// Node.js's own realpath, in JavaScript, takes back a ".." in a link's text by
+// the text, where the system goes up from where the name before it leads: a
+// link to L/../chrome with a chrome beside the folder L leads to led to itself
+// for it, and it went on without end. In a process of its own, as that held
+// the run for good.
+test("a link in CHROME_PATH whose text goes up from another link is followed as the system follows it", { skip: process.platform === "win32" && "Windows lets few users make a link" }, (t) => {
+  const parent = place(t);
+  const at = (...names) => path.join(parent, ...names);
+  fs.mkdirSync(at("app", "bin"), { recursive: true });
+  fs.symlinkSync(path.join("app", "bin"), at("L"));
+  fs.symlinkSync("L/../chrome", at("chrome"));
+  fs.writeFileSync(at("app", "chrome"), "x", { mode: 0o600 });
+  const asked = (call) => {
+    const r = spawnSync(process.execPath, ["-e", "const { wrongWith, ownSandbox } = require(process.argv[1]); console.log(JSON.stringify([wrongWith(process.argv[2]), ownSandbox(process.argv[2])]));", require.resolve("../skills/easybrandkit/scripts/lib/programs"), call], { encoding: "utf8", timeout: 20_000, killSignal: "SIGKILL" });
+    assert.equal(r.signal, null, "held");
+    return JSON.parse(r.stdout);
+  };
+  assert.deepEqual(asked(at("chrome")), ["a file this user may not run", false]);
+  fs.chmodSync(at("app", "chrome"), 0o700);
+  assert.deepEqual(asked(at("chrome")), ["", false]);
+});
+
 test("a browser that ends before it answers is told by the line that says why, past the lines Chrome prints on every start", { skip }, (t) => {
   const parent = place(t);
   const at = (...names) => path.join(parent, ...names);

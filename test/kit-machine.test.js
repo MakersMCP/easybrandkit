@@ -18,12 +18,13 @@ const { spawn, spawnSync } = require("node:child_process");
 const { EventEmitter, once } = require("node:events");
 const test = require("node:test");
 const { makeKit } = require("../skills/easybrandkit/scripts/lib/kit");
-const { findChrome, launch, openPage, busPath } = require("../skills/easybrandkit/scripts/lib/chrome");
+const { findChrome, launch, killBrowsers, openPage, busPath, removeTemps, socketFolder } = require("../skills/easybrandkit/scripts/lib/chrome");
+const { cut } = require("../skills/easybrandkit/scripts/lib/params");
 const { setTimeLimit } = require("../skills/easybrandkit/scripts/lib/time");
 const { guardFor } = require("../skills/easybrandkit/scripts/lib/address");
 const { partedTemp, roomlessIn, noBrowserHere } = require("./temp-skip");
 const { withoutBusyNotes } = require("./busy-notes");
-const { CLI, sh, pngOf, serve, filesOf, ownTemp, deepIn, runCli, brandPage, dialHere, reloadedKit, setEnv } = require("./kit-helpers");
+const { CLI, sh, pngOf, serve, filesOf, writeFiles, ownTemp, deepIn, runCli, ANSWER, useAnswerer, brandPage, dialHere, reloadedKit, setEnv } = require("./kit-helpers");
 
 // Each test starts with the time a run has by default: a browser is waited
 // for as long as the run has left, and a test before it can have used that
@@ -100,7 +101,7 @@ test("a run stopped by SIGINT, SIGQUIT, SIGTERM or SIGHUP leaves the earlier kit
     child.stderr.on("data", (chunk) => (said += chunk));
     if (gone) child.stdout.destroy();
     else child.stdout.on("data", (chunk) => (out += chunk));
-    const working = () => (json ? fs.readdirSync(dir).some((name) => name.startsWith(".easybrandkit-part-") && fs.existsSync(path.join(dir, name, "logo-01.png"))) : said.includes("Taking the first screen"));
+    const working = () => (json ? fs.readdirSync(dir, { recursive: true }).some((name) => name.startsWith(".easybrandkit-part-") && path.basename(name) === "logo-01.png") : said.includes("Taking the first screen"));
     for (let waited = 0; waited < 60_000 && !working(); waited += 50) await wait(50);
     assert.ok(working(), `the run got as far as the logos: ${said}`);
     process.kill(group ? -child.pid : child.pid, signal);
@@ -1230,6 +1231,8 @@ test("a site cannot make the browser start a program of this machine with an add
     if (req.url === "/pricing") return way === "a menu page's redirect" ? res.writeHead(302, { location: "mailto:sales@acme.example" }).end() : html(brandPage("rgb(255,0,0)"));
     if (req.url === "/to-mail") return res.writeHead(302, { location: "mailto:redirect@acme.example" }).end();
     if (req.url === "/far-mail") return res.writeHead(302, { location: "mailto:far@acme.example" }).end();
+    if (req.url === "/far-still") return html("<p>far</p>");
+    if (req.url === "/far-moves") return html(`<p>far</p><script>setTimeout(() => (location.href = "mailto:moved@acme.example"), 200);</script>`);
     if (req.url !== "/") return res.writeHead(404).end();
     if (way === "a redirect") return res.writeHead(302, { location: mail }).end();
     const frame = (src) => `<iframe src="${src}" style="width:1px;height:1px;border:0"></iframe>`;
@@ -1241,7 +1244,9 @@ test("a site cannot make the browser start a program of this machine with an add
       "a later move": `<script>setTimeout(() => location.assign("news:comp.lang.misc"), 500);</script>`,
       "a frame's redirect": frame("/to-mail"),
       "the redirect of another site's frame": frame(`${farFrame}/far-mail`),
+      "another site's frame that moves there": frame(`${farFrame}/far-moves`),
       "a frame the page sends there": `<iframe id="sent" style="width:1px;height:1px;border:0"></iframe><script>document.getElementById("sent").contentWindow.location = "mailto:sent@acme.example";</script>`,
+      "another site's frame the page sends there": `<iframe id="far" src="${farFrame}/far-still" style="width:1px;height:1px;border:0"></iframe><script>document.getElementById("far").addEventListener("load", (event) => (event.target.contentWindow.location = "mailto:led@acme.example"), { once: true });</script>`,
       "four frames": [1, 2, 3, 4].map((n) => frame(`mailto:${n}@acme.example`)).join(""),
     };
     html(page.replace("</body>", `${ways[way] || ""}</body>`));
@@ -1251,13 +1256,14 @@ test("a site cannot make the browser start a program of this machine with an add
   // frame's address redirects to one: a frame of another site runs apart.
   farFrame = site.origin.replace("127.0.0.1", "localhost");
   const not = (url) => `${site.origin}/ tried to open ${url}, which is not a web address: it was not opened.`;
-  // A page's own move, by its script, a refresh or a later script, is
-  // cancelled before the browser acts on it, and a window it asks for is not
-  // opened without a click. A frame's own address, the redirect of a frame's
-  // address, of another site's frame too, and a frame the page makes and
-  // sends there by its script reach the browser, and its cut bus and its
-  // stand-ins take them. Each is in the kit's notes, and the page is read.
-  const ways = [["its script", mail], ["a refresh", mail], ["a frame", mail], ["a window", mail], ["a later move", "news:comp.lang.misc"], ["a frame's redirect", "mailto:redirect@acme.example"], ["the redirect of another site's frame", "mailto:far@acme.example"], ["a frame the page sends there", "mailto:sent@acme.example"]];
+  // A page's own move, by its script, a refresh or a later script, and that
+  // of a frame of another site, is cancelled before the browser acts on it,
+  // a window it asks for is not opened without a click, and the redirect of
+  // a frame's address, of another site's frame too, is not followed. A
+  // frame's own address and a frame the page makes and sends there by its
+  // script reach the browser, and its cut bus and its stand-ins take them.
+  // Each is in the kit's notes, and the page is read.
+  const ways = [["its script", mail], ["a refresh", mail], ["a frame", mail], ["a window", mail], ["a later move", "news:comp.lang.misc"], ["a frame's redirect", "mailto:redirect@acme.example"], ["the redirect of another site's frame", "mailto:far@acme.example"], ["another site's frame that moves there", "mailto:moved@acme.example"], ["another site's frame the page sends there", "mailto:led@acme.example"], ["a frame the page sends there", "mailto:sent@acme.example"]];
   for (const [name, url] of ways) {
     way = name;
     const { kit } = await makeKit(`${site.origin}/`, { dir: path.join(parent, name.replace(/ /g, "-")), stores: false });
@@ -1271,8 +1277,9 @@ test("a site cannot make the browser start a program of this machine with an add
   assert.deepEqual(startedSoFar(), [], "nothing started for four frames");
   assert.deepEqual(withoutBusyNotes(four.kit.notes), [not("mailto:1@acme.example"), not("mailto:2@acme.example"), not("mailto:3@acme.example"), "1 more address that is not a web address was tried as well."]);
   // Where the browser hands such an address to the system itself, as on
-  // macOS and Windows, a frame's is not said to be held; the page's own move
-  // still is. (The browser here still has its stand-ins.)
+  // macOS and Windows, a frame's own address is not said to be held; the
+  // page's own move, that of a frame of another site and a frame's redirect
+  // still are. (The browser here still has its stand-ins.)
   const chromeModule = require("../skills/easybrandkit/scripts/lib/chrome");
   const { triedNotes } = chromeModule;
   chromeModule.triedNotes = (tried, options) => triedNotes(tried, { ...options, standIns: false });
@@ -1282,11 +1289,12 @@ test("a site cannot make the browser start a program of this machine with an add
   way = "a frame";
   const framed = await elsewhere(`${site.origin}/`, { dir: path.join(parent, "frame-elsewhere"), stores: false });
   assert.deepEqual(withoutBusyNotes(framed.kit.notes), [`${site.origin}/ tried to open ${mail}, which is not a web address, in a way easybrandkit stops only on Linux.`]);
-  way = "its script";
-  const own = await elsewhere(`${site.origin}/`, { dir: path.join(parent, "script-elsewhere"), stores: false });
-  assert.deepEqual(withoutBusyNotes(own.kit.notes), [not(mail)]);
-  // A redirect of the address given to one: the run says where it led, and
-  // the stand-ins take it.
+  for (const [name, url] of [["its script", mail], ["a frame's redirect", "mailto:redirect@acme.example"], ["another site's frame that moves there", "mailto:moved@acme.example"]]) {
+    way = name;
+    const own = await elsewhere(`${site.origin}/`, { dir: path.join(parent, `${name.replace(/\W+/g, "-")}-elsewhere`), stores: false });
+    assert.deepEqual(withoutBusyNotes(own.kit.notes), [not(url)], name);
+  }
+  // A redirect of the address given to one: the run says where it led.
   way = "a redirect";
   await assert.rejects(makeKit(`${site.origin}/`, { dir: path.join(parent, "redirect"), stores: false }), (err) => err.message === `${site.origin}/ led to ${mail}, which is not a web address, so no kit was made.`);
   assert.deepEqual(startedSoFar(), [], "nothing started for a redirect");
@@ -1298,6 +1306,25 @@ test("a site cannot make the browser start a program of this machine with an add
   assert.deepEqual(facts.skipped.map(({ role, reason }) => [role, reason]), [["pricing", "it led to mailto:sales@acme.example, which is not a web address"]]);
   assert.deepEqual(withoutBusyNotes(menu.notes), [`${site.origin}/pricing tried to open mailto:sales@acme.example, which is not a web address: it was not opened.`]);
   assert.deepEqual(startedSoFar(), [], "nothing started for a menu page");
+});
+
+// Chrome shows a PDF by an extension of its own, at an address of that, which
+// neither the page nor its frame asked for.
+test("a page with a PDF in a frame, its own or another site's, has no note of the browser's own addresses", { skip: noBrowser }, async (t) => {
+  const parent = fs.mkdtempSync(path.join(path.resolve(os.tmpdir()), "easybrandkit-out-"));
+  t.after(() => fs.rmSync(parent, { recursive: true, force: true }));
+  const pdf = "%PDF-1.4\n1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj\n2 0 obj<</Type/Pages/Kids[3 0 R]/Count 1>>endobj\n3 0 obj<</Type/Page/Parent 2 0 R/MediaBox[0 0 200 200]>>endobj\ntrailer<</Root 1 0 R>>\n%%EOF\n";
+  let shown = 0;
+  const site = await serve((req, res) => {
+    if (req.url === "/a.pdf") return shown++, res.writeHead(200, { "content-type": "application/pdf" }).end(pdf);
+    if (req.url !== "/") return res.writeHead(404).end();
+    const frame = (src) => `<iframe src="${src}/a.pdf" width="200" height="200"></iframe>`;
+    res.writeHead(200, { "content-type": "text/html" }).end(brandPage("rgb(255,0,0)").replace("</body>", `${frame("")}${frame(site.origin.replace("127.0.0.1", "localhost"))}</body>`));
+  });
+  t.after(() => site.server.close());
+  const { kit } = await makeKit(`${site.origin}/`, { dir: path.join(parent, "kit"), stores: false });
+  assert.ok(shown >= 2, String(shown));
+  assert.deepEqual(withoutBusyNotes(kit.notes), []);
 });
 
 test("a page's own move to an address that is not a web address is cancelled in the page, before the browser acts on it", { skip: noBrowser || (process.platform !== "linux" && "the stand-ins that record what is started work on Linux only") }, async (t) => {
@@ -1330,6 +1357,134 @@ test("a page's own move to an address that is not a web address is cancelled in 
     assert.equal(result.value, `${site.origin}${where}`, `${where} stays where it was`);
   }
   assert.deepEqual(startedSoFar(), []);
+});
+
+// The browser never goes after the address: it says so of each address it
+// begins to go to, on every system (Page.frameStartedNavigating and the
+// document's next request).
+test("a redirect to an address that is not a web address is not followed, on any system: of a frame, a frame of another site and one in it, and of a move of the page's own, before and after it has loaded, which stays to be read, and of the address given, which is told by where it led", { skip: noBrowser }, async (t) => {
+  const { navigate, triedSoFar } = require("../skills/easybrandkit/scripts/lib/chrome");
+  let far = "";
+  const frame = (src) => `<iframe src="${src}"></iframe>`;
+  const ways = {
+    "/frame": () => frame("/to-mail"),
+    "/far": () => frame(`${far}/to-mail`),
+    "/in-far": () => frame(`${far}/frame`),
+    "/loading": () => `<script>location.href = "/to-mail";</script>`,
+    "/loaded": () => `<script>addEventListener("load", () => setTimeout(() => (location.href = "/to-mail"), 200));</script>`,
+    "/form": () => `<form action="/to-mail" method="post"><input name="x" value="y"></form><script>addEventListener("load", () => document.forms[0].submit());</script>`,
+  };
+  const site = await serve((req, res) => {
+    if (req.url === "/to-mail") return res.writeHead(302, { location: "mailto:a@acme.example?subject=Hi#there" }).end();
+    if (req.url === "/twice") return res.writeHead(307, { location: "/to-mail" }).end();
+    if (req.url === "/tabbed") return res.writeHead(301, { location: "ma\tilto:b@acme.example" }).end();
+    if (req.url === "/file") return res.writeHead(302, { location: "file:///etc/hostname" }).end();
+    res.writeHead(200, { "content-type": "text/html" }).end(`<!doctype html><title>Acme</title><h1>Acme</h1><p style="height:3000px">x</p>${ways[req.url] ? ways[req.url]() : ""}`);
+  });
+  far = site.origin.replace("127.0.0.1", "localhost");
+  const chrome = await launch({ width: 800, height: 600 }, { guard: guardFor(`${site.origin}/`) });
+  t.after(async () => {
+    await chrome.close();
+    site.server.close();
+  });
+  const cdp = await openPage(chrome, { width: 800, height: 600 });
+  // A page that moves on as it loads fires no load event, as it did when
+  // the browser went after the address: it is waited for as long as the run
+  // has time.
+  setTimeLimit(65_000);
+  for (const where of Object.keys(ways)) {
+    cdp.tried.length = 0;
+    await navigate(cdp, `${site.origin}${where}`);
+    for (let waited = 0; waited < 10_000 && !cdp.tried.length; waited += 100) await new Promise((resolve) => setTimeout(resolve, 100));
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    assert.deepEqual(await triedSoFar(cdp), [{ page: `${site.origin}${where}`, url: "mailto:a@acme.example?subject=Hi", how: "cancelled" }], where);
+    // The page is there and takes the wheel, as the kit turns it.
+    await cdp.send("Input.dispatchMouseEvent", { type: "mouseWheel", x: 100, y: 500, deltaX: 0, deltaY: 300 });
+    const at = async () => (await cdp.send("Runtime.evaluate", { expression: "`${location.pathname} ${scrollY > 0}`", returnByValue: true })).result.value;
+    for (let waited = 0; waited < 5_000 && !(await at()).endsWith("true"); waited += 100) await new Promise((resolve) => setTimeout(resolve, 100));
+    assert.equal(await at(), `${where} true`);
+  }
+  setTimeLimit(120_000);
+  for (const [where, url, tried] of [
+    ["/to-mail", "mailto:a@acme.example?subject=Hi#there", ["mailto:a@acme.example?subject=Hi"]],
+    ["/twice", "mailto:a@acme.example?subject=Hi#there", ["mailto:a@acme.example?subject=Hi"]],
+    ["/tabbed", "mailto:b@acme.example", ["mailto:b@acme.example"]],
+    // Refused by the browser itself, which hands it to no program.
+    ["/file", "file:///etc/hostname", []],
+  ]) {
+    cdp.tried.length = 0;
+    await assert.rejects(navigate(cdp, `${site.origin}${where}`), (err) => err.message === `${site.origin}${where} led to ${url}, which is not a web address, so no kit was made.`, where);
+    assert.deepEqual(cdp.tried.map((one) => [one.url, one.how]), tried.map((one) => [one, "cancelled"]), where);
+  }
+});
+
+test("a frame of another site, which runs apart from the page, gets the guard too, and so does a frame of a third in it: its own move to an address that is not a web address is cancelled before the browser acts on it, on every system, and its scripts, its worker and its dialogs go on as before", { skip: noBrowser }, async (t) => {
+  const { navigate, triedSoFar } = require("../skills/easybrandkit/scripts/lib/chrome");
+  let site = null;
+  const told = [];
+  const far = () => site.origin.replace("127.0.0.1", "localhost");
+  const frame = (src) => `<iframe src="${src}"></iframe>`;
+  const moves = (address, ms) => `<script>${ms ? `setTimeout(() => (location.href = "${address}"), ${ms})` : `location.href = "${address}"`};</script>`;
+  const pages = {
+    "/moves": () => frame(`${far()}/later`),
+    "/at-once": () => frame(`${far()}/now`),
+    "/nested": () => frame(`${far()}/middle`),
+    "/later": () => moves("mailto:later@acme.example", 200),
+    "/now": () => moves("news:comp.lang.misc", 0),
+    "/middle": () => frame(`${site.origin}/later`),
+    "/honest": () => frame(`${far()}/works`),
+    "/works": () => `<script>const said = [alert("a"), confirm("b"), prompt("c", "d")]; const worker = new Worker("/worker.js"); worker.onmessage = ({ data }) => fetch("/told?" + encodeURIComponent(JSON.stringify([...said, data])));</script>`,
+  };
+  site = await serve((req, res) => {
+    if (req.url.startsWith("/told?")) {
+      told.push(JSON.parse(decodeURIComponent(req.url.slice("/told?".length))));
+      return res.writeHead(200).end();
+    }
+    if (req.url === "/worker.js") return res.writeHead(200, { "content-type": "text/javascript" }).end(`postMessage("worker");`);
+    res.writeHead(200, { "content-type": "text/html" }).end(`<!doctype html><title>Acme</title><h1>Acme</h1>${pages[req.url] ? pages[req.url]() : ""}`);
+  });
+  const chrome = await launch({ width: 800, height: 600 }, { guard: guardFor(`${site.origin}/`) });
+  t.after(async () => {
+    await chrome.close();
+    site.server.close();
+  });
+  const cdp = await openPage(chrome, { width: 800, height: 600 });
+  for (const [where, url] of [["/moves", "mailto:later@acme.example"], ["/at-once", "news:comp.lang.misc"], ["/nested", "mailto:later@acme.example"]]) {
+    cdp.tried.length = 0;
+    await navigate(cdp, `${site.origin}${where}`);
+    let tried = [];
+    for (let waited = 0; waited < 10_000 && !tried.length; waited += 200) {
+      await new Promise((resolve) => setTimeout(resolve, 200));
+      tried = await triedSoFar(cdp);
+    }
+    assert.deepEqual(tried, [{ page: `${site.origin}${where}`, url, how: "cancelled" }], where);
+  }
+  await navigate(cdp, `${site.origin}/honest`);
+  for (let waited = 0; waited < 10_000 && !told.length; waited += 100) await new Promise((resolve) => setTimeout(resolve, 100));
+  assert.deepEqual(told, [[null, true, "d", "worker"]]);
+});
+
+test("the address a redirect led to that is not a web address is kept with no control character, in the last line of a run, in the reason a menu page was not read and in facts.json", { skip: noBrowser }, async (t) => {
+  // C1 controls, as an 8-bit terminal takes them: an OSC and a DCS.
+  const location = "mailto:a@acme.example?x=\u009d0;title\u0090q";
+  const plain = "mailto:a@acme.example?x= 0;title q";
+  let given = false;
+  const site = await serve((req, res) => {
+    if (req.url === "/robots.txt") return res.writeHead(404).end();
+    if (given || req.url === "/pricing") return res.writeHead(302, { location }).end();
+    res.writeHead(200, { "content-type": "text/html" }).end(brandPage("rgb(255,0,0)").replace("<h1>Acme</h1>", `<h1>Acme</h1><a href="/pricing">Pricing</a>`));
+  });
+  const parent = fs.mkdtempSync(path.join(path.resolve(os.tmpdir()), "easybrandkit-out-"));
+  t.after(() => {
+    site.server.close();
+    fs.rmSync(parent, { recursive: true, force: true });
+  });
+  const dir = path.join(parent, "kit");
+  const { facts } = await makeKit(`${site.origin}/`, { dir, stores: false, facts: true });
+  assert.deepEqual(facts.skipped.map(({ role, reason }) => [role, reason]), [["pricing", `it led to ${plain}, which is not a web address`]]);
+  assert.doesNotMatch(fs.readFileSync(path.join(dir, "facts.json"), "utf8"), /[\u0080-\u009f]/);
+  given = true;
+  await assert.rejects(makeKit(`${site.origin}/`, { dir: path.join(parent, "given"), stores: false }), (err) => err.message === `${site.origin}/ led to ${plain}, which is not a web address, so no kit was made.`);
 });
 
 // The programs Chrome on Linux starts by their names, through PATH, for an
@@ -1555,6 +1710,179 @@ test("on Linux a temp folder whose path has a : in it, which parts the folders o
   await assert.rejects(launch({ width: 800, height: 600 }), (err) => err.message === refused(inside));
   process.chdir(cwd);
   assert.deepEqual(fs.readdirSync(inside), []);
+});
+
+// Chrome writes the first bytes of a download before it refuses it, in the
+// folder user-dirs.dirs names (see chrome.js downloadsIn), which it reads by
+// lines, 511 bytes at most at a time.
+test("on Linux a temp folder whose path has a line feed in it, or is longer than what the browser reads of a line of user-dirs.dirs, has no part of a page's download written in the folder that the path before that names, and the kit is made", { skip: noBrowser || (process.platform !== "linux" && "the browser reads user-dirs.dirs on Linux") }, async (t) => {
+  let asked = 0;
+  const site = await serve((req, res) => {
+    if (req.url === "/robots.txt") return res.writeHead(404).end();
+    if (req.url === "/file.bin") {
+      asked++;
+      return res.writeHead(200, { "content-type": "application/octet-stream", "content-disposition": 'attachment; filename="from-the-site.txt"' }).end("written by the site\n".repeat(100));
+    }
+    res.writeHead(200, { "content-type": "text/html" }).end(brandPage("rgb(255,0,0)").replace("</body>", `<script>setTimeout(() => (location.href = "/file.bin"), 300);</script></body>`));
+  });
+  const parent = fs.mkdtempSync(path.join(path.resolve(os.tmpdir()), "ebk-dirs-"));
+  const watchers = [];
+  t.after(() => {
+    for (const watcher of watchers) watcher.close();
+    site.server.close();
+    fs.rmSync(parent, { recursive: true, force: true });
+  });
+  const home = path.join(parent, "home");
+  fs.mkdirSync(home);
+  // Of a line of 511 bytes, 493 are the path after XDG_DOWNLOAD_DIR=": this
+  // folder's path is as long as that, so a line cut there names it, and the
+  // temp folder is one in it.
+  const cases = [
+    ["a line feed", path.join(parent, "before"), "\nafter"],
+    ["a forged line", path.join(parent, "forged"), '\nXDG_DOWNLOAD_DIR="'],
+    ["a long path", deepIn(parent, 493), `/${"c".repeat(50)}`],
+  ];
+  for (const [what, folder, rest] of cases) {
+    fs.mkdirSync(folder, { recursive: true });
+    const temp = what === "a forged line" ? path.join(folder, rest) : `${folder}${rest}`;
+    fs.mkdirSync(temp, { recursive: true });
+    // Every entry that shows up there, also one that goes at once.
+    const seen = [];
+    watchers.push(fs.watch(folder, (event, entry) => seen.push(`${event} ${entry}`)));
+    const before = asked;
+    const env = { ...process.env, HOME: home, TMPDIR: temp };
+    delete env.XDG_CONFIG_HOME;
+    delete env.XDG_DOWNLOAD_DIR;
+    const run = await runCli([`${site.origin}/`, "--out", path.join(parent, `kit ${what}`), "--no-stores"], env);
+    assert.equal(run.code, 0, `${what}: ${run.stderr}`);
+    assert.ok(asked > before, `${what}: the page sent the browser to the file`);
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    assert.deepEqual(seen, [], what);
+    assert.deepEqual(fs.readdirSync(temp), [], what);
+  }
+  assert.deepEqual(fs.readdirSync(home, { recursive: true }).filter((name) => /from-the-site|crdownload|com\.google/.test(name)), []);
+});
+
+// A disk that gives every folder the same mode, as NTFS does as Linux mounts
+// it, is stood in for here: what mkdtemp makes in the temp folder gets 755.
+// Chrome 155 ended there as it started, by SIGTRAP, when its own mkdtemp was
+// made to answer so, and started with its temp folder in /tmp.
+test("on a disk that gives every folder the same mode, where the browser ends as it makes its socket's folder, the browser gets a temp folder of the run's own in /tmp or /var/tmp, of mode 700, which goes with its profile, and one where none can be had starts as before", { skip: (["darwin", "win32"].includes(process.platform) && "a shell script stands in for Linux's browser") || partedTemp }, async (t) => {
+  const parent = fs.mkdtempSync(path.join(path.resolve(os.tmpdir()), "ebk-mode-"));
+  t.after(() => fs.rmSync(parent, { recursive: true, force: true }));
+  const seen = path.join(parent, "seen");
+  const browser = path.join(parent, "browser");
+  fs.writeFileSync(browser, `#!/bin/sh\n{ echo "$TMPDIR"; cd -P "$TMPDIR" && pwd; stat -c %a .; } > ${sh(seen)}\nexit 3\n`, { mode: 0o755 });
+  const temp = path.join(parent, "temp");
+  fs.mkdirSync(temp);
+  setEnv(t, { CHROME_PATH: browser, TMPDIR: temp });
+  const start = async () => {
+    await assert.rejects(launch({ width: 800, height: 600 }), /ended before it answered/);
+    assert.deepEqual(fs.readdirSync(temp), [], "the profile went");
+    const [given, at, mode] = fs.readFileSync(seen, "utf8").trim().split("\n");
+    assert.equal(fs.existsSync(at), given === temp, "the folder went");
+    return { given, at, mode };
+  };
+  // On this disk, which keeps modes, as before.
+  const before = await start();
+  assert.ok(before.given === "." || before.given.startsWith(temp), before.given);
+  const make = fs.mkdtempSync;
+  t.mock.method(fs, "mkdtempSync", (prefix, ...rest) => {
+    const made = make.call(fs, prefix, ...rest);
+    if (prefix.startsWith(`${parent}/`)) fs.chmodSync(made, 0o755);
+    return made;
+  });
+  const after = await start();
+  assert.match(after.given, /^\/(var\/)?tmp\/easybrandkit-chrome-[^/]{6}$/);
+  assert.equal(after.mode, "700");
+  // The check by itself: nothing is made where the mode is 700, a place that
+  // is not there or keeps no mode is passed over, and what was made there
+  // goes.
+  assert.equal(socketFolder(0o700), "");
+  const good = path.join(path.dirname(parent), `${path.basename(parent)}-good`);
+  fs.mkdirSync(good);
+  t.after(() => fs.rmSync(good, { recursive: true, force: true }));
+  const got = socketFolder(0o755, [path.join(parent, "none"), temp, good]);
+  assert.equal(path.dirname(got), good);
+  assert.equal(socketFolder(0o755, [path.join(parent, "none"), temp]), "");
+  assert.deepEqual(fs.readdirSync(temp), []);
+});
+
+// Node.js 24's rmSync with recursive and force gives up without a word, and
+// leaves the folder, when an entry of it goes away while it walks: stood in
+// for by one that does nothing at first.
+test("a browser's profile whose removal gives up without a word is looked for and removed again, by close, by a stop and where the browser could not be started", { skip: (process.platform === "win32" && "a shell script stands in for the browser") || partedTemp }, async (t) => {
+  const parent = fs.mkdtempSync(path.join(path.resolve(os.tmpdir()), "ebk-rm-"));
+  t.after(() => fs.rmSync(parent, { recursive: true, force: true }));
+  const chrome = path.join(parent, "chrome");
+  fs.writeFileSync(chrome, `#!/bin/sh\n${ANSWER}\n`, { mode: 0o755 });
+  useAnswerer(t, parent);
+  const temp = path.join(parent, "temp");
+  fs.mkdirSync(temp);
+  setEnv(t, { CHROME_PATH: chrome, TMPDIR: temp, STAND_IN_ANSWERS: JSON.stringify({ "Browser.close": "exit" }) });
+  t.after(() => killBrowsers());
+  let given = 0;
+  const remove = fs.rmSync;
+  t.mock.method(fs, "rmSync", function (at, options, ...rest) {
+    if (given > 0 && options && options.recursive && path.dirname(String(at)) === temp) return void given--;
+    return remove.call(this, at, options, ...rest);
+  });
+  for (const how of ["close", "stop"]) {
+    const browser = await launch({ width: 800, height: 600 });
+    given = 3;
+    if (how === "close") await browser.close();
+    else killBrowsers();
+    assert.deepEqual(fs.readdirSync(temp), [], how);
+    assert.equal(given, 0, `${how}: the removal was given up three times`);
+  }
+  // One that no try removes is left, and the run goes on a few seconds later.
+  const browser = await launch({ width: 800, height: 600 });
+  given = Infinity;
+  const started = Date.now();
+  await browser.close();
+  assert.ok(Date.now() - started < 10_000, `${Date.now() - started} ms`);
+  assert.equal(fs.readdirSync(temp).length, 1);
+  given = 0;
+  remove(path.join(temp, fs.readdirSync(temp)[0]), { recursive: true });
+  // Where it is removed before the browser starts, by the names in it.
+  const write = fs.writeFileSync;
+  t.mock.method(fs, "writeFileSync", function (file, ...rest) {
+    if (path.basename(String(file)) === "Local State") {
+      given = 1;
+      throw Object.assign(new Error("EIO: i/o error, write"), { code: "EIO", errno: -5, syscall: "write" });
+    }
+    return write.call(this, file, ...rest);
+  });
+  await assert.rejects(launch({ width: 800, height: 600 }), /could not write the browser's Local State/);
+  assert.deepEqual(fs.readdirSync(temp), [], "not started");
+});
+
+test("a browser that has ended takes from the temp folder no file, no link and no folder of another user's that came meanwhile under a name its component updater gives a folder", { skip: process.platform === "win32" && "folders have no owner's number on Windows" }, (t) => {
+  const temp = fs.mkdtempSync(path.join(path.resolve(os.tmpdir()), "ebk-kind-"));
+  t.after(() => fs.rmSync(temp, { recursive: true, force: true }));
+  const name = (end) => `com.google.Chrome.chrome_chrome_url_fetcher_.${end}`;
+  writeFiles(temp, { [name("file")]: "theirs", "kept/file": "theirs", [`${name("folder")}/download`]: "x" });
+  fs.symlinkSync(path.join(temp, "kept"), path.join(temp, name("link")));
+  // This user's folder, looked at as if it were another's.
+  const uid = process.getuid();
+  const asked = t.mock.method(process, "getuid", () => uid + 1);
+  removeTemps({ temp, before: new Set() });
+  assert.deepEqual(fs.readdirSync(temp).sort(), [name("file"), name("folder"), name("link"), "kept"]);
+  asked.mock.restore();
+  removeTemps({ temp, before: new Set() });
+  assert.deepEqual(fs.readdirSync(temp).sort(), [name("file"), name("link"), "kept"]);
+  assert.equal(fs.readFileSync(path.join(temp, "kept", "file"), "utf8"), "theirs");
+});
+
+test("a temp folder the browser's profile cannot be made in is named by its first hundred characters", { skip: (process.platform === "win32" && "a shell script stands in for the browser") || partedTemp }, async (t) => {
+  const parent = fs.mkdtempSync(path.join(path.resolve(os.tmpdir()), "ebk-long-"));
+  t.after(() => fs.rmSync(parent, { recursive: true, force: true }));
+  const browser = path.join(parent, "browser");
+  fs.writeFileSync(browser, "#!/bin/sh\nexit 3\n", { mode: 0o755 });
+  const temp = path.join(parent, "a".repeat(120), "gone");
+  setEnv(t, { CHROME_PATH: browser, TMPDIR: temp });
+  assert.ok(cut(temp).length < temp.length);
+  await assert.rejects(launch({ width: 800, height: 600 }), (err) => err.message.includes(` in the temp folder, ${cut(temp)}: `) && !err.message.includes(temp));
 });
 
 test("the path of the bus the browser is given is written as a bus address writes it", () => {

@@ -1,0 +1,5 @@
+<?xml version="1.0"?>
+<svg:svg xmlns:svg="http://www.w3.org/2000/svg" xmlns:l="http://www.w3.org/1999/xlink" width="120" height="60" viewBox="0 0 120 60">
+  <svg:defs><svg:path id="leaf" d="M0 0C20 0 30 10 30 30C10 30 0 20 0 0Z"/></svg:defs>
+  <svg:g svg:fill="none" fill="#2e7d32"><svg:use l:href="#leaf" x="10" y="10"/><svg:use l:href="#leaf" x="50" y="10" fill="#81c784"/></svg:g>
+</svg:svg>

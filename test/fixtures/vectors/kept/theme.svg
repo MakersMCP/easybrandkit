@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="160" height="60" viewBox="0 0 160 60" role="img" aria-label="Acme" focusable="false" data-logo="acme" style="position:relative;top:2px;display:block;z-index:3"><title>Acme</title>
+  <style>
+    /* colors */ :root { --ink: #1f2937; --brand: hsl(262 83% 58%) }
+    @media (prefers-color-scheme: dark) { :root { --ink: #f9fafb } }
+    @keyframes spin { from { transform: rotate(0deg) } to { transform: rotate(360deg) } }
+    .\31 st { fill: var(--brand); transform-box: fill-box; transform-origin: 50% 50%; transform: rotate(calc(15deg * 2)); position: absolute; cursor: pointer }
+    .bar{fill:var(--ink)}.bar:nth-of-type(2n){opacity:.5}
+    @supports (display: block) { .ring { fill: none; stroke: var(--brand, red); stroke-width: 4px } }
+  </style>
+  <rect class="1st" x="10" y="10" width="40" height="40" rx="6"/>
+  <rect class="bar" x="64" y="12" width="80" height="8"/><rect class="bar" x="64" y="26" width="60" height="8"/><rect class="bar" x="64" y="40" width="70" height="8"/>
+  <circle class="ring" cx="30" cy="30" r="12"/>
+</svg>
