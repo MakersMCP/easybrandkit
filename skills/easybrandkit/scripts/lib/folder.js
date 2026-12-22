@@ -139,8 +139,8 @@ function defaultFolder(address) {
 // path past OUT_MOST bytes, which leaves no room for the longest one a run
 // makes in it (run.js), or a name in it that no disk takes (paths.js). dir:
 // the folder as given, or, byDefault, the one defaultFolder() names;
-// whole: its whole path, where the folder the run was started in is known,
-// as build() looks at none. Until 0.5.0 a folder of 4077 bytes or more that
+// whole: its whole path, which build() does not give, as it looks at no
+// folder, that the run was started in among them. Until 0.5.0 a folder of 4077 bytes or more that
 // was there, or any of 4096, ended the run in Node's words, "ENAMETOOLONG:
 // name too long, lstat '...'", and into a new one of 4071 to 4095 the run
 // saved files that no program could open.

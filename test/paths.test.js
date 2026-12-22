@@ -60,10 +60,21 @@ const none = `No Chrome, Chromium, Edge or Brave found: CHROME_PATH is ${NO_CHRO
 const URL_GIVEN = "http://127.0.0.1:9/";
 
 // The kit as a program, from cwd, with no browser it could start.
-function kit(argv, { cwd = root, env = {}, preload = [] } = {}) {
+// gone: the run starts in a folder that is removed first, as another shell
+// can remove it, while this process stands in it.
+function kit(argv, { cwd = root, env = {}, preload = [], gone = false } = {}) {
   const all = { ...process.env, CHROME_PATH: NO_CHROME, ...env };
   delete all.MAKERSMCP_REFUSE_ADDRESSES;
-  return spawnSync(process.execPath, [...preload.flatMap((p) => ["--require", p]), CLI, ...argv], { cwd, encoding: "utf8", timeout: 120_000, env: all });
+  const args = [...preload.flatMap((p) => ["--require", p]), CLI, ...argv];
+  if (!gone) return spawnSync(process.execPath, args, { cwd, encoding: "utf8", timeout: 120_000, env: all });
+  const [back, dir] = [process.cwd(), folder()];
+  process.chdir(dir);
+  try {
+    fs.rmdirSync(dir);
+    return spawnSync(process.execPath, args, { encoding: "utf8", timeout: 120_000, env: all });
+  } finally {
+    process.chdir(back);
+  }
 }
 // The same run from the flags and from the parameters, asked for JSON and
 // given by --params-once: { flags, once, file, left }, file its file and
@@ -87,7 +98,7 @@ function refusedAsTaken(object, said, status, options) {
   if (status === 2) assert.ok(flags.stderr.startsWith(`easybrandkit: ${said}\n\nUsage: easybrandkit <url> [options]\n`), flags.stderr.slice(0, 900));
   else assert.equal(flags.stderr, `easybrandkit: ${said}\n`);
   assert.equal(once.status, status, once.stderr.slice(0, 500));
-  const words = `${said.slice(0, -1)}, and ${cut(file)} was left as it was.`;
+  const words = `${said.replace(/\.$/, "")}, and ${cut(file)} was left as it was${said.endsWith(".") ? "." : ""}`;
   assert.equal(once.stderr, `easybrandkit: ${words}\n`);
   assert.deepEqual(JSON.parse(once.stdout), { ok: false, error: words });
   assert.ok(left, "the file is as it was");
@@ -394,6 +405,19 @@ test("a temp folder past TEMP_MOST bytes, or with a name no disk takes, is refus
   refusedAsTaken({ url: URL_GIVEN, out: path.join(root, "kit") }, `The temp folder's path holds a name of 256 characters, ${"a".repeat(100)}..., longer than the 255 any disk takes in one name. Set TMPDIR to another folder.`, 1, { env: { TMPDIR: long } });
   assert.equal(kit(["--help"], { env: { TMPDIR: long } }).status, 0);
   assert.ok(!fs.existsSync(path.join(root, "kit")));
+});
+
+// Whatever its paths: a thread, which the kit reads a site's logos on, does
+// not start there, so the site was opened for nothing.
+test("a run started in a folder that is not there any more, as one another shell removed, says so as it takes its parameters, whole paths or not, and leaves a --params-once file as it was; --help is given there", { skip: posixOnly }, () => {
+  const said = "The folder easybrandkit was started in is not there any more: run it from one that is there";
+  const dir = folder();
+  const out = path.join(dir, "kit");
+  for (const [object, env] of [[{ url: URL_GIVEN, out }, {}], [{ url: URL_GIVEN, out: "kit" }, {}], [{ url: URL_GIVEN, out: "../kit" }, {}], [{ url: URL_GIVEN }, {}], [{ url: URL_GIVEN, out }, { TMPDIR: "tmp" }]]) {
+    refusedAsTaken(object, said, 1, { gone: true, env });
+  }
+  assert.equal(kit(["--help"], { gone: true }).status, 0);
+  assert.deepEqual(fs.readdirSync(dir), []);
 });
 
 test("a temp folder the browser's profile cannot be made in stops the run before the browser starts, in the kit's words with what the system said and what to set, where it ended in Node's own", { skip: posixOnly || (process.getuid && process.getuid() === 0 && "root may write anywhere") }, () => {

@@ -68,7 +68,7 @@ const TEMP = process.platform === "win32" ? "TEMP" : "TMPDIR";
 // too long, mkdtemp '...'", as it made the profile.
 function tempRefused() {
   const temp = os.tmpdir();
-  const long = bytes(wholeOf(temp) ?? temp);
+  const long = bytes(wholeOf(temp));
   const name = longName(temp);
   if (long <= TEMP_MOST && name === undefined) return null;
   const said =

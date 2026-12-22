@@ -29,15 +29,21 @@ const bytes = (text) => Buffer.byteLength(String(text));
 // not looked at.
 const longName = (given) => String(given).split(process.platform === "win32" ? /[\\/]/ : "/").find((name) => name.length > NAME_MOST);
 
-// A path made whole from the folder the run was started in, or null where
-// the system cannot say which that is, as once it was removed: the run then
-// says what it finds.
+// A path made whole from the folder the run was started in, which can have
+// been removed since, as by another shell. No run makes a kit from there,
+// one whose paths are all whole neither, as the thread that reads a site's
+// logos (logos.js findLogos()) does not start: it is refused as the run takes
+// its parameters. Until 0.5.0 a run ended in Node's words for it, "ENOENT: no
+// such file or directory, uv_cwd", or, its paths whole, once the site was
+// opened, in words that said the site could not be read.
 function wholeOf(given) {
   try {
-    return path.resolve(given);
-  } catch {
-    return null;
+    process.cwd();
+  } catch (err) {
+    if (err.code !== "ENOENT") throw err;
+    throw Object.assign(new Error("The folder easybrandkit was started in is not there any more: run it from one that is there"), { exitCode: 1 });
   }
+  return path.resolve(given);
 }
 
 module.exports = { PATH_MOST, NAME_MOST, PID_MOST, bytes, longName, wholeOf };

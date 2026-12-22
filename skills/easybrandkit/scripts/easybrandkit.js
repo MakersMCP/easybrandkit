@@ -306,11 +306,12 @@ function build(r) {
 // What a run refuses with its values, as it takes them and before any work,
 // so a --params-once file is left as it was, and build() does not judge, as
 // it reads neither the environment nor the folder the run was started in:
-// the whole path of the folder it saves in, given or by default, that is
-// longer than a run can use, and a CHROME_PATH or a temp folder no run can
-// use, each by its form alone (lib/folder.js folderRefused(),
-// lib/programs.js browserRefused(), lib/chrome.js tempRefused()): nothing on
-// the disk is looked at yet. Gives the options back.
+// that folder where it is gone (lib/paths.js wholeOf()), the whole path of
+// the folder it saves in, given or by default, that is longer than a run can
+// use, and a CHROME_PATH or a temp folder no run can use, each by its form
+// alone (lib/folder.js folderRefused(), lib/programs.js browserRefused(),
+// lib/chrome.js tempRefused()): nothing on the disk is looked at yet. Gives
+// the options back.
 function held(options) {
   if (options.help || options.version) return options;
   const dir = options.out ?? defaultFolder(normalizeUrl(options.url));
