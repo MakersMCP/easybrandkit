@@ -90,7 +90,10 @@ const REPLACED = { ...NEW, "pages/mine.txt": "mine" };
 // call that names a path in home, or a folder held open, counts, and right
 // before the one with the number change that folder gets another name, away or
 // moved beside it, and mine, or a link to it, takes its place. Without open, no
-// folder can be held open. The calls from the change on are kept in after.
+// folder can be held open. The calls from the change on are kept in after. A
+// run can make a call less than one like it before, as links.js keepOpen() opens
+// no folder whose number it has open already: where the change so never came,
+// away is empty.
 async function watched({ home, hidden, which, change, mine, link, open, away }, work) {
   const seen = { calls: 0, hidden, away: "", after: [] };
   let made = 0;
@@ -263,11 +266,11 @@ test("the kit's own folder, with something else in its place from any call of a 
       const seen = await watched({ home, hidden: dir, change, mine, link, open }, () => make(dir, { back: true }));
       if (!change) calls = seen.calls;
       const here = `${link ? "a link" : "a folder"} at call ${change} of ${calls}, ${seen.said}`;
-      assert.deepEqual(filesOf(change && !link ? dir : mine), before, `the user's folder, ${here}`);
-      const there = Object.entries(filesOf(change ? seen.away : dir));
+      assert.deepEqual(filesOf(seen.away && !link ? dir : mine), before, `the user's folder, ${here}`);
+      const there = Object.entries(filesOf(seen.away || dir));
       for (const [file, words] of Object.entries(EARLIER)) assert.ok(there.some(([name, body]) => body === words && (name === file || name.endsWith(`/.earlier/${file}`))), `${file}, ${here}`);
       told.add(String(seen.said));
-      if (change && !link) fs.renameSync(dir, mine);
+      if (seen.away && !link) fs.renameSync(dir, mine);
       for (const at of [dir, seen.away || dir]) fs.rmSync(at, { recursive: true, force: true });
     }
   }
@@ -401,12 +404,12 @@ test("the folder a run was started in, with another one laid out the same in its
         const seen = await inProject(project, () => watched({ home, hidden: project, change, mine, link, open }, () => make(KIT_AT)));
         if (!change) calls = seen.calls;
         const here = `${there ? "over an earlier kit" : "a new one"}, ${link ? "a link" : "a folder"} at call ${change} of ${calls}, ${seen.said || "ended well"}`;
-        assert.deepEqual(filesOf(change && !link ? project : mine), before, `the user's folder, ${here}`);
+        assert.deepEqual(filesOf(seen.away && !link ? project : mine), before, `the user's folder, ${here}`);
         const kit = filesOf(path.join(seen.away || project, KIT_AT)) || {};
         if (!seen.said) assert.equal(kit["brand.json"], FRESH["brand.json"], here);
         else if (there) for (const [file, words] of Object.entries(there)) assert.ok(Object.entries(kit).some(([name, body]) => body === words && (name === file || name.endsWith(`/.earlier/${file}`))), `${file}, ${here}`);
         if (seen.said) told.add(seen.said);
-        if (change && !link) fs.renameSync(project, mine);
+        if (seen.away && !link) fs.renameSync(project, mine);
         for (const at of [project, seen.away || project]) fs.rmSync(at, { recursive: true, force: true });
       }
     }
