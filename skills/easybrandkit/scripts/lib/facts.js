@@ -28,7 +28,8 @@ const { metrics, walk, waitForContent, hideOverlays } = require("./page");
 const { CHALLENGE_TITLE } = require("./logos");
 const { findClaims, pageOf, textOf, lineOf, regionOf, tidy } = require("./claims");
 const { sleep, timeLeft } = require("./time");
-const { withoutHidden, siteText, cutText, plainText, toJson, md, mdAddress, noEndSlashes, fenceFor } = require("./text");
+const { siteText, cutText, plainText, toJson, md, mdAddress, noEndSlashes, fenceFor } = require("./text");
+const { IN_PAGE } = require("./unseen");
 const version = require("./version");
 
 // The page as data, read once it has settled, in a JavaScript world of the
@@ -37,13 +38,13 @@ const version = require("./version");
 // see, each with its tag, the few attributes the rules read and its text,
 // plus the page's JSON-LD. Scripts, styles, frames and form fields are left
 // out, and so are characters that do not show (control characters, and
-// those text.js withoutHidden leaves out, as that very function runs here,
+// those unseen.js withoutHidden leaves out, as that very function runs here,
 // on each text node as a whole), which can hide words from a reader. A text
 // cut to its length is cut as text.js cutText cuts it, which runs here too.
 const PAGE_MODEL = `(() => {
   const SKIP = new Set(["SCRIPT", "STYLE", "NOSCRIPT", "TEMPLATE", "IFRAME", "OBJECT", "EMBED", "CANVAS", "VIDEO", "AUDIO", "SELECT", "TEXTAREA", "INPUT", "HEAD"]);
   const CONTROLS = /[\\u0000-\\u0008\\u000E-\\u001F\\u007F-\\u009F]/g;
-  const withoutHidden = ${withoutHidden};
+  const withoutHidden = ${IN_PAGE};
   const clean = (s) => withoutHidden(String(s || "").replace(CONTROLS, "")).replace(/\\s+/g, " ");
   const cutAt = ${cutText};
   const abs = (v) => { try { const u = new URL(v, document.baseURI); return /^https?:$/.test(u.protocol) ? u.href : ""; } catch (e) { return ""; } };

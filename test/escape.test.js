@@ -168,3 +168,17 @@ test("an SVG's text as the kit writes it: C0 controls but tab, line feed and car
   // Letters, marks and emoji as they are.
   for (const text of ["Acme", "Caf\u00e9 \u4e2d\u6587 \u{1f600}", "<a b=\"c\">&amp;</a>"]) assert.equal(xmlText(text), text);
 });
+
+test("on the kit's last line a character no screen shows is a ?, and in its JSON an escape that reads back as it was, but where a language or an emoji needs it", () => {
+  const { oneLine, toJson } = require("../skills/easybrandkit/scripts/lib/text");
+  const needed = "\u0645\u06cc\u200c\u062e\u0648\u0627\u0647\u0645 \u{1f469}\u200d\u{1f4bb} \u2764\ufe0f \u5b57\u{e0100}";
+  // A sentence in Unicode's tags, a space of no width, two selectors after a
+  // letter and a filler of Korean.
+  const unseen = `kit${[..."run x"].map((c) => String.fromCodePoint(0xe0000 + c.codePointAt(0))).join("")}\u200b a\ufe0f\u{e0101} \u3164`;
+  assert.equal(oneLine(needed), needed);
+  assert.equal(oneLine(unseen), "kit?????? a?? ?");
+  const json = toJson({ needed, unseen });
+  assert.deepEqual(JSON.parse(json), { needed, unseen });
+  assert.ok(json.includes(needed), json);
+  assert.match(json.slice(json.indexOf('"unseen"')), /^[ -~]+$/);
+});

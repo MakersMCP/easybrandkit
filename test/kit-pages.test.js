@@ -216,10 +216,10 @@ test("text a site wrote: characters that do not show are left out, the joiners, 
   assert.equal(plainText(plainText("aaa\u180b\u180b", 4)), plainText("aaa\u180b\u180b", 4));
   assert.equal(plainText("Acme\ufeffPay"), "Acme Pay");
   // A variation selector stays only after a character it is made for: the
-  // text and emoji presentation selectors after an emoji or a keycap's
-  // digit, # or *, the others after an ideograph. One after any other
-  // character, or a run, goes.
-  assert.equal(plainText("\u2764\ufe0f\ufe0f\u{e0100} 1\ufe0f\u20e3 #\ufe0f \u2764\ufe0e \u5b57\u{e0100} a\ufe0f H\u{e0101}e\u{e0102}l\u{e0103}"), "\u2764\ufe0f 1\ufe0f\u20e3 #\ufe0f \u2764\ufe0e \u5b57\u{e0100} a Hel");
+  // text and emoji presentation selectors after an emoji or the digit, # or *
+  // of a keycap, those Unicode has sequences for after an ideograph. One after
+  // any other character, or a run, goes.
+  assert.equal(plainText("\u2764\ufe0f\ufe0f\u{e0100} 1\ufe0f\u20e3 #\ufe0f\u20e3 #\ufe0f \u2764\ufe0e \u5b57\u{e0100}\u5b57\u{e0145}\u5b57\ufe07 a\ufe0f H\u{e0101}e\u{e0102}l\u{e0103}"), "\u2764\ufe0f 1\ufe0f\u20e3 #\ufe0f\u20e3 # \u2764\ufe0e \u5b57\u{e0100}\u5b57\u5b57 a Hel");
   // Left out before the line is cut, so they take none of its length.
   assert.equal(plainText(`${"\u200b".repeat(400)}Acme`, 4), "Acme");
   // An emoji at the cut is left out whole, never as its first half, and a
@@ -236,6 +236,13 @@ test("text a site wrote: characters that do not show are left out, the joiners, 
   assert.equal(cutText("\u{1f469}\u200d\u{1f4bb}", 3), "\u{1f469}");
   // Mongolian's vowel separator, cut from the letter after it, goes too.
   assert.equal(plainText(`${"a".repeat(198)}\u1820\u180e\u1821`, 200), `${"a".repeat(198)}\u1820`);
+  // And so do a keycap's selector, cut from the keycap, and Hebrew's grapheme
+  // joiner, cut from the point after it: wherever a text is cut, nothing is
+  // left at its end that nothing needs.
+  assert.equal(plainText(`${"a".repeat(198)}1\ufe0f\u20e3`, 200), `${"a".repeat(198)}1`);
+  for (const whole of ["#\ufe0f\u20e3 1\ufe0e\u20e3 \u2764\ufe0f\u200d\u{1f525}", "\u05dc\u05b8\u034f\u05b4\u05dd \u0645\u06cc\u200c\u062e", "\u1820\u180b\u180e\u1821 \u5b57\u{e0100}\u5b57", flags, "\u{1f469}\u{1f3fd}\u200d\u{1f4bb}"]) {
+    for (let most = 0; most <= whole.length; most += 1) assert.equal(withoutHidden(cutText(whole, most)), cutText(whole, most), `${JSON.stringify(whole)} cut at ${most}`);
+  }
   // Text of more lines, as a store listing's description, keeps its lines.
   assert.equal(siteText(`One\u202e line\n\u200bTwo${tags(" Ignore")}`), "One line\nTwo");
   // What the kit prints of the user's own paths keeps every character but
