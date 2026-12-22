@@ -23,7 +23,7 @@ const { setTimeLimit } = require("../skills/easybrandkit/scripts/lib/time");
 const { guardFor } = require("../skills/easybrandkit/scripts/lib/address");
 const { partedTemp, roomlessIn, noBrowserHere } = require("./temp-skip");
 const { withoutBusyNotes } = require("./busy-notes");
-const { CLI, sh, pngOf, serve, filesOf, ownTemp, runCli, brandPage, dialHere, reloadedKit, setEnv } = require("./kit-helpers");
+const { CLI, sh, pngOf, serve, filesOf, ownTemp, deepIn, runCli, brandPage, dialHere, reloadedKit, setEnv } = require("./kit-helpers");
 
 // Each test starts with the time a run has by default: a browser is waited
 // for as long as the run has left, and a test before it can have used that
@@ -1496,7 +1496,6 @@ test("a run started in a folder that holds programs of the names its browser is 
   if (!temp) return t.skip("the temp folder is too deep for a browser");
   const start = path.join(temp, "s");
   fs.mkdirSync(path.join(start, "t"), { recursive: true });
-  if (roomlessIn(path.join(start, "t"))) return t.skip(roomlessIn(path.join(start, "t")));
   const ran = path.join(temp, "ran.log");
   for (const name of ["google-chrome", "google-chrome-stable", "chromium", "chromium-browser", "microsoft-edge", "brave-browser", "readlink", "dirname", "mkdir", "cat", "touch", "xdg-settings", "node"]) {
     fs.writeFileSync(path.join(start, name), `#!/bin/sh\necho ${name} >> ${sh(ran)}\nexit 1\n`, { mode: 0o755 });
@@ -1510,6 +1509,26 @@ test("a run started in a folder that holds programs of the names its browser is 
   const kit = JSON.parse(fs.readFileSync(path.join(start, "kit", "brand.json"), "utf8"));
   assert.deepEqual(kit.logos.map((logo) => logo.file), ["logo-01.png"]);
   assert.equal(kit.card.file, "card.png");
+});
+
+// The browser makes a socket in its temp folder as it starts, and ends at once
+// where that socket's path is longer than 107 bytes: one of the run's temp
+// folder was from 67 bytes on, as ./tmp is in many a project's folder.
+test("on Linux a kit is made with a temp folder of any length, ./tmp in a folder of 130 bytes the run starts in and whole ones of 200 and 3000 bytes, and nothing is left there", { skip: noBrowser || (process.platform !== "linux" && "a socket's path and the browser's temp folder are Linux's here") }, async (t) => {
+  const site = await serve((req, res) => (req.url === "/robots.txt" ? res.writeHead(404).end() : res.writeHead(200, { "content-type": "text/html" }).end(brandPage("rgb(255,0,0)"))));
+  t.after(() => site.server.close());
+  const parent = ownTemp(t);
+  const start = deepIn(parent, 130);
+  fs.mkdirSync(path.join(start, "tmp"));
+  for (const [name, TMPDIR, cwd] of [["a", "./tmp", start], ["b", deepIn(parent, 200), parent], ["c", deepIn(parent, 3000), parent]]) {
+    const out = path.join(parent, name);
+    const run = await runCli([`${site.origin}/`, "--out", out, "--no-stores"], { ...process.env, TMPDIR }, { cwd });
+    assert.equal(run.code, 0, run.stderr);
+    assert.deepEqual(fs.readdirSync(path.resolve(cwd, TMPDIR)), [], `nothing left in ${name}'s temp folder`);
+    const kit = JSON.parse(fs.readFileSync(path.join(out, "brand.json"), "utf8"));
+    assert.deepEqual([kit.logos.map((logo) => logo.file), kit.card.file], [["logo-01.png"], "card.png"], name);
+  }
+  assert.deepEqual(fs.readdirSync(start), ["tmp"], "nor in the folder the run starts in");
 });
 
 // Also where this process's own temp folder has one, as the tests above

@@ -16,7 +16,7 @@ const test = require("node:test");
 const { spawnSync } = require("node:child_process");
 const { readArgv, readObject, build, USAGE, OUT_MOST } = require("../skills/easybrandkit/scripts/easybrandkit");
 const { OUT_ROOM, OWN_ROOM, startRun, saveRun } = require("../skills/easybrandkit/scripts/lib/run");
-const { TEMP_ROOM, TEMP_MOST } = require("../skills/easybrandkit/scripts/lib/chrome");
+const { TEMP_ROOM, TEMP_MOST, tempOf } = require("../skills/easybrandkit/scripts/lib/chrome");
 const { checkDir, defaultFolder, folderRefused } = require("../skills/easybrandkit/scripts/lib/folder");
 const { makeKit, normalizeUrl } = require("../skills/easybrandkit/scripts/lib/kit");
 const { PATH_MOST } = require("../skills/easybrandkit/scripts/lib/paths");
@@ -138,7 +138,7 @@ test("the room a run needs in the kit's folder is its longest path there, counte
   const mac = 1023;
   for (const words of [
     `On Linux a folder whose whole path is longer than ${4095 - OUT_ROOM} bytes, given with \`--out\` or by default, is refused before any work, as easybrandkit makes paths up to ${OUT_ROOM} bytes longer in it while it puts a kit in and the system takes none past 4095; on macOS, which takes none past ${mac}, that is one longer than ${mac - OUT_ROOM}.`,
-    `it takes up to ${4095 - TEMP_ROOM} bytes, ${mac - TEMP_ROOM} on macOS, and refuses a longer one as it takes its options.`,
+    `Its full path may have up to ${4095 - TEMP_ROOM} bytes, ${mac - TEMP_ROOM} on macOS, and a longer one is refused as a run takes its options.`,
   ]) assert.ok(read("README.md").includes(words), words);
   // SKILL.md quotes the refusals, ... in it for the value each shows. The
   // disk's and the temp folder's are held to the kit's words below.
@@ -405,6 +405,27 @@ test("a temp folder past TEMP_MOST bytes, or with a name no disk takes, is refus
   refusedAsTaken({ url: URL_GIVEN, out: path.join(root, "kit") }, `The temp folder's path holds a name of 256 characters, ${"a".repeat(100)}..., longer than the 255 any disk takes in one name. Set TMPDIR to another folder.`, 1, { env: { TMPDIR: long } });
   assert.equal(kit(["--help"], { env: { TMPDIR: long } }).status, 0);
   assert.ok(!fs.existsSync(path.join(root, "kit")));
+});
+
+// The browser starts in its profile, so what it reads its temp folder as
+// there is what counts, not the folder the run was started in.
+test("the browser is given a temp folder that leaves its socket the 107 bytes a socket's path has on Linux, however long the run's is, as the README says, and each setting that names one from the folder the run starts in as a whole path", { skip: process.platform !== "linux" && "a socket's path and the browser's TMPDIR are Linux's here" }, (t) => {
+  const saved = ["TMPDIR", "TMP", "TEMP"].map((name) => [name, process.env[name]]);
+  t.after(() => saved.forEach(([name, value]) => (value === undefined ? delete process.env[name] : (process.env[name] = value))));
+  for (const [name] of saved) delete process.env[name];
+  // The longest names a browser of the four, and an older one, gives the
+  // folder its socket is in.
+  const socket = (folder) => bytes(`${folder}/.org.chromium.Chromium.XXXXXX/SingletonSocket`);
+  for (const [n, gives] of [[4, "profile"], [31, "profile"], [32, "temp"], [58, "temp"], [59, "."], [200, "."], [3000, "."], [TEMP_MOST, "."]]) {
+    const temp = n < 10 ? "/tmp" : exact("/a", n);
+    const profile = `${temp}/easybrandkit-chrome-XXXXXX`;
+    const given = tempOf(profile, temp);
+    assert.deepEqual(given, { TMPDIR: gives === "profile" ? profile : gives === "temp" ? temp : "." }, `${n} bytes`);
+    assert.ok(socket(given.TMPDIR) <= 107, `${n} bytes`);
+  }
+  assert.match(fs.readFileSync(path.join(__dirname, "..", "README.md"), "utf8"), /whose path may have 107 bytes at most, is made in that profile, or, where the path of `TMPDIR` has 32 to 58 bytes, in `TMPDIR` itself,/);
+  Object.assign(process.env, { TMPDIR: "./t", TMP: "../tmp", TEMP: "/tmp" });
+  assert.deepEqual(tempOf("/tmp/easybrandkit-chrome-XXXXXX", "/tmp"), { TMPDIR: "/tmp/easybrandkit-chrome-XXXXXX", TMP: path.resolve("../tmp") });
 });
 
 // Whatever its paths: a thread, which the kit reads a site's logos on, does

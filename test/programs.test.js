@@ -206,7 +206,7 @@ const noting = (seen) => `#!/bin/sh\nfor arg; do case "$arg" in --user-data-dir=
 // What the browser is handed is what it, and a script that starts it, look
 // a name up by: google-chrome on Linux is a script that starts readlink,
 // dirname, mkdir and cat by their names before Chrome.
-test("the browser starts in its profile, never in the folder the run was started in, with only the folders PATH gives as whole paths after its stand-ins, so what it starts by its name never comes from that folder, from a TMPDIR of ./tmp too, which it is handed whole", { skip }, (t) => {
+test("the browser starts in its profile, never in the folder the run was started in, with only the folders PATH gives as whole paths after its stand-ins, so what it starts by its name never comes from that folder, with a TMPDIR of ./tmp too, which is read from there and not from the profile", { skip }, (t) => {
   const parent = place(t);
   const at = (...names) => path.join(parent, ...names);
   const ran = at("ran.log");
@@ -232,7 +232,10 @@ test("the browser starts in its profile, never in the folder the run was started
     assert.equal(folder, profile, PATH);
     assert.equal(path.dirname(profile), fs.realpathSync(temp), PATH);
     assert.match(path.basename(profile), /^easybrandkit-chrome-/, PATH);
-    assert.equal(given, temp, PATH);
+    // Its temp folder, read from the folder it starts in, is the run's or its
+    // profile (lib/chrome.js tempOf()).
+    const its = path.join(temp, path.basename(profile));
+    assert.ok([temp, its].includes(path.resolve(its, given)), `${PATH}: ${given}`);
     const [standing, ...folders] = rest.join("\n").trim().split(path.delimiter);
     assert.equal(standing, path.join(temp, path.basename(profile), "stand-ins"), PATH);
     assert.deepEqual(folders, whole, PATH);

@@ -53,13 +53,42 @@ const STAND_INS = process.platform !== "win32" && process.platform !== "darwin";
 // easybrandkit-chrome- and mkdtemp's 6 characters, and in it a stand-in,
 // stand-ins/sensible-browser (standIns()): 54 in all. The links to the
 // entries of the user's config folder are left out where their names do not
-// fit (downloadsIn()). The browser needs a far shorter temp folder on Linux,
-// for its socket, which a run says once the browser could not start for it
-// (socketTooLong()).
+// fit (downloadsIn()), and the browser's socket, whose path takes far less,
+// is made where it fits (tempOf()).
 const TEMP_ROOM = "/easybrandkit-chrome-".length + 6 + "/stand-ins/".length + Math.max(...HANDLERS.map((name) => name.length));
 const TEMP_MOST = PATH_MOST - TEMP_ROOM;
 // The setting that names the temp folder.
 const TEMP = process.platform === "win32" ? "TEMP" : "TMPDIR";
+// Each setting a program can read it from.
+const TEMP_SETTINGS = ["TMPDIR", "TMP", "TEMP"];
+
+// A socket's path on Linux holds 108 bytes, the last of them a zero.
+const SOCKET_MAX = 107;
+// What the browser's socket takes past the folder it is made in, in bytes:
+// a folder of its own there, whose name is .org.chromium.Chromium. and 6
+// characters at the longest, 29, counted as 32, and the socket in it.
+const SOCKET_ROOM = 1 + 32 + "/SingletonSocket".length;
+
+// What the browser's environment says of the temp folder, for a browser that
+// starts in its profile (see launch): temp is the run's and profile the
+// browser's folder in it, both whole paths, and each other setting that names
+// one from the folder the run was started in is made whole.
+//
+// Chrome on Linux takes its temp folder from TMPDIR, makes there the socket
+// that makes it one browser per profile, and ends at once where that
+// socket's path is longer than SOCKET_MAX. Its temp folder is its profile
+// where that leaves the socket room, so all it makes there goes with the
+// profile; else the run's, where that does; and else its profile as ".", the
+// folder it starts in, which leaves room however long the path is. Until
+// 0.5.0 it was the run's, and a run with a longer one than 66 bytes, as with
+// a TMPDIR of ./tmp in many a project's folder, was refused.
+function tempOf(profile, temp) {
+  const env = {};
+  for (const name of TEMP_SETTINGS) if (process.env[name] && !path.isAbsolute(process.env[name])) env[name] = path.resolve(process.env[name]);
+  if (!STAND_INS) return { ...env, TMPDIR: temp };
+  const fits = (folder) => bytes(folder) + SOCKET_ROOM <= SOCKET_MAX;
+  return { ...env, TMPDIR: fits(profile) ? profile : fits(temp) ? temp : "." };
+}
 
 // The refusal of a temp folder by its path's form alone, or null, held as a
 // run takes its parameters (easybrandkit.js held()): a whole path that
@@ -208,7 +237,11 @@ const JUST_MADE = 1_000;
 // there is none: the caller waits that long and calls this once more, when
 // one still empty was left behind, as by this run's own browser that ended
 // as it started.
+//
+// before is null for a browser whose temp folder is its profile (tempOf()):
+// none of the folders in the run's is its own.
 function removeTemps({ temp, before }) {
+  if (!before) return 0;
   const uid = process.getuid ? process.getuid() : null;
   let wait = 0;
   for (const name of tempNames(temp)) {
@@ -451,7 +484,6 @@ async function launch({ width, height }, { guard = null } = {}) {
   if (STAND_INS && temp.includes(path.delimiter)) {
     throw new Error(`${place.name} was not started: the path of the temp folder, ${temp}, has a ${path.delimiter} in it, which parts the folders of PATH, so the stand-ins that keep a site from starting a program of this machine could not come first on the browser's PATH. Set TMPDIR to a folder whose path has none.`);
   }
-  const before = tempNames(temp);
   let profile;
   try {
     profile = fs.mkdtempSync(path.join(temp, "easybrandkit-chrome-"));
@@ -592,7 +624,10 @@ async function launch({ width, height }, { guard = null } = {}) {
   // and any other folder named from the one a program starts in had it start
   // those from the folder the run was started in, so a program of such a
   // name put there ran.
-  const env = wholePath({ ...process.env, TMPDIR: temp, BREAKPAD_DUMP_LOCATION: path.join(profile, "Crash Reports") });
+  const env = wholePath({ ...process.env, ...tempOf(profile, temp), BREAKPAD_DUMP_LOCATION: path.join(profile, "Crash Reports") });
+  // What is in the run's temp folder of the browser's kind before it starts,
+  // where it makes its own folders there too.
+  const before = env.TMPDIR === temp ? tempNames(temp) : null;
   // A site can send the browser to mailto:, news: or snews:, which Chrome
   // on Linux hands on without asking: over the session bus to the desktop's
   // portal, which starts the user's own mail program with the site's
@@ -657,7 +692,7 @@ async function launch({ width, height }, { guard = null } = {}) {
   // never in the folder the run was started in, which can hold files from
   // anywhere, as a folder of downloads does. Each path the kit hands it is
   // whole: its program, its profile and what is named from it, and its temp
-  // folder.
+  // folder, but where that is its profile as "." (tempOf()).
   let child;
   try {
     child = spawn(
@@ -1086,15 +1121,11 @@ async function launch({ width, height }, { guard = null } = {}) {
   const pipeClosed = Boolean(said && said.err && said.err.closed);
   for (let waited = 0; pipeClosed && !exited && waited < 1_000; waited += 50) await sleep(50);
   const running = !exited;
-  // Told before close, which removes the folder the browser made and the
-  // profile: a browser that ended at once can have found no room either.
-  const tooLong = exited ? socketTooLong(temp, before) : 0;
-  const full = exited && !tooLong ? noRoomIn(profile) : null;
+  // Told before close, which removes the profile: a browser that ended at
+  // once can have found no room.
+  const full = exited ? noRoomIn(profile) : null;
   const printed = (exited && !notStarted) || pipeClosed ? firstBytes(output) : "";
   await close();
-  if (tooLong) {
-    throw new Error(`${place.name} did not start: the path of the temp folder, ${temp}, is too long for the socket the browser makes in it, whose path would be ${tooLong} bytes where Linux allows ${SOCKET_MAX}. Set TMPDIR to a folder whose path is at least ${tooLong - SOCKET_MAX} ${tooLong - SOCKET_MAX === 1 ? "byte" : "bytes"} shorter.`);
-  }
   if (full) throw full;
   if (running && pipeClosed) throw new Error(closedEarly(place, { output: printed }));
   if (running) {
@@ -1333,21 +1364,6 @@ function firstBytes(file, most = 8_192) {
   }
 }
 
-// A socket's path on Linux holds 108 bytes, the last of them a zero.
-const SOCKET_MAX = 107;
-
-// Chrome on Linux makes the folder that holds its socket in the temp folder
-// as it starts, and ends at once when the socket's path in it is longer
-// than a socket's path can be. The length of that path, for a folder of
-// Chrome's kind that came while the browser started, when it is too long;
-// 0 when it is not, or when no such folder came.
-function socketTooLong(temp, before) {
-  if (process.platform !== "linux") return 0;
-  const made = [...tempNames(temp)].filter((name) => !before.has(name) && !FETCHING.test(name));
-  const longest = Math.max(0, ...made.map((name) => Buffer.byteLength(path.join(temp, name, "SingletonSocket"))));
-  return longest > SOCKET_MAX ? longest : 0;
-}
-
 // Chrome keeps the socket that makes it one browser per profile in a folder
 // of its own in the temp folder, linked from the profile, and removes it
 // only when it quits. Killed, it leaves it: removed here, those two names
@@ -1358,7 +1374,8 @@ function socketTooLong(temp, before) {
 function removeSingleton(profile, known = "") {
   let folder = known;
   try {
-    folder = path.dirname(fs.readlinkSync(path.join(profile, "SingletonSocket")));
+    // From the profile, where its temp folder is "." (tempOf()).
+    folder = path.dirname(path.resolve(profile, fs.readlinkSync(path.join(profile, "SingletonSocket"))));
   } catch {
     // No link any more.
   }
@@ -2604,4 +2621,4 @@ async function inOwnWorld(cdp, use) {
   }
 }
 
-module.exports = { TEMP_ROOM, TEMP_MOST, tempRefused, findChrome, launch, killBrowsers, removeTemps, crashHandlerOf, pipeOf, browserWait, openPage, navigate, triedSoFar, triedNotes, refusedNotes, proxyNotes, lostSheets, sheetLostUnder, lostSheetNotes, sheetLostFailure, lostPictures, pictureLostUnder, lostPictureNotes, pictureLostFailure, lostScripts, lostScriptNotes, lostForFacts, markRead, keptOut, takeMove, holdDocuments, inOwnWorld, pageFailed, noKit, busPath, HANDLERS, STAND_INS };
+module.exports = { TEMP_ROOM, TEMP_MOST, tempRefused, tempOf, findChrome, launch, killBrowsers, removeTemps, crashHandlerOf, pipeOf, browserWait, openPage, navigate, triedSoFar, triedNotes, refusedNotes, proxyNotes, lostSheets, sheetLostUnder, lostSheetNotes, sheetLostFailure, lostPictures, pictureLostUnder, lostPictureNotes, pictureLostFailure, lostScripts, lostScriptNotes, lostForFacts, markRead, keptOut, takeMove, holdDocuments, inOwnWorld, pageFailed, noKit, busPath, HANDLERS, STAND_INS };

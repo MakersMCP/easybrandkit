@@ -16,7 +16,7 @@ const path = require("node:path");
 const zlib = require("node:zlib");
 const { spawn, spawnSync } = require("node:child_process");
 const { once } = require("node:events");
-const { findChrome, openPage } = require("../skills/easybrandkit/scripts/lib/chrome");
+const { findChrome, openPage, tempOf } = require("../skills/easybrandkit/scripts/lib/chrome");
 const { setTimeLimit } = require("../skills/easybrandkit/scripts/lib/time");
 const dialLib = require("../skills/easybrandkit/scripts/lib/dial");
 
@@ -91,18 +91,42 @@ function writeFiles(dir, files) {
   }
 }
 
-// A temp folder of the test's own, for what the browser leaves there, short
-// enough for the socket Chrome keeps in it (a socket path holds 108 bytes on
-// Linux and 104 elsewhere): null, and the temp files not checked, when the
-// system's temp folder is too deep for one.
+// A folder below dir whose path has n bytes, in names of 200 at most.
+function deepIn(dir, n) {
+  let at = dir;
+  for (let left = n - Buffer.byteLength(at); left > 0; left = n - Buffer.byteLength(at)) at += `/${"d".repeat(left > 401 ? 200 : left > 201 ? Math.floor(left / 2) - 1 : left - 1)}`;
+  if (Buffer.byteLength(at) !== n) throw new Error(`${dir} is too deep for a folder of ${n} bytes below it`);
+  fs.mkdirSync(at, { recursive: true });
+  return at;
+}
+
+// A temp folder of the test's own, for what a run leaves there, short enough
+// for the socket Chrome keeps in it on macOS, whose path holds 104 bytes:
+// null, and the temp files not checked, when the system's temp folder is too
+// deep for one.
 function ownTemp(t) {
   const temp = fs.mkdtempSync(path.join(path.resolve(os.tmpdir()), "t"));
   t.after(() => fs.rmSync(temp, { recursive: true, force: true }));
-  if (path.join(temp, "com.google.Chrome.XXXXXX", "SingletonSocket").length > (process.platform === "linux" ? 107 : 103)) {
+  if (process.platform === "darwin" && path.join(temp, "com.google.Chrome.XXXXXX", "SingletonSocket").length > 103) {
     t.diagnostic(`${temp} is too deep for Chrome's socket, so what the browser leaves in the temp folder is not checked`);
     return null;
   }
   return temp;
+}
+
+// The same, one the browser is given as its own temp folder too, so what it
+// leaves there is seen: on Linux it is given its profile where the temp
+// folder's path is short, and its profile again, as ".", where it is long
+// (see chrome.js tempOf). null, and nothing checked, when the system's temp
+// folder is too deep for one.
+function sharedTemp(t) {
+  const parent = fs.mkdtempSync(path.join(path.resolve(os.tmpdir()), "t"));
+  t.after(() => fs.rmSync(parent, { recursive: true, force: true }));
+  const temp = path.join(parent, "s".repeat(Math.max(1, 40 - Buffer.byteLength(parent) - 1)));
+  fs.mkdirSync(temp);
+  if (tempOf(path.join(temp, "easybrandkit-chrome-XXXXXX"), temp).TMPDIR === temp && !(process.platform === "darwin" && path.join(temp, "com.google.Chrome.XXXXXX", "SingletonSocket").length > 103)) return temp;
+  t.diagnostic(`${temp} is too deep for the browser to make its own folders in it, so what it leaves there is not checked`);
+  return null;
 }
 
 // The CLI's answer, and how long its process went on after it printed it.
@@ -744,4 +768,4 @@ function setEnv(t, values) {
   }
 }
 
-module.exports = { CLI, sh, pngOf, serve, svg, filesOf, writeFiles, ownTemp, runCli, EARLIER, ANSWERER, useAnswerer, ANSWER, brandPage, BOT_CHECK, held, dialHere, counting, openssl, CLOSED_UNDER, turn, openingTab, pageComes, cdnSite, reloadedKit, limitFromOpening, withStalledTab, countingBoth, until, RELAY, useRelay, readNetLog, setEnv };
+module.exports = { CLI, sh, pngOf, serve, svg, filesOf, writeFiles, ownTemp, sharedTemp, deepIn, runCli, EARLIER, ANSWERER, useAnswerer, ANSWER, brandPage, BOT_CHECK, held, dialHere, counting, openssl, CLOSED_UNDER, turn, openingTab, pageComes, cdnSite, reloadedKit, limitFromOpening, withStalledTab, countingBoth, until, RELAY, useRelay, readNetLog, setEnv };

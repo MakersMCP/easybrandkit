@@ -29,7 +29,7 @@ const { guardFor } = require("../skills/easybrandkit/scripts/lib/address");
 const { partedTemp, roomlessIn, noBrowserHere } = require("./temp-skip");
 const { withoutUndrawnCard, drawingCard } = require("./busy-notes");
 const { endsInTime } = require("./ends-in-time");
-const { CLI, sh, pngOf, serve, svg, filesOf, writeFiles, ownTemp, EARLIER, useAnswerer, ANSWER, brandPage, BOT_CHECK, held, setEnv } = require("./kit-helpers");
+const { CLI, sh, pngOf, serve, svg, filesOf, writeFiles, ownTemp, sharedTemp, deepIn, EARLIER, useAnswerer, ANSWER, brandPage, BOT_CHECK, held, setEnv } = require("./kit-helpers");
 
 // Each test starts with the time a run has by default: a browser is waited
 // for as long as the run has left, and a test before it can have used that
@@ -1145,9 +1145,9 @@ exec ${ANSWER}
 `;
 
 test("a browser that ends takes its helpers with it and leaves nothing of its own in the temp folder", { skip: (process.platform === "win32" && "a shell script stands in for the browser") || partedTemp }, async (t) => {
+  const temp = sharedTemp(t);
+  if (!temp) return t.skip("the temp folder is too deep for the browser to make its own folders in it");
   const parent = fs.mkdtempSync(path.join(path.resolve(os.tmpdir()), "easybrandkit-out-"));
-  const temp = path.join(parent, "temp");
-  fs.mkdirSync(temp);
   const env = { CHROME_PATH: process.env.CHROME_PATH, TMPDIR: process.env.TMPDIR, HELPER_PID: process.env.HELPER_PID };
   t.after(() => {
     for (const [name, value] of Object.entries(env)) {
@@ -1364,18 +1364,21 @@ test("a crash handler is not named by a switch that the temp folder's path or th
 });
 
 // Stands in for Chrome with a helper whose command line, rewritten with
-// spaces as Chrome rewrites its own, holds the temp folder the kit gives the
-// browser right before the pid of a process /proc names as a crash handler,
-// which it starts apart from itself, as Chrome starts its handler: a temp
-// folder whose path ends in --crashpad-handler-pid= names that process so.
+// spaces as Chrome rewrites its own, holds the temp folder its profile is in
+// right before the pid of a process /proc names as a crash handler, which it
+// starts apart from itself, as Chrome starts its handler: a temp folder whose
+// path ends in --crashpad-handler-pid= names that process so.
 const FORGED_IN_TEMP = `#!/bin/sh
+for arg in "$@"; do
+  case "$arg" in --user-data-dir=*) temp="\${arg#--user-data-dir=}" temp="\${temp%/*}" ;; esac
+done
 ( "$HANDLER_BIN" -e '${NAMED_AFTER_LINK}' & echo $! > "$HANDLER_PID" )
-"$NODE_BIN" -e 'process.title = process.argv.slice(2).join(" "); require("fs").writeFileSync(process.argv[1], String(process.pid)); setTimeout(() => {}, 30000)' -- "$HELPER_PID" /opt/google/chrome/chrome --type=renderer "--user-data-dir=$TMPDIR$(cat "$HANDLER_PID") x/easybrandkit-chrome-AbCdEf" &
+"$NODE_BIN" -e 'process.title = process.argv.slice(2).join(" "); require("fs").writeFileSync(process.argv[1], String(process.pid)); setTimeout(() => {}, 30000)' -- "$HELPER_PID" /opt/google/chrome/chrome --type=renderer "--user-data-dir=$temp$(cat "$HANDLER_PID") x/easybrandkit-chrome-AbCdEf" &
 while [ ! -s "$HELPER_PID" ]; do sleep 0.01; done
 exec ${ANSWER}
 `;
 
-test("a browser the kit starts and stops ends no process that a switch in the temp folder's path names: the kit hands crashHandlerOf the temp folder it gives the browser", { skip: (process.platform !== "linux" && "a browser's processes are told on Linux only") || partedTemp }, async (t) => {
+test("a browser the kit starts and stops ends no process that a switch in the temp folder's path names: the kit hands crashHandlerOf the temp folder the browser's profile is in", { skip: (process.platform !== "linux" && "a browser's processes are told on Linux only") || partedTemp }, async (t) => {
   const parent = fs.mkdtempSync(path.join(path.resolve(os.tmpdir()), "easybrandkit-out-"));
   const temp = path.join(parent, "t --crashpad-handler-pid=");
   fs.mkdirSync(temp);
@@ -1579,9 +1582,9 @@ test("an empty folder of a browser's kind made less than a second ago is left wh
 });
 
 test("a browser that starts as another run's ends keeps the folder it has just made in the temp folder, and one left empty by a browser that ended goes, by close and by a stop", { skip: (process.platform === "win32" && "a shell script stands in for the browser") || partedTemp }, async (t) => {
+  const temp = sharedTemp(t);
+  if (!temp) return t.skip("the temp folder is too deep for the browser to make its own folders in it");
   const parent = fs.mkdtempSync(path.join(path.resolve(os.tmpdir()), "easybrandkit-out-"));
-  const temp = path.join(parent, "temp");
-  fs.mkdirSync(temp);
   const env = { CHROME_PATH: process.env.CHROME_PATH, TMPDIR: process.env.TMPDIR };
   t.after(() => {
     for (const [name, value] of Object.entries(env)) {
@@ -1624,8 +1627,8 @@ test("a browser that starts as another run's ends keeps the folder it has just m
 });
 
 test("a browser that quits when asked leaves nothing of its component updater's in the temp folder", { skip: noBrowser }, async (t) => {
-  const temp = ownTemp(t);
-  if (!temp) return t.skip("the temp folder is too deep for a browser");
+  const temp = sharedTemp(t);
+  if (!temp) return t.skip("the temp folder is too deep for the browser to make its own folders in it");
   const system = process.env.TMPDIR;
   process.env.TMPDIR = temp;
   t.after(() => {
@@ -2218,52 +2221,74 @@ test("a browser that does not answer is told within seconds when the temp folder
   assert.deepEqual(fs.readdirSync(temp), [], "nothing is left in the temp folder");
 });
 
-test("a browser that cannot start because the temp folder's path is too long for its socket says so", { skip: (process.platform !== "linux" && "told on Linux only") || partedTemp }, async (t) => {
-  const parent = fs.mkdtempSync(path.join(path.resolve(os.tmpdir()), "easybrandkit-out-"));
-  const env = { CHROME_PATH: process.env.CHROME_PATH, TMPDIR: process.env.TMPDIR };
+// Stands in for Chrome on Linux, which makes the folder of its socket in its
+// temp folder as it starts, linked from its profile, and ends at once where
+// the socket's path there is past 107 bytes. It writes down that path as it
+// was given it, and leaves the folder as it is ended.
+const WITH_ROOM = `#!/bin/sh
+for arg in "$@"; do
+  case "$arg" in --user-data-dir=*) profile="\${arg#--user-data-dir=}" ;; esac
+done
+socket=$(mktemp -d "$TMPDIR/com.google.Chrome.XXXXXX")/SingletonSocket
+printf '%s\n' "$socket" >> "$STAND_IN_SOCKETS"
+if [ "$(printf %s "$socket" | wc -c)" -gt 107 ]; then
+  echo "Socket path too long: $socket" >&2
+  exit 134
+fi
+echo x > "$socket" && ln -s "$socket" "$profile/SingletonSocket"
+exec ${ANSWER}
+`;
+
+test("a browser starts from a temp folder of any length, given whole or from the folder the run starts in: it makes its socket in its profile where the temp folder's path is short, there where that alone leaves it room, and in its profile again, by a path of its own there, where it is longer, and leaves nothing behind", { skip: (["darwin", "win32"].includes(process.platform) && "the browser's temp folder is the run's there") || partedTemp }, async (t) => {
+  const parent = fs.mkdtempSync(path.join(path.resolve(os.tmpdir()), "e"));
+  const sockets = path.join(parent, "sockets");
+  const cwd = process.cwd();
   t.after(() => {
-    for (const [name, value] of Object.entries(env)) {
-      if (value === undefined) delete process.env[name];
-      else process.env[name] = value;
-    }
+    process.chdir(cwd);
+    killBrowsers();
     fs.rmSync(parent, { recursive: true, force: true });
   });
-  // Stands in for Chrome, which makes the folder of its socket in the temp
-  // folder as it starts and ends at once when the socket's path is too long.
   const chrome = path.join(parent, "chrome");
-  fs.writeFileSync(chrome, `#!/bin/sh\nmktemp -d "$TMPDIR/com.google.Chrome.XXXXXX" > /dev/null\nexit 134\n`, { mode: 0o755 });
-  process.env.CHROME_PATH = chrome;
-  const deep = path.join(parent, "t".repeat(80));
-  fs.mkdirSync(deep);
-  process.env.TMPDIR = deep;
-  const length = Buffer.byteLength(path.join(deep, "com.google.Chrome.XXXXXX", "SingletonSocket"));
-  const said = `chrome did not start: the path of the temp folder, ${deep}, is too long for the socket the browser makes in it, whose path would be ${length} bytes where Linux allows 107. Set TMPDIR to a folder whose path is at least ${length - 107} bytes shorter.`;
-  await assert.rejects(launch({ width: 800, height: 600 }), (err) => err.message === said);
-  assert.deepEqual(fs.readdirSync(deep), [], "nothing is left in the temp folder");
-  // One byte too long.
-  const socket = Buffer.byteLength(path.join(parent, "", "com.google.Chrome.XXXXXX", "SingletonSocket"));
-  if (socket < 107) {
-    const near = path.join(parent, "n".repeat(108 - socket - 1));
-    fs.mkdirSync(near);
-    process.env.TMPDIR = near;
-    await assert.rejects(launch({ width: 800, height: 600 }), (err) => err.message.endsWith("whose path would be 108 bytes where Linux allows 107. Set TMPDIR to a folder whose path is at least 1 byte shorter."));
+  fs.writeFileSync(chrome, WITH_ROOM, { mode: 0o755 });
+  useAnswerer(t, parent);
+  setEnv(t, { CHROME_PATH: chrome, TMPDIR: undefined, STAND_IN_SOCKETS: sockets, STAND_IN_ANSWERS: JSON.stringify({ "Browser.close": "exit" }) });
+  const least = Buffer.byteLength(parent) + 2;
+  const lengths = [31, 32, 58, 59, 67, 200, 3000].filter((n) => n >= least);
+  assert.ok(lengths.length >= 2, `${parent} is too deep for this test`);
+  for (const n of lengths) {
+    for (const from of ["whole", "start"]) {
+      // A relative one is tmp in the folder the run starts in.
+      if (from === "start" && n < least + 4) continue;
+      const start = from === "start" ? deepIn(parent, n - 4) : parent;
+      const temp = from === "start" ? path.join(start, "tmp") : deepIn(parent, n);
+      fs.mkdirSync(temp, { recursive: true });
+      assert.equal(Buffer.byteLength(temp), n);
+      process.chdir(start);
+      process.env.TMPDIR = from === "start" ? "tmp" : temp;
+      for (const end of ["closed", "stopped"]) {
+        fs.rmSync(sockets, { force: true });
+        const browser = await launch({ width: 800, height: 600 });
+        const [socket] = fs.readFileSync(sockets, "utf8").split("\n");
+        const profile = path.join(temp, fs.readdirSync(temp).find((name) => name.startsWith("easybrandkit-chrome-")));
+        const place = path.dirname(path.dirname(socket));
+        const what = `${n} bytes, ${from}, ${end}`;
+        assert.equal(place, n <= 31 ? profile : n <= 58 ? temp : ".", what);
+        assert.ok(fs.existsSync(path.join(path.resolve(profile, path.dirname(socket)), "SingletonSocket")), what);
+        if (end === "closed") await browser.close();
+        else killBrowsers();
+        assert.deepEqual(fs.readdirSync(temp), [], what);
+        assert.equal(fs.readdirSync(start).some((name) => name.startsWith("com.google.Chrome.")), false, what);
+      }
+    }
   }
-  // A relative TMPDIR is judged by its full path, from the folder the run
-  // is in.
-  const cwd = process.cwd();
-  t.after(() => process.chdir(cwd));
-  process.chdir(parent);
-  process.env.TMPDIR = path.basename(deep);
-  await assert.rejects(launch({ width: 800, height: 600 }), (err) => err.message === said);
-  process.chdir(cwd);
-  assert.deepEqual(fs.readdirSync(deep), [], "nothing is left in the temp folder");
-  // In a temp folder short enough for the socket, the browser ended for
-  // another reason.
-  if (env.TMPDIR === undefined) delete process.env.TMPDIR;
-  else process.env.TMPDIR = env.TMPDIR;
-  const temp = ownTemp(t);
-  if (!temp) return t.skip("the temp folder is too deep for a browser");
-  process.env.TMPDIR = temp;
+});
+
+test("a browser that ends as it starts leaves nothing in the temp folder and is told by how it ended", { skip: (process.platform !== "linux" && "told on Linux only") || partedTemp }, async (t) => {
+  const temp = sharedTemp(t);
+  if (!temp) return t.skip("the temp folder is too deep for the browser to make its own folders in it");
+  const chrome = path.join(path.dirname(temp), "chrome");
+  fs.writeFileSync(chrome, `#!/bin/sh\nmktemp -d "$TMPDIR/com.google.Chrome.XXXXXX" > /dev/null\nexit 134\n`, { mode: 0o755 });
+  setEnv(t, { CHROME_PATH: chrome, TMPDIR: temp });
   await assert.rejects(launch({ width: 800, height: 600 }), (err) => err.message === `chrome did not start: CHROME_PATH is ${chrome}, which ended before it answered: it printed nothing and exited with 134. Point CHROME_PATH at the program of a Chrome, Chromium, Edge or Brave that runs, or unset it.`);
   assert.deepEqual(fs.readdirSync(temp), []);
 });
