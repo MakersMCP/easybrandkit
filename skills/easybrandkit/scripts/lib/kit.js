@@ -36,7 +36,7 @@ const { brandYml } = require("./brandyml");
 const { readFactPages, writeFacts } = require("./facts");
 const { classify, listingOf, readSource } = require("./stores");
 const { setTimeLimit, timeLeft, outOfTime, sleep } = require("./time");
-const { SaveError, toldPlainly, removedFrom, makeFolder, dropNew, startRun, discardRun, saveRun } = require("./run");
+const { SaveError, toldPlainly, removedFrom, makeFolder, wayTo, mayWrite, dropNew, startRun, discardRun, saveRun } = require("./run");
 const { checkDir, defaultFolder, folderRefused } = require("./folder");
 const { wholeOf } = require("./paths");
 const { guardFor, refusedAddresses, readUrl, notPublicByForm, interfacesUnread } = require("./address");
@@ -119,7 +119,9 @@ function homePageOf(raw) {
 // file's name is not the kit's, and a pages that is not a folder is not
 // looked into.
 function prepareDir(dir) {
-  const names = checkDir(dir);
+  const way = wayTo(dir);
+  const names = checkDir(dir, { way });
+  mayWrite(dir, way);
   makeFolder(path.resolve(dir));
   if (!names) return;
   const pages = fs.lstatSync(path.join(dir, "pages"), { throwIfNoEntry: false });
@@ -127,9 +129,11 @@ function prepareDir(dir) {
   for (const name of names) {
     if (name.startsWith("pages/") && !pagesFolder) continue;
     const at = fs.lstatSync(path.join(dir, name), { throwIfNoEntry: false });
-    if (at && !at.isDirectory()) fs.rmSync(path.join(dir, name), { force: true });
+    if (!at || at.isDirectory()) continue;
+    mayWrite(dir, way);
+    fs.rmSync(path.join(dir, name), { force: true });
   }
-  if (pagesFolder) {
+  if (pagesFolder && !way.wrong()) {
     try {
       fs.rmdirSync(path.join(dir, "pages"));
     } catch {
@@ -651,10 +655,11 @@ async function makeKit(rawUrl, { dir, stores = true, facts = false, timeLimit = 
   if (past) throw past;
   // The files are made in the run's part folder, work, and go in place only
   // once everything has been read and written.
-  const earlier = checkDir(target, { facts });
+  const way = wayTo(target);
+  const earlier = checkDir(target, { facts, way });
   let run;
   try {
-    run = startRun(target, earlier);
+    run = startRun(target, earlier, way);
   } catch (err) {
     // For the CLI, which says that an earlier kit is as it was.
     if (earlier) err.earlierKit = target;
@@ -774,7 +779,7 @@ async function makeKit(rawUrl, { dir, stores = true, facts = false, timeLimit = 
     const claims = facts && read ? await writeFacts(work, { name: kit.name, site: kit.url, generator: kit.generator, ...read.factPages }) : null;
     // The folder is read again as the files go in: it can have changed
     // while the site was read.
-    await saveRun(run, () => checkDir(target, { saving: true }) || []);
+    await saveRun(run, () => checkDir(target, { saving: true, way }) || []);
     return { dir: target, kit, facts: claims };
   } catch (err) {
     if (err instanceof SaveError || !(err instanceof Error)) throw err;

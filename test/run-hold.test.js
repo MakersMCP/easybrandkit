@@ -8,7 +8,9 @@
 // call it is, the user's folder keeps every file as it was and gets none, what
 // the run made is gone, and the kit's folder holds the whole new kit when the
 // run ended well, and the whole earlier one when it did not. With the hidden
-// folder held open, as on Linux, and by names alone, as on other systems.
+// folder held open, as on Linux, and by names alone, as on other systems. The
+// folder a run was started in and the folders around the kit's are gone through
+// in the same way.
 
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
@@ -16,8 +18,9 @@ const os = require("node:os");
 const path = require("node:path");
 const { spawnSync } = require("node:child_process");
 const test = require("node:test");
-const { startRun, discardRun, saveRun, dropNew, sweep, removedFrom, toldPlainly, STALE } = require("../skills/easybrandkit/scripts/lib/run");
+const { startRun, discardRun, saveRun, wayTo, dropNew, sweep, removedFrom, toldPlainly, STALE } = require("../skills/easybrandkit/scripts/lib/run");
 const { checkDir } = require("../skills/easybrandkit/scripts/lib/folder");
+const { prepareDir } = require("../skills/easybrandkit/scripts/lib/kit");
 
 const PART_NAME = /^\.easybrandkit-part-\d+-[0-9a-f]{8}$/;
 
@@ -85,23 +88,24 @@ const REPLACED = { ...NEW, "pages/mine.txt": "mine" };
 // Does work with node:fs watched. From when the hidden folder has been made,
 // the second one where which is 2, or from the start for the one given, each
 // call that names a path in home, or a folder held open, counts, and right
-// before the one with the number change that folder gets another name, and
-// mine, or a link to it, takes its place. Without open, no folder can be held
-// open.
-async function watched({ home, hidden, which, change, mine, link, open }, work) {
-  const seen = { calls: 0, hidden, away: "" };
+// before the one with the number change that folder gets another name, away or
+// moved beside it, and mine, or a link to it, takes its place. Without open, no
+// folder can be held open. The calls from the change on are kept in after.
+async function watched({ home, hidden, which, change, mine, link, open, away }, work) {
+  const seen = { calls: 0, hidden, away: "", after: [] };
   let made = 0;
   const counts = (at) => typeof at === "string" && (at.startsWith("/proc/self/fd/") || at === home || at.startsWith(home + path.sep));
   for (const name of Object.keys(real)) {
     const call = (...args) => {
       if (name === "openSync" && !open && args[1] & fs.constants.O_DIRECTORY) throw Object.assign(new Error("EMFILE: too many open files, open"), { code: "EMFILE", syscall: "open" });
       if (seen.hidden && args.slice(0, 2).some(counts) && ++seen.calls === change) {
-        seen.away = path.join(path.dirname(seen.hidden), "moved");
+        seen.away = away || path.join(path.dirname(seen.hidden), "moved");
         // Not there any more once the run has removed it.
         if (real.existsSync(seen.hidden)) real.renameSync(seen.hidden, seen.away);
         if (link) real.symlinkSync(mine, seen.hidden, "junction");
         else real.renameSync(mine, seen.hidden);
       }
+      if (seen.away) seen.after.push([name, ...args.filter((arg) => typeof arg === "string")]);
       const given = real[name](...args);
       if (name === "mkdirSync" && !seen.hidden && PART_NAME.test(path.basename(args[0])) && ++made === which) seen.hidden = args[0];
       return given;
@@ -170,9 +174,10 @@ const notMoved = () => Object.assign(new Error("EIO: i/o error, rename"), { code
 // it does not end well.
 async function make(dir, { fails, comes, back, reached = () => {}, moving = () => {}, drops, linked } = {}) {
   const rename = fs.renameSync;
+  const way = wayTo(dir);
   let run = null;
   try {
-    run = startRun(dir, checkDir(dir));
+    run = startRun(dir, checkDir(dir, { way }), way);
     fs.mkdirSync(path.join(run.work, "pages"));
     for (const [file, body] of Object.entries(FRESH)) fs.writeFileSync(path.join(run.work, file), body, { flag: "wx" });
     if (fails) throw new Error("the site sent nothing");
@@ -190,7 +195,7 @@ async function make(dir, { fails, comes, back, reached = () => {}, moving = () =
       moving(from, to);
       return rename(from, to);
     };
-    await saveRun(run, () => checkDir(dir, { saving: true }) || []);
+    await saveRun(run, () => checkDir(dir, { saving: true, way }) || []);
     return "";
   } catch (err) {
     const removed = run && removedFrom(run);
@@ -260,6 +265,155 @@ test("the kit's own folder, with something else in its place from any call of a 
       for (const at of [dir, seen.away || dir]) fs.rmSync(at, { recursive: true, force: true });
     }
   }
+});
+
+// The folders of a run started in a project, with the kit in brand/acme there,
+// and what is told of the change of one of them.
+const KIT_AT = path.join("brand", "acme");
+const MOVED = "the folder easybrandkit runs in was moved or removed, or another came in its place, while the run worked";
+const LED = "brand, on its way, is a link that leads out of the folder easybrandkit runs in: give the folder by its real path as --out";
+async function inProject(project, work) {
+  const from = process.cwd();
+  process.chdir(project);
+  try {
+    return await work();
+  } finally {
+    process.chdir(from);
+  }
+}
+
+test("the folder a run was started in, with another one laid out the same in its place from any call of the run on: nothing there is touched, and the run ends well only where its kit is in the folder it was started in", async () => {
+  // Over an earlier kit, and with no folder there, where the other one has an
+  // empty folder under a name the run makes.
+  for (const [there, theirs] of [[EARLIER, kitOf("mine", ["logo-01.png", "logo-02.png"])], [null, null]]) {
+    const told = new Set();
+    for (const { link, open } of TWO) {
+      const home = fs.mkdtempSync(path.join(root, "home-"));
+      const [project, mine] = [path.join(home, "project"), path.join(home, "mine")];
+      fs.mkdirSync(path.join(mine, "brand"), { recursive: true });
+      if (theirs) writeFiles(path.join(mine, KIT_AT), theirs);
+      const before = filesOf(mine);
+      for (let change = 0, calls = 0; change <= calls; change += 1) {
+        fs.mkdirSync(project);
+        if (there) writeFiles(path.join(project, KIT_AT), there);
+        const seen = await inProject(project, () => watched({ home, hidden: project, change, mine, link, open }, () => make(KIT_AT)));
+        if (!change) calls = seen.calls;
+        const here = `${there ? "over an earlier kit" : "a new one"}, ${link ? "a link" : "a folder"} at call ${change} of ${calls}, ${seen.said || "ended well"}`;
+        assert.deepEqual(filesOf(change && !link ? project : mine), before, `the user's folder, ${here}`);
+        const kit = filesOf(path.join(seen.away || project, KIT_AT)) || {};
+        if (!seen.said) assert.equal(kit["brand.json"], FRESH["brand.json"], here);
+        else if (there) for (const [file, words] of Object.entries(there)) assert.ok(Object.entries(kit).some(([name, body]) => body === words && (name === file || name.endsWith(`/.earlier/${file}`))), `${file}, ${here}`);
+        if (seen.said) told.add(seen.said);
+        if (change && !link) fs.renameSync(project, mine);
+        for (const at of [project, seen.away || project]) fs.rmSync(at, { recursive: true, force: true });
+      }
+    }
+    for (const words of [`Cannot write to ${KIT_AT}: ${MOVED}.`, `The new kit was not put in ${KIT_AT}: ${MOVED}. Nothing there was changed.`]) assert.ok(told.has(words), `${words}\n${[...told].join("\n")}`);
+  }
+});
+
+// Of the calls of node:fs in after, those that make, move or remove something in
+// the kit's folder or around it: none in the run's own hidden folder, none that
+// puts something back, and not the removal of what the run made for itself.
+// Each once: a folder is asked of the system twice as it is made.
+function stepsOf(after) {
+  const own = (at) => /[\\/]\.work-[0-9a-f]{16}([\\/]|$)/.test(at);
+  const aside = (at) => /[\\/]\.earlier([\\/]|$)/.test(at);
+  const steps = {
+    mkdirSync: (at) => !own(at),
+    openSync: (at, flag) => flag === "wx" && !own(at),
+    rmSync: (at) => !own(at) || /-0a1b2c3d$/.test(path.dirname(at)),
+    rmdirSync: (at) => path.basename(at) === "pages",
+    renameSync: (from, to) => (own(from) ? !own(to) && !aside(from) : aside(to)),
+  };
+  return [...new Set(after.filter(([name, at = "", to = ""]) => steps[name] && steps[name](at, to)).map((call) => call.join(" ")))];
+}
+
+test("the folder around the kit's, taken out of the project from any call of a run on with a link to it left at its name: the run takes no more than the step it was at, and says where the link leads", async () => {
+  const pid = spawnSync(process.execPath, ["-p", "process.pid"], { encoding: "utf8" }).stdout.trim();
+  const killed = (dir) => {
+    const hidden = path.join(dir, `.easybrandkit-part-${pid}-0a1b2c3d`);
+    writeFiles(hidden, { ".work-0123456789abcdef/logo-01.png": "half" });
+    aged(hidden);
+  };
+  const whole = { ...EARLIER };
+  delete whole["pages/mine.txt"];
+  // A kit that comes over an earlier one, one that makes its folder, one whose
+  // folder comes there while it works, and prepareDir().
+  const cases = [
+    { ready: (dir) => (writeFiles(dir, whole), killed(dir), killed(path.dirname(dir))), work: (at) => make(at) },
+    { ready: (dir) => (fs.mkdirSync(path.dirname(dir)), killed(path.dirname(dir))), work: (at) => make(at) },
+    { ready: (dir) => fs.mkdirSync(path.dirname(dir)), work: (at) => make(at, { comes: true }) },
+    { ready: (dir) => fs.mkdirSync(path.dirname(dir)), work: (at) => make(path.join(at, "deeper")), at: "deeper" },
+    { ready: (dir) => writeFiles(dir, whole), work: (at) => { try { prepareDir(at); return ""; } catch (err) { return err.message; } } },
+  ];
+  for (const [n, { ready, work, at = "" }] of cases.entries()) {
+    const home = fs.mkdtempSync(path.join(root, "home-"));
+    const [project, away] = [path.join(home, "project"), path.join(home, "away")];
+    const [around, dir] = [path.join(project, "brand"), path.join(project, KIT_AT)];
+    let [refused, most] = [0, 0];
+    for (let change = 0, calls = 0; change <= calls; change += 1) {
+      fs.mkdirSync(project);
+      ready(dir);
+      const seen = await inProject(project, () => watched({ home, hidden: around, change, mine: away, link: true, open: true, away }, () => work(KIT_AT)));
+      if (!change) calls = seen.calls;
+      const here = `case ${n}, call ${change} of ${calls}, ${seen.said || "ended well"}`;
+      const steps = stepsOf(seen.after);
+      most = Math.max(most, steps.length);
+      assert.ok(steps.length <= 1, `${here}\n${steps.join("\n")}`);
+      if (seen.said) {
+        refused += 1;
+        assert.ok(seen.said.includes(LED), here);
+      }
+      for (const one of [project, away]) fs.rmSync(one, { recursive: true, force: true });
+    }
+    // The run was at a step, and each was one the look before the next caught.
+    assert.deepEqual([refused > 20, most], [true, 1], `case ${n}`);
+  }
+});
+
+test("the look comes right before the first folder a run makes, and right before a whole kit moves in: a folder led out of the project between the claim and that step gets nothing", async (t) => {
+  t.after(() => Object.assign(fs, real));
+  const deeper = path.join(KIT_AT, "deeper");
+  const led = async (work) => {
+    const home = fs.mkdtempSync(path.join(root, "home-"));
+    const [around, away] = [path.join(home, "project", "brand"), path.join(home, "away")];
+    fs.mkdirSync(around, { recursive: true });
+    let out = () => {
+      out = () => {};
+      real.renameSync(around, away);
+      real.symlinkSync(away, around, "junction");
+    };
+    const said = await inProject(path.dirname(around), () => work(() => out()));
+    assert.deepEqual(filesOf(away), {}, said);
+    return said;
+  };
+  const refusal = (work) => {
+    try {
+      work();
+      return "";
+    } catch (err) {
+      return err.message;
+    }
+  };
+  assert.equal(await led((out) => {
+    const way = wayTo(deeper);
+    const earlier = checkDir(deeper, { way });
+    out();
+    return refusal(() => startRun(deeper, earlier, way));
+  }), `Cannot write to ${deeper}: ${LED}.`);
+  // As checkDir() itself looks at the folder, which the claim before it did
+  // with the numbers of the disk whole.
+  assert.equal(await led((out) => {
+    fs.lstatSync = (at, options) => {
+      if (at === path.resolve(deeper) && !(options && options.bigint)) out();
+      return real.lstatSync(at, options);
+    };
+    const said = refusal(() => prepareDir(deeper));
+    Object.assign(fs, real);
+    return said;
+  }), `Cannot write to ${deeper}: ${LED}.`);
+  assert.equal(await led((out) => make(KIT_AT, { moving: out })), `The new kit could not be put in ${KIT_AT}: ${LED}. Nothing there was changed.`);
 });
 
 test("a link in the place of the run's own folder, whose name others may read where the disk keeps no modes: nothing is moved or removed through it, and the kit's folder stays as it was", async () => {

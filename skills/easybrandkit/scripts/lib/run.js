@@ -22,9 +22,9 @@ const os = require("os");
 const path = require("path");
 const { sleep, timeLeft } = require("./time");
 const { PATH_MOST, NAME_MOST, PID_MOST } = require("./paths");
-const { throughLink } = require("./links");
+const { holdWay } = require("./links");
 const { mine, readSmall } = require("./out");
-const { cutFront } = require("./params");
+const { cut, cutFront } = require("./params");
 
 const PART = /^\.easybrandkit-part-(\d+)-[0-9a-f]{8}$/;
 // In a part folder, the one folder that holds all a run makes. No other folder
@@ -323,6 +323,27 @@ function letGoPart(part) {
   part.fd = null;
 }
 
+// The way to the kit's folder dir, held from the moment a run first looks at
+// it (links.js holdWay()): the folder the run was started in and the nearest
+// one there is on the way, each as the disk numbers it. A name alone tells of
+// neither. With the folder a run was started in moved away between its look at
+// --out and the first folder it made, and a link put at that name, 0.5.1 went
+// on behind the link and took the place of the kit that was there.
+const wayTo = (dir) => holdWay(dir, { kit: "easybrandkit", shown: cutFront });
+
+// Throws where that way does not lead to the same folder any more, or leads
+// there through a link by now: asked right before each step that makes, moves
+// or removes something in the kit's folder or around it. onTheWay() gives the
+// words for an error of the save, mayWrite() the whole refusal.
+function onTheWay({ way }) {
+  const wrong = way.wrong();
+  if (wrong) throw new Error(wrong);
+}
+function mayWrite(dir, way) {
+  const wrong = way.wrong();
+  if (wrong) throw new Error(`Cannot write to ${cut(dir)}: ${wrong}.`);
+}
+
 // How a path in or above the kit's folder is shown: as the user gave the
 // folder, relative when they gave it so.
 function shownFrom(dir, at) {
@@ -443,8 +464,9 @@ const saved = [];
 
 // dir is the kit's folder as given, a folder or nothing (checkDir in
 // folder.js has refused anything else); earlier says whether it holds an
-// earlier kit, for what a stopped run says.
-function startRun(dir, earlier) {
+// earlier kit, for what a stopped run says; way is the way to it, held since
+// checkDir looked at it.
+function startRun(dir, earlier, way = wayTo(dir)) {
   const target = path.resolve(dir);
   const there = fs.statSync(target, { throwIfNoEntry: false });
   const home = there ? target : path.dirname(target);
@@ -452,13 +474,7 @@ function startRun(dir, earlier) {
   // not end well.
   let made;
   const above = firstThere(home);
-  // For the look at the links on the way as the files go in (saveRun).
-  let start = null;
-  try {
-    start = process.cwd();
-  } catch {
-    // Gone since, so no link is in it.
-  }
+  mayWrite(dir, way);
   try {
     made = there ? undefined : makeFolder(home);
   } catch (err) {
@@ -476,9 +492,9 @@ function startRun(dir, earlier) {
   const run = {
     dir,
     target,
-    start,
+    way,
     home,
-    made: made && path.resolve(made),
+    made: made ? madeFrom(path.resolve(made), home, way) : [],
     part: null,
     earlier: Boolean(earlier && earlier.length),
     // The folder its files are made in.
@@ -486,6 +502,12 @@ function startRun(dir, earlier) {
       return path.join(this.part.at, this.part.inner);
     },
   };
+  try {
+    mayWrite(dir, way);
+  } catch (err) {
+    removeMade(run);
+    throw err;
+  }
   try {
     run.part = newPart(home, `.work-${crypto.randomBytes(8).toString("hex")}`);
     fs.mkdirSync(run.work, { mode: 0o700 });
@@ -502,15 +524,27 @@ function startRun(dir, earlier) {
   return run;
 }
 
+// The folders a run has just made, from first down to home, the deepest first,
+// each with what the disk says of it. None where the way leads elsewhere by
+// then: what is under those names can be the user's.
+function madeFrom(first, home, way) {
+  const made = [];
+  for (let at = home; ; at = path.dirname(at)) {
+    made.push([at, lstat(at, true)]);
+    if (at === first) return way.wrong() ? [] : made;
+  }
+}
+
+// Removes them again while nothing is in them, and only as those folders: an
+// empty one of the user's can have come to one of the names.
 function removeMade(run) {
-  if (!run.made) return;
-  for (let at = run.home; ; at = path.dirname(at)) {
+  for (const [at, was] of run.made) {
+    if (!was || !isSame(at, was)) return;
     try {
       fs.rmdirSync(at);
     } catch {
       return;
     }
-    if (at === run.made) return;
   }
 }
 
@@ -711,13 +745,14 @@ async function saveRun(run, earlierOf) {
   const asWas = () => (run.earlier ? "The kit already there is as it was." : "Nothing there was changed.");
   for (let waited = 0; ; waited += 50) {
     if (!runs.has(run)) throw new SaveError(`The new kit was not put in ${dir}: the run was stopped.`);
-    // Asked again, as a link can have come there while the site was read.
-    const link = throughLink(dir, { kit: "easybrandkit", start: run.start, shown: cutFront });
-    if (link) throw new SaveError(`The new kit was not put in ${dir}: ${link}. Nothing there was changed.`);
+    // Asked again, as a link or another folder can have come there while the
+    // site was read.
+    const wrong = run.way.wrong();
+    if (wrong) throw new SaveError(`The new kit was not put in ${dir}: ${wrong}. Nothing there was changed.`);
     if (!lstat(target)) {
       let made = false;
       try {
-        moveWhole(ownFolder(run), target);
+        moveWhole(run);
         made = true;
       } catch (err) {
         // Made meanwhile, by another run or by hand: the files go in one by one.
@@ -728,7 +763,7 @@ async function saveRun(run, earlierOf) {
       if (made) {
         ended(run);
         removePart(run.part);
-        sweep(path.dirname(target), run.part.disk);
+        if (!run.way.wrong()) sweep(path.dirname(target), run.part.disk);
         return;
       }
     }
@@ -772,7 +807,8 @@ async function saveRun(run, earlierOf) {
 // folder NEW, which becomes the kit's folder in one move, so a run killed at
 // any moment leaves no part of a kit there. When that move fails, they come
 // back, to go in one by one.
-function moveWhole(work, target) {
+function moveWhole(run) {
+  const work = ownFolder(run);
   const inner = path.join(work, NEW);
   const names = fs.readdirSync(work).filter((name) => name !== NEW);
   const moved = [];
@@ -781,7 +817,8 @@ function moveWhole(work, target) {
       rename(path.join(work, name), path.join(inner, name));
       moved.push(name);
     }
-    rename(inner, target);
+    onTheWay(run);
+    rename(inner, run.target);
   } catch (err) {
     try {
       for (const name of moved) rename(path.join(inner, name), path.join(work, name));
@@ -804,6 +841,7 @@ function bringIn(run) {
   const { dir, target, part: from } = run;
   if (path.dirname(from.at) === target) return;
   try {
+    onTheWay(run);
     const part = newPart(target, from.inner);
     try {
       rename(run.work, path.join(part.at, part.inner));
@@ -872,6 +910,7 @@ function swap(run, earlierNow, lock) {
   const moved = [];
   const move = (from, to, name, coming) => {
     const linked = () => new Error("pages there is not a folder any more");
+    onTheWay(run);
     ownFolder(run);
     if (!inside(target, name)) throw linked();
     // rename(2) would replace a file without a word: a file is replaced only
@@ -1003,7 +1042,7 @@ function swap(run, earlierNow, lock) {
   ended(run);
   // pages/ with nothing left in it, from an earlier run with --facts. Only a
   // real folder: on Windows, rmdir removes a link to a folder.
-  if (pagesFolder && inside(target, "pages/")) {
+  if (pagesFolder && !run.way.wrong() && inside(target, "pages/")) {
     try {
       fs.rmdirSync(path.join(target, "pages"));
     } catch {
@@ -1019,8 +1058,7 @@ function swap(run, earlierNow, lock) {
     // Removed below all the same.
   }
   removePart(run.part);
-  sweep(target, run.part.disk);
-  sweep(path.dirname(target), run.part.disk);
+  for (const folder of [target, path.dirname(target)]) if (!run.way.wrong()) sweep(folder, run.part.disk);
 }
 
 // The newest change in a folder, two levels down. A folder this user may
@@ -1104,4 +1142,4 @@ function sweep(folder, disk) {
   }
 }
 
-module.exports = { OUT_ROOM, OWN_ROOM, OUT_MOST, PART, KEPT, LOCK, COMING, STALE, LOCK_STALE, SaveError, isRunName, workOf, swapping, shownFrom, toldPlainly, removedFrom, makeFolder, gone, dropNew, startRun, discardRun, discardRuns, savedRuns, saveRun, sweep };
+module.exports = { OUT_ROOM, OWN_ROOM, OUT_MOST, PART, KEPT, LOCK, COMING, STALE, LOCK_STALE, SaveError, isRunName, workOf, swapping, wayTo, mayWrite, shownFrom, toldPlainly, removedFrom, makeFolder, gone, dropNew, startRun, discardRun, discardRuns, savedRuns, saveRun, sweep };

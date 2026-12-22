@@ -11,11 +11,10 @@ const fs = require("fs");
 const path = require("path");
 const { FACT_FILES } = require("./facts");
 const { listingOf } = require("./stores");
-const { throughLink } = require("./links");
 const { readSmall } = require("./out");
-const { OUT_ROOM, OUT_MOST, OWN_ROOM, PART, KEPT, COMING, isRunName, workOf, swapping, shownFrom } = require("./run");
+const { OUT_ROOM, OUT_MOST, OWN_ROOM, PART, KEPT, COMING, isRunName, workOf, swapping, wayTo, mayWrite, shownFrom } = require("./run");
 const { PATH_MOST, NAME_MOST, bytes, longName, pastDisk } = require("./paths");
-const { cut, cutFront } = require("./params");
+const { cut } = require("./params");
 
 // The names a kit gives the files its brand.json lists: logo-01.png and its
 // .svg, screen-01.png, card.png, and the icon, the screenshots and the
@@ -246,20 +245,20 @@ function hasRoom(target, dir, { lost = false } = {}) {
 // file, and one the system or its disk does not take (hasRoom()); the refusal
 // of a folder whose earlier kit a run left in pieces says where its
 // brand.json and its page texts are, and which files that run brought in. A
-// folder that is a link is refused, and one below a link that leads out of
-// the folder the run was started in or that another user made (links.js
-// throughLink()); one below any other link counts as the folder it leads to,
+// folder that is a link is refused, one below a link that leads out of the
+// folder the run was started in or that another user made, and one whose way
+// leads to another folder than it did as the run first looked at it (way, see
+// run.js wayTo()); one below any other link counts as the folder it leads to,
 // and one below a link to nothing is refused, a link to a name its disk does
 // not take among them, as nothing can be there. The part folders and the lock
-// of runs do not count, and nothing is changed. With facts, a pages there that is not a folder is
-// refused, since the kit does not write through it. A folder whose
-// brand.json is away while another run puts its kit in counts as a kit
-// (saving is false before a run, when the folder is read again under the
+// of runs do not count, and nothing is changed. With facts, a pages there that
+// is not a folder is refused, since the kit does not write through it. A
+// folder whose brand.json is away while another run puts its kit in counts as
+// a kit (saving is false before a run, when the folder is read again under the
 // run's own lock).
-function checkDir(dir, { facts = false, saving = false } = {}) {
+function checkDir(dir, { facts = false, saving = false, way = wayTo(dir) } = {}) {
   const target = path.resolve(dir);
-  const link = throughLink(dir, { kit: "easybrandkit", shown: cutFront });
-  if (link) throw new Error(`Cannot write to ${cut(dir)}: ${link}.`);
+  mayWrite(dir, way);
   for (let at = target; ; at = path.dirname(at)) {
     const stat = look(at, dir);
     if (stat) {
