@@ -30,7 +30,7 @@ const fs = require("fs");
 const path = require("path");
 const { launch, openPage, navigate, triedSoFar, triedNotes, refusedNotes, proxyNotes, lostSheets, sheetLostUnder, lostSheetNotes, sheetLostFailure, lostPictures, pictureLostUnder, lostPictureNotes, pictureLostFailure, lostScripts, lostScriptNotes, markRead, takeMove, pageFailed, noKit } = require("./chrome");
 const { metrics, walk, waitForContent, hideOverlays, resetPictureWait, capture } = require("./page");
-const { findLogos, captureLogos, readWords, noteHeader, putHeaderBack } = require("./logos");
+const { findLogos, captureLogos, readWords, noteHeader, headerAway, putHeaderBack } = require("./logos");
 const { renderCard } = require("./card");
 const { brandYml } = require("./brandyml");
 const { readFactPages, writeFacts } = require("./facts");
@@ -324,12 +324,14 @@ async function readPage(url, dir, log, { alsoNamed = "", facts = false, deeper =
     // during them is in the read, and before the look for its logos and
     // colors, as what comes while the look takes in the page is not. A header
     // that is gone with its marks since the walk began is put back and looked
-    // for once more.
+    // for once more, also where it came back by itself after the look that
+    // missed it, as one does on a machine where that look takes long.
     const look = async () => {
       m = await metrics(cdp);
+      const away = await headerAway(cdp);
       markRead(cdp.answer);
       found = await findLogos(cdp, pageUrl, m.width, m.height, alsoNamed);
-      if (has("header") || !(await putHeaderBack(cdp))) return;
+      if (has("header") || !((await putHeaderBack(cdp)) || away)) return;
       header = true;
       markRead(cdp.answer);
       found = await findLogos(cdp, pageUrl, m.width, m.height, alsoNamed);

@@ -947,42 +947,55 @@ async function bringIntoView(cdp, mark) {
 // rest of the page too, taller than a header is (see readSnapshot): their
 // height grows as the page loads more. A logo that is still fading in as it is
 // noted is shown whole first, and what hides one that the page is yet to show
-// is not noted. It is kept in the kit's own world.
+// is not noted. An animation the page holds still stays where it is held: a
+// header can be led by one, a script moving it as the page is scrolled, and at
+// that one's end it is away. It is kept in the kit's own world.
+//
+// What an element has is asked of the browser's own interfaces: a form gives
+// its fields by their names before anything of its own, and the walk up from
+// one with a field named parentElement went on without end.
+const OF_ELEMENT = `
+  const own = (type, name) => Object.getOwnPropertyDescriptor(type.prototype, name).get;
+  const [parentOf, nameOf, isThere, styleOf] = [own(Node, "parentElement"), own(Element, "localName"), own(Node, "isConnected"), own(HTMLElement, "style")];
+  const { getAttribute, getBoundingClientRect, getAnimations } = Element.prototype;`;
 const HEADER_LOOK = ["position", "top", "right", "bottom", "left", "margin-top", "display", "visibility", "opacity", "transform", "translate", "scale", "height", "max-height", "overflow-x", "overflow-y", "clip-path", "z-index"];
 const HEADER_MARKS = 1_000;
-const NOTE_HEADER = `(() => {
-  const says = (el, pattern) => ["class", "id"].some((name) => (el.getAttribute(name) || "").split(/\\s+/, 200).some((token) => token.length <= 100 && pattern.test(token)));
-  const isHeader = (el) => /^(header|nav)$/.test(el.localName) || /^(banner|navigation)$/i.test(el.getAttribute("role") || "") || says(el, ${HEADER_TOKEN});
+const NOTE_HEADER = `(() => {${OF_ELEMENT}
+  const says = (el, pattern) => ["class", "id"].some((name) => (getAttribute.call(el, name) || "").split(/\\s+/, 200).some((token) => token.length <= 100 && pattern.test(token)));
+  const isHeader = (el) => /^(header|nav)$/.test(nameOf.call(el)) || /^(banner|navigation)$/i.test(getAttribute.call(el, "role") || "") || says(el, ${HEADER_TOKEN});
   const noted = new Map();
   for (const mark of [...document.querySelectorAll("img, svg, [class*=logo i], [class*=brand i], [id*=logo i], [id*=brand i]")].slice(0, ${HEADER_MARKS})) {
-    const { width, height, top, bottom, left, right } = mark.getBoundingClientRect();
+    const { width, height, top, bottom, left, right } = getBoundingClientRect.call(mark);
     if (!(width >= 12 && height >= 10) || bottom <= 0 || top + scrollY > 520 || right <= 0 || left >= innerWidth) continue;
     const around = [];
     let header = false;
-    for (let el = mark; el && el !== document.body && el.getBoundingClientRect().height <= 400; el = el.parentElement) {
+    for (let el = mark; el && el !== document.body && getBoundingClientRect.call(el).height <= 400; el = parentOf.call(el)) {
       around.push(el);
       header = header || isHeader(el);
     }
     if (!header) continue;
     for (const el of around) {
       if (noted.has(el)) continue;
-      for (const running of el.getAnimations()) if (running.effect && isFinite(running.effect.getComputedTiming().endTime)) running.finish();
+      for (const one of getAnimations.call(el)) if (one.playState === "running" && one.effect && isFinite(one.effect.getComputedTiming().endTime)) one.finish();
       const look = getComputedStyle(el);
       noted.set(el, ${JSON.stringify(HEADER_LOOK)}.map((name) => [name, look.getPropertyValue(name)]).filter(([name, value]) => !["display none", "visibility hidden", "opacity 0"].includes(name + " " + value)));
     }
   }
   globalThis.easybrandkitHeader = noted;
 })()`;
-const PUT_HEADER_BACK = `(() => {
+const HEADER_BACK = `((put) => {${OF_ELEMENT}
   const changed = [];
   for (const [el, noted] of globalThis.easybrandkitHeader || []) {
     const now = getComputedStyle(el);
     const other = noted.filter(([name, was]) => now.getPropertyValue(name) !== was);
-    if (el.isConnected && other.length) changed.push([el, other]);
+    if (isThere.call(el) && other.length) changed.push([el, other]);
   }
-  for (const [el, other] of changed) for (const [name, was] of [["transition", "none"], ["animation", "none"], ...other]) el.style.setProperty(name, was, "important");
+  for (const [el, other] of put ? changed : []) {
+    const style = el instanceof HTMLElement ? styleOf.call(el) : el.style;
+    for (const [name, was] of [["transition", "none"], ["animation", "none"], ...other]) style.setProperty(name, was, "important");
+  }
   return changed.length;
-})()`;
+})`;
 // A page that does not answer in time, or has moved on, is read as it stands.
 const inHeader = (cdp, expression) =>
   inOwnWorld(cdp, (contextId) => cdp.send("Runtime.evaluate", { expression, returnByValue: true, contextId }, 5_000)).then(
@@ -990,8 +1003,9 @@ const inHeader = (cdp, expression) =>
     () => 0,
   );
 const noteHeader = (cdp) => inHeader(cdp, NOTE_HEADER);
-// How many of them were given their look back.
-const putHeaderBack = (cdp) => inHeader(cdp, PUT_HEADER_BACK);
+// How many of them look otherwise now, and how many were given their look back.
+const headerAway = (cdp) => inHeader(cdp, `${HEADER_BACK}(false)`);
+const putHeaderBack = (cdp) => inHeader(cdp, `${HEADER_BACK}(true)`);
 
 // What a vector may hold, and nothing else: the elements a drawing is made of,
 // the attributes they have, the names a style may set and the functions its
@@ -1907,4 +1921,4 @@ function groundOf(png, band, sides = { top: true, right: true, bottom: true, lef
   return { hex: "#" + middle.map((v) => v.toString(16).padStart(2, "0")).join(""), solid: near >= samples.length * 0.9 };
 }
 
-module.exports = { findLogos, readSnapshot, noteHeader, putHeaderBack, captureLogos, saveVector, readWords, brandLink, brandTokens, tagPng, logoInk, groundOf, CHALLENGE_TITLE, LOADED };
+module.exports = { findLogos, readSnapshot, noteHeader, headerAway, putHeaderBack, captureLogos, saveVector, readWords, brandLink, brandTokens, tagPng, logoInk, groundOf, CHALLENGE_TITLE, LOADED };

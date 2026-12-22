@@ -13,13 +13,14 @@ const zlib = require("node:zlib");
 const test = require("node:test");
 const { makeKit } = require("../skills/easybrandkit/scripts/lib/kit");
 const { launch, openPage, navigate, killBrowsers } = require("../skills/easybrandkit/scripts/lib/chrome");
-const { findLogos, noteHeader, putHeaderBack } = require("../skills/easybrandkit/scripts/lib/logos");
+const logos = require("../skills/easybrandkit/scripts/lib/logos");
 const { metrics, walk } = require("../skills/easybrandkit/scripts/lib/page");
 const { guardFor } = require("../skills/easybrandkit/scripts/lib/address");
 const { setTimeLimit } = require("../skills/easybrandkit/scripts/lib/time");
 const { noBrowserHere } = require("./temp-skip");
 const { serve, svg } = require("./kit-helpers");
 
+const { findLogos, noteHeader, headerAway, putHeaderBack } = logos;
 const noBrowser = noBrowserHere();
 test.beforeEach(() => setTimeLimit(120_000));
 
@@ -153,6 +154,84 @@ test("a header is put back as the page showed it at first, however the page took
     const { result } = await cdp.send("Runtime.evaluate", { expression: 'getComputedStyle(document.querySelector("nav a")).opacity + document.querySelector(".page").style.cssText', returnByValue: true });
     assert.equal(result.value, "1", what);
   }
+});
+
+// Pages whose header is of another kind: led by an animation that the page holds
+// still and moves itself as it is scrolled, with a form around the logo whose
+// fields have the names the browser has for what an element holds, and with a
+// picture under the header that goes as the page is scrolled.
+test("a header led by an animation the page holds still is as it was, one with a form of any fields is put back, and what changes below the header is left as the page has it", { skip: noBrowser }, async (t) => {
+  const logo = `<nav><a href="/" title="Acme Home">${svg("rgb(0,46,109)", 200, 50)}</a></nav>`;
+  const FIELDS = ["parentElement", "parentNode", "localName", "isConnected", "style", "getAttribute", "getBoundingClientRect", "getAnimations"];
+  const pages = {
+    "held still": [
+      ":root{--s:0} header{animation:away 1s linear forwards paused;animation-delay:calc(var(--s) * -1s)} @keyframes away{to{transform:translateY(-120%);opacity:0}}",
+      `<header>${logo}</header>`,
+      'document.documentElement.style.setProperty("--s", Math.min(1, scrollY / 300));',
+      { gone: false },
+    ],
+    "a form": [
+      "",
+      `<header><form>${FIELDS.map((name) => `<input type="hidden" name="${name}">`).join("")}${logo}</form></header>`,
+      'document.querySelector("form").setAttribute("style", "display:none");',
+      { gone: true },
+    ],
+    "a picture under it": [
+      ".hero{margin-top:100px;transition:none}",
+      `<header>${logo}</header><div class="hero"><svg class="brand-picture" width="300" height="200"><rect width="300" height="200" fill="rgb(9,9,9)"/></svg></div>`,
+      'document.querySelector(".hero").style.opacity = "0.5";',
+      { gone: false, left: 'getComputedStyle(document.querySelector(".hero")).opacity === "0.5" && !document.querySelector(".brand-picture").hasAttribute("style")' },
+    ],
+  };
+  const { server, origin } = await serve((req, res) => {
+    const [style, body, scrolled] = Object.values(pages)[Number(req.url.slice(1))] || Object.values(pages)[0];
+    html(res, `<!doctype html><html><head><title>Acme</title><meta property="og:site_name" content="Acme"><style>
+      body{margin:0;background:rgb(255,255,255)} form{margin:0} header{position:fixed;top:0;left:0;right:0;height:81px;background:rgb(240,240,250)}
+      nav a{position:absolute;left:80px;top:18px} main{height:1400px;padding-top:120px} ${style}</style></head>
+      <body>${body}<main><h1>Care for everyone</h1></main><script>addEventListener("scroll", () => { ${scrolled} });</script></body></html>`);
+  });
+  t.after(() => server.close());
+  const chrome = await launch({ width: 1600, height: 900 }, { guard: guardFor(origin) });
+  t.after(() => killBrowsers());
+  const first = [["header", 80, 18, 200, 50]];
+  for (const [i, [what, [, , , { gone, left }]]] of Object.entries(pages).entries()) {
+    const cdp = await openPage(chrome, { width: 1600, height: 900 });
+    await navigate(cdp, `${origin}/${i}`);
+    const marks = async () => {
+      const m = await metrics(cdp);
+      return (await findLogos(cdp, `${origin}/${i}`, m.width, m.height)).marks.map(({ where, x, y, w, h }) => [where, x, y, w, h]);
+    };
+    await noteHeader(cdp);
+    assert.deepEqual(await marks(), first, `${what}: noted`);
+    await walk(cdp);
+    assert.deepEqual(await marks(), gone ? [] : first, `${what}: after the walk`);
+    assert.equal((await headerAway(cdp)) > 0, gone, `${what}: away`);
+    assert.equal((await putHeaderBack(cdp)) > 0, gone, `${what}: put back`);
+    assert.deepEqual(await marks(), first, what);
+    if (left) assert.equal((await cdp.send("Runtime.evaluate", { expression: left, returnByValue: true })).result.value, true, what);
+  }
+});
+
+// As on a slow machine, where the look for the logos takes long: the header was
+// away as the look began and is back by itself once the kit is to put it back.
+test("a header that comes back by itself after the look that missed it gives its logo", { skip: noBrowser }, async (t) => {
+  const { server, origin } = await clinicSite({ "/": 'header.style.top = "-81px";' });
+  const parent = fs.mkdtempSync(path.join(path.resolve(os.tmpdir()), "easybrandkit-out-"));
+  const kitAt = require.resolve("../skills/easybrandkit/scripts/lib/kit");
+  const loaded = require.cache[kitAt];
+  t.after(() => {
+    server.close();
+    fs.rmSync(parent, { recursive: true, force: true });
+    logos.putHeaderBack = putHeaderBack;
+    require.cache[kitAt] = loaded;
+  });
+  logos.putHeaderBack = async (cdp) => {
+    await cdp.send("Runtime.evaluate", { expression: 'header.style.transition = "none"; header.style.top = ""' });
+    return putHeaderBack(cdp);
+  };
+  delete require.cache[kitAt];
+  const { kit } = await require(kitAt).makeKit(origin, { dir: path.join(parent, "kit"), stores: false });
+  assert.deepEqual(kit.logos.map(({ where, kind }) => [where, kind]), [["header", "svg"]], JSON.stringify(kit.logos));
 });
 
 // A page at an address of the network's, by its <base>: it is read here as
