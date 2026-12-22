@@ -544,11 +544,12 @@ function madeFrom(first, home, way) {
   }
 }
 
-// Removes them again while nothing is in them, and only as those folders: an
-// empty one of the user's can have come to one of the names.
+// Removes them again while nothing is in them, and only as those folders, on
+// the way as it was: an empty one of the user's can have come to one of the
+// names.
 function removeMade(run) {
   for (const [at, was] of run.made) {
-    if (!was || !isSame(at, was)) return;
+    if (!was || run.way.wrong() || !isSame(at, was)) return;
     try {
       fs.rmdirSync(at);
     } catch {
@@ -879,10 +880,13 @@ function inside(folder, name) {
 
 // Whether what is at a path is the file or folder the disk said this of, in
 // whole numbers. A disk can give a file another one as it moves, as FAT does on
-// Windows, but its size and its time of change stay.
+// Windows, but its size and its time of change stay. A folder is told by its
+// number alone: two have one size, and one time where both were made within a
+// tick of the clock, and an empty one of the user's was removed as the run's.
 function isSame(at, was) {
   const s = lstat(at, true);
-  return Boolean(s) && ((s.ino === was.ino && s.dev === was.dev) || (s.size === was.size && s.mtimeNs === was.mtimeNs));
+  if (!s) return false;
+  return (s.ino === was.ino && s.dev === was.dev) || (s.isFile() && was.isFile() && s.size === was.size && s.mtimeNs === was.mtimeNs);
 }
 
 // The moves, under the lock.

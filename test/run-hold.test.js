@@ -294,6 +294,17 @@ test("a folder on the way that is moved, or another in its place, while the site
   for (const [change, words] of [[(project, away) => [path.join(project, KIT_AT), away], ANOTHER], [(project, away) => [project, away], MOVED]]) {
     assert.deepEqual(await said(change), { said: `The new kit was not put in ${KIT_AT}: ${words}. Nothing there was changed.`, earlier: false });
   }
+  // And the folders the run made on that way are left where they are by then.
+  const home = fs.mkdtempSync(path.join(root, "home-"));
+  const [project, away] = ["project", "away"].map((name) => path.join(home, name));
+  fs.mkdirSync(project);
+  await inProject(project, async () => {
+    const run = startRun(path.join(KIT_AT, "deeper"), null);
+    fs.renameSync("brand", away);
+    fs.symlinkSync(away, "brand", "junction");
+    discardRun(run);
+  });
+  assert.deepEqual(filesOf(away), { acme: "a folder" });
 });
 
 test("a folder above the kit's that another run made and took away again before this one made anything there is made anew, and one that goes once the run has made its hidden folder in it stops the run", async (t) => {
@@ -353,7 +364,27 @@ async function inProject(project, work) {
   }
 }
 
-test("the folder a run was started in, with another one laid out the same in its place from any call of the run on: nothing there is touched, and the run ends well only where its kit is in the folder it was started in", async () => {
+// node:fs with the times of what it looks at in whole two seconds, as FAT keeps
+// them: two folders made within them have one size and one time, as two made
+// within a tick of the system's clock have on any disk. Gives what undoes it.
+function coarseTimes() {
+  const { fstatSync } = fs;
+  const { lstatSync } = real;
+  const coarse = (look) => (...args) => {
+    const s = look(...args);
+    for (const name of ["mtimeNs", "ctimeNs"]) if (s && typeof s[name] === "bigint") s[name] -= s[name] % 2_000_000_000n;
+    return s;
+  };
+  real.lstatSync = coarse(lstatSync);
+  Object.assign(fs, { fstatSync: coarse(fstatSync), lstatSync: real.lstatSync });
+  return () => {
+    real.lstatSync = lstatSync;
+    Object.assign(fs, { fstatSync, lstatSync });
+  };
+}
+
+test("the folder a run was started in, with another one laid out the same in its place from any call of the run on: nothing there is touched, also where it is as old as the run's, and the run ends well only where its kit is in the folder it was started in", async (t) => {
+  t.after(coarseTimes());
   // Over an earlier kit, and with no folder there, where the other one has an
   // empty folder under a name the run makes.
   for (const [there, theirs] of [[EARLIER, kitOf("mine", ["logo-01.png", "logo-02.png"])], [null, null]]) {
@@ -531,6 +562,26 @@ test("pages/ in the kit's folder that becomes a link right before any of the mov
       if (said) for (const [file, words] of Object.entries(EARLIER)) assert.ok(left.some(([name, body]) => body === words && (name === file || /^easybrandkit-kept-/.test(name) && name.endsWith(`/${file}`))), `${file}, ${here}`);
     }
   }
+});
+
+test("a pages/ of the user's that comes in the place of the new kit's stays theirs as the new kit is taken out again, also one as old", async (t) => {
+  t.after(coarseTimes());
+  const home = fs.mkdtempSync(path.join(root, "home-"));
+  const dir = path.join(home, "kit");
+  const { "brand.json": old } = EARLIER;
+  writeFiles(dir, { "brand.json": old, "logo-01.png": "old" });
+  const said = await make(dir, {
+    back: true,
+    reached: () => {
+      const theirs = path.join(dir, "pages");
+      const { mtime } = real.statSync(theirs);
+      real.renameSync(theirs, path.join(home, "away"));
+      writeFiles(theirs, { "diary.txt": "mine" });
+      real.utimesSync(theirs, mtime, mtime);
+    },
+  });
+  assert.match(said, /^The new kit could not be put in .*: brand\.json could not be moved \(EIO\)\./);
+  assert.deepEqual(filesOf(dir), { "brand.json": old, "logo-01.png": "old", pages: "a folder", "pages/diary.txt": "mine" }, said);
 });
 
 test("a new file that does not go back is removed where it is, also on a disk that gives a file another number as it moves, and what has come in its place by then stays", async (t) => {
