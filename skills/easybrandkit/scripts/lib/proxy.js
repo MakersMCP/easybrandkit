@@ -306,7 +306,7 @@ function startProxy(guard) {
     // fails it, and its body cannot be sent again.
     const bodiless = req.headers["content-length"] === undefined && req.headers["transfer-encoding"] === undefined;
     const options = { method: req.method, path: `${url.pathname}${url.search}`, headers, setHost: false, maxHeaderSize: HEADER_MOST, insecureHTTPParser: true, host: plainHost(url), port: Number(portOf(url)), easybrandkitUrl: url, easybrandkitAddresses: addresses };
-    let answered = false;
+    let answered = null;
     let gone = false;
     let asked;
     // A connection that was kept open can have been closed by the site just
@@ -318,7 +318,7 @@ function startProxy(guard) {
       const one = http.request(bodiless && !again ? { ...options, agent } : { ...options, headers: [...headers, "Connection", "close"], createConnection: (opts, made) => agent.createConnection(opts, made) });
       asked = one;
       one.on("response", (answer) => {
-        answered = true;
+        answered = answer;
         try {
           res.writeHead(answer.statusCode, reasonOf(answer.statusMessage), answerHeaders(answer.rawHeaders));
         } catch {
@@ -337,8 +337,13 @@ function startProxy(guard) {
       // proxy; one that resets it, a system error, is kept as that, and so
       // is an answer that is not HTTP as the browser reads it, which the
       // browser is told nothing of (see chrome.js navigate). Node.js tells a
-      // request's error once.
+      // request's error once. One that comes once the whole answer has, as
+      // for bytes past the length the site gave it or a connection reset
+      // after it, takes nothing from the answer: the browser gets what the
+      // proxy still holds of it. A page whose server added a comment after
+      // its length was lost whole here, where the browser alone reads it.
       one.on("error", (err) => {
+        if (answered && answered.complete) return;
         if (answered || gone) return res.destroy();
         if (bodiless && !again && one.reusedSocket && !err.kept) return send(true);
         if (err && !err.kept && (err.syscall || /^HPE_/.test(String(err.code)))) failed(url, err);

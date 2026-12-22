@@ -550,6 +550,62 @@ test("an answer the browser reads though Node's strict reading does not is passe
   assert.match(proxy.failed[0].code, /^HPE_/);
 });
 
+// A browser takes an answer that came whole, whatever its connection does
+// then. A server that writes more than the length it gave, as one that adds a
+// comment to its pages, lost the page here in one piece with it; and one
+// that reset its connection took with it what the proxy still held for a
+// browser that reads slower, 88 KB and more of it. The site sends 10 KB at a
+// time until the proxy holds some that the browser's system would not take,
+// then eight more and the end, which the proxy has read as it resets.
+test("an answer that came whole reaches the browser whole, though its connection fails after it: with bytes past the length it gave, or reset while the browser still reads", { timeout: 60_000 }, async (t) => {
+  let held = null;
+  const make = http.createServer;
+  t.mock.method(http, "createServer", (...args) => make(...args).on("request", (req, res) => (held = res)));
+  const ports = {};
+  for (const size of [100, 200_000]) {
+    const site = await rawServer(t, (socket) => socket.end(`HTTP/1.1 200 OK\r\nContent-Length: ${size}\r\n\r\n${"x".repeat(size)}\n<!-- served in 3 ms -->\n`));
+    ports[`more-${size}.test:80`] = site.port;
+  }
+  let sent = 0;
+  let upstream;
+  const reset = await rawServer(t, async (socket) => {
+    let bytes = 0;
+    const send = (text) => new Promise((resolve) => socket.write(text, resolve)).then(() => (bytes += text.length));
+    await send("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n");
+    for (let more = 8; more > 0; more -= held.writableLength > 0 ? 1 : 0) {
+      await send(`2800\r\n${"x".repeat(10_240)}\r\n`);
+      sent += 10_240;
+      await new Promise(setImmediate);
+    }
+    await send("0\r\n\r\n");
+    while (upstream.bytesRead < bytes) await new Promise(setImmediate);
+    socket.resetAndDestroy();
+  });
+  ports["reset.test:80"] = reset.port;
+  dialHere(t, ports);
+  const proxy = await startProxy(ruleOf(() => ["93.184.216.34"]));
+  t.after(() => proxy.close());
+  for (const size of [100, 200_000]) assert.equal((await viaProxy(proxy, `http://more-${size}.test/`)).body, "x".repeat(size));
+
+  const dial = dialLib.wire.dial;
+  t.mock.method(dialLib.wire, "dial", (...args) => (upstream = dial(...args)));
+  const browser = net.connect(proxy.port, "127.0.0.1");
+  t.after(() => browser.destroy());
+  let read = "";
+  browser.on("data", (chunk) => (read += chunk.toString("latin1")));
+  browser.pause();
+  browser.on("error", () => {});
+  const ended = new Promise((resolve) => browser.on("close", resolve));
+  browser.write("GET http://reset.test/ HTTP/1.1\r\nHost: reset.test\r\nConnection: close\r\n\r\n");
+  while (!upstream) await new Promise(setImmediate);
+  await new Promise((resolve) => upstream.on("close", resolve));
+  browser.resume();
+  await ended;
+  assert.equal(read.split("x").length - 1, sent);
+  assert.ok(read.endsWith("\r\n0\r\n\r\n"), "the answer's end came too");
+  assert.deepEqual(proxy.failed, []);
+});
+
 test("an answer framed in two ways is framed afresh for the browser, so the next answer on the browser's connection is its own", async (t) => {
   const site = await rawServer(t, (socket, on) => socket.write(`HTTP/1.1 200 OK\r\nContent-Length: 2\r\nTransfer-Encoding: chunked\r\n\r\n6\r\nanswer\r\n1\r\n${on}\r\n0\r\n\r\n`, "latin1"));
   dialHere(t, { "acme.test:80": site.port });
