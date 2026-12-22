@@ -9,12 +9,12 @@
 // mark is kept when it sits in the page header (the bar at the top) or the
 // page footer (the block that ends the page), inside a link to the home page,
 // or is named after the brand; customer, partner and payment strips are
-// skipped, and so is a mark in a link to a social network or a store, which
-// is that one's icon. Everything is read from one DOM snapshot, on a thread of its own
-// (see findLogos): no extra request, no page JavaScript, until the marks are
-// cut out one by one. Once cut, a mark in the page body that sits on a picture
-// is dropped (an event's lockup over a photo), and a mark the page draws as
-// SVG is saved as a vector too.
+// skipped, and so are the icons and badges of the social networks and stores
+// the page links to (see readSnapshot). Everything is read from one DOM
+// snapshot, on a thread of its own (see findLogos): no extra request, no page
+// JavaScript, until the marks are cut out one by one. Once cut, a mark in the
+// page body that sits on a picture is dropped (an event's lockup over a
+// photo), and a mark the page draws as SVG is saved as a vector too.
 
 const fs = require("fs");
 const path = require("path");
@@ -102,6 +102,18 @@ const ICON_HOSTS = [
   [/^twitch\.tv$/, "twitch"],
   [/^xing\.com$/, "xing"],
 ];
+// What names each of them, in words of small letters with a space between two:
+// its type, but for these.
+const ICON_NAMES = {
+  x: /twitter|(^| )x( |$)/,
+  linkedin: /linked ?in/,
+  youtube: /you ?tube/,
+  xing: /(^| )xing( |$)/,
+  appstore: /app ?store|itunes|(^| )apple( |$)/,
+  googleplay: /google|play ?store/,
+};
+// The most an icon of theirs has on each side, in CSS pixels.
+const ICON_MOST = 64;
 
 function absoluteUrl(raw, base) {
   try {
@@ -416,10 +428,26 @@ function readSnapshot({ snap, pageUrl, pageWidth, pageHeight, alsoNamed }) {
     const lower = text.toLowerCase();
     return brand.some((token) => lower.includes(token));
   });
-  // A site that is itself such a network links its own mark to itself.
+  // The network or the store a link leads to, or "". A site that is itself such
+  // a network links its own mark to itself.
   const ownNetwork = iconHost(pageUrl);
-  const isIconLink = once((raw) => !["", ownNetwork].includes(iconHost(raw, base)));
+  const networkOf = once((raw) => {
+    const type = iconHost(raw, base);
+    return type === ownNetwork ? "" : type;
+  });
+  // Whether a text names that one, but for the brand's own name in it where the
+  // brand has that name too, as The GitHub Blog has.
+  const namesNetwork = once((type) => {
+    const name = ICON_NAMES[type] || new RegExp(type);
+    const ofBrand = brand.filter((token) => name.test(token));
+    return once((text) => {
+      let words = text.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ");
+      for (const token of ofBrand) words = words.replaceAll(token, " ");
+      return name.test(words);
+    });
+  });
   const candidates = [];
+  const unsure = new Set();
   names.forEach((name, i) => {
     const own = attrs(i);
     let kind = "";
@@ -442,7 +470,7 @@ function readSnapshot({ snap, pageUrl, pageWidth, pageHeight, alsoNamed }) {
     let where = "page";
     let homeLink = kind === "css" && name === "A" && isHomeHref(own.href);
     let linkLabels = null;
-    let icon = kind === "css" && name === "A" && isIconLink(own.href);
+    let network = kind === "css" && name === "A" ? networkOf(own.href) : "";
     let thirdParty = namedThirdParty(own) || thirdPartyPath(srcPath);
     for (let p = i, depth = 0; p >= 0 && depth < 60; p = parents[p], depth++) {
       if (p !== i) {
@@ -466,15 +494,12 @@ function readSnapshot({ snap, pageUrl, pageWidth, pageHeight, alsoNamed }) {
         if (names[p] === "A" && !linkLabels) {
           linkLabels = [a["aria-label"] || "", a.title || ""];
           homeLink = homeLink || isHomeHref(a.href);
-          icon = isIconLink(a.href);
+          network = networkOf(a.href);
         }
         if (depth < 8 && namedThirdParty(a)) thirdParty = true;
       }
     }
-    // The icon of a network or a store, however its title or its link's
-    // names the brand: "Go to the LinkedIn page of Acme" made three such
-    // icons a hospital's logos.
-    if (thirdParty || icon) return;
+    if (thirdParty) return;
 
     // The brand's name counts in what a reader is told (alt, title, label)
     // and in the file's name; class names often carry a site-wide prefix.
@@ -483,18 +508,42 @@ function readSnapshot({ snap, pageUrl, pageWidth, pageHeight, alsoNamed }) {
     // back as a Things logo. Asked of each text by itself, since neither looks
     // for anything with a space in it.
     const labels = [own.alt || "", own.title || "", own["aria-label"] || ""];
-    const brandHit = [...labels, ...(linkLabels || [])].some(namesBrand) || namesBrand(fileIn(srcPath));
+    const ofLink = linkLabels || [];
+    const itselfNamed = [...labels, fileIn(srcPath)].some(namesBrand);
+    const brandHit = itselfNamed || ofLink.some(namesBrand);
     const logoHit = [...labels, own.class || "", own.id || ""].some(saysLogo) || saysLogo(srcPath);
     const keep =
       where === "header" ? homeLink || brandHit || logoHit
       : where === "footer" ? homeLink || brandHit
       : brandHit && logoHit;
     if (!keep) return;
+
+    // A mark in a link to a network or a store is mostly that one's icon or
+    // badge, however its title or its link's names the brand: "Go to the
+    // LinkedIn page of Acme" made three icons a hospital's logos. The site's own
+    // logo can lead there too, as an app's to its listing and a tool's to its
+    // repository. So one is left out where it names the network, in what a
+    // reader is told of it, its file, its class or its id, or, where it does not
+    // name the brand itself, in what its link says. One of an icon's size counts
+    // in no footer, where such icons stand. Elsewhere it can be either, and so
+    // can one that names no brand, and a picture in the footer that does not say
+    // it is a logo, as a photo of an Instagram feed: each of these counts only
+    // where the header and the footer have no other.
+    let doubt = false;
+    if (network) {
+      const small = w <= ICON_MOST && h <= ICON_MOST;
+      if ((small && where === "footer") || [...labels, fileIn(srcPath), own.class || "", own.id || "", ...(itselfNamed ? [] : ofLink)].some(namesNetwork(network))) return;
+      doubt = small || !brandHit || (where === "footer" && !logoHit);
+    }
     // The colour it sits on as CSS has it: the first element up from it with
     // a background, white when none has one. The cut's own pixels have the
     // last word (captureLogos): CSS says white under a logo on a hero photo.
-    candidates.push({ kind, where, x, y, w, h, src, alt: plainText(own.alt), background: backgroundOf(i) || "#ffffff", backendNodeId: (nodes.backendNodeId || [])[i] });
+    const mark = { kind, where, x, y, w, h, src, alt: plainText(own.alt), background: backgroundOf(i) || "#ffffff", backendNodeId: (nodes.backendNodeId || [])[i] };
+    candidates.push(mark);
+    if (doubt) unsure.add(mark);
   });
+  const sure = candidates.filter((c) => !unsure.has(c));
+  const found = sure.some((c) => c.where !== "page") ? sure : candidates;
 
   // Header marks first, then the footer, then the page, each top to bottom.
   // One file per image, even when a page loads it twice under a build hash
@@ -506,11 +555,11 @@ function readSnapshot({ snap, pageUrl, pageWidth, pageHeight, alsoNamed }) {
   // and the same logo in the footer, marked lazy, was asked for again later
   // and came.
   const rank = { header: 0, footer: 1, page: 2 };
-  candidates.sort((a, b) => rank[a.where] - rank[b.where] || a.y - b.y || a.x - b.x);
+  found.sort((a, b) => rank[a.where] - rank[b.where] || a.y - b.y || a.x - b.x);
   const byKey = new Map();
   const marks = [];
   const fileKey = once((src) => fileIn(pathIn(src)).replace(/\.[a-z0-9_-]{6,12}(?=\.[a-z0-9]+$)/i, ""));
-  for (const c of candidates) {
+  for (const c of found) {
     const key =
       c.kind === "img" && c.src
         ? fileKey(c.src)

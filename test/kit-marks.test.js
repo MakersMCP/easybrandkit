@@ -198,3 +198,64 @@ test("a site that is itself a network keeps its own marks, in links to itself, a
     assert.deepEqual(marks.map(({ where, alt }) => (where === "footer" ? alt : where)), said, `${address}: ${JSON.stringify(marks)}`);
   }
 });
+
+// The logo of an app's page can lead to its listing, and a tool's to its
+// repository: with every mark in such a link left out, which no release had, the
+// kit of such a site said that no logo was found on the page.
+test("the site's own logo in a link to a store, a repository or a network is its logo, and one of an icon's size or without the brand's name only where the page has no other; what names that network, its badge, and a photo of the footer's feed are none", { skip: noBrowser }, async (t) => {
+  const [STORE, PLAY, REPO, LINKEDIN] = ["https://apps.apple.com/us/app/acme/id1234567890", "https://play.google.com/store/apps/details?id=com.acme.app", "https://github.com/acme/acme", "https://www.linkedin.com/company/acme"];
+  const img = (file, alt, w, h) => `<img src="/${file}" alt="${alt}" width="${w}" height="${h}">`;
+  const drawn = (w, h, more = "") => svg("rgb(10,60,160)", w, h).replace("<svg", `<svg ${more}`);
+  const link = (href, inner, more = "") => `<a href="${href}" ${more}>${inner}</a>`;
+  const own = link("/", img("home.svg", "Acme", 160, 40));
+  const cases = [
+    ...[STORE, PLAY, REPO, LINKEDIN].map((href) => [`a link to ${href}`, { header: link(href, img("acme-logo.svg", "Acme logo", 200, 50)) }, ["header Acme logo 200x50"]]),
+    ["a link whose title names the network", { header: link(REPO, img("mark.svg", "Acme", 200, 50), 'title="Acme on GitHub"') }, ["header Acme 200x50"]],
+    ["a link that names the brand of a logo drawn in the page", { header: link(REPO, drawn(200, 50), 'aria-label="Acme"') }, ["header 200x50"]],
+    ["the page's own part", { main: link(REPO, img("acme-logo.svg", "Acme logo", 200, 50)) }, ["page Acme logo 200x50"]],
+    ["a footer with a logo that leads home", { header: link(REPO, img("mark.svg", "Acme", 200, 50)), footer: own }, ["header Acme 200x50", "footer Acme 160x40"]],
+    ["a file whose name holds a network's in a word", { header: link(STORE, img("pineapple.svg", "Acme", 160, 40)) + link("https://x.com/acme", img("box@2x.svg", "Acme box", 160, 40)) }, ["header Acme 160x40", "header Acme box 160x40"]],
+    ["a footer alone", { footer: link(LINKEDIN, img("mark.svg", "Acme", 160, 40)) }, ["footer Acme 160x40"]],
+    // Its own, or the network's icon: the site's own logo tells.
+    ["a small logo", { header: link(REPO, img("mark.svg", "Acme", 40, 40)) }, ["header Acme 40x40"]],
+    ["a small one beside the logo", { header: own + link(REPO, img("mark.svg", "Acme", 40, 40)) }, ["header Acme 160x40"]],
+    ["a small one over a footer's logo", { header: link(REPO, img("mark.svg", "Acme", 40, 40)), footer: own }, ["footer Acme 160x40"]],
+    ["a small one in the page's own part", { main: link(REPO, img("acme-logo.svg", "Acme logo", 48, 48)) }, ["page Acme logo 48x48"]],
+    ["a small one there under a header's logo", { header: own, main: link(REPO, img("acme-logo.svg", "Acme logo", 48, 48)) }, ["header Acme 160x40"]],
+    ["a logo without the name", { header: link(REPO, img("logo.svg", "", 200, 50)) }, ["header 200x50"]],
+    ["one without the name beside the logo", { header: own + link(REPO, img("logo.svg", "", 200, 50)) }, ["header Acme 160x40"]],
+    ["a logo in letters", { header: link(REPO, "Acme", 'class="navbar-brand" style="display:block;width:90px;height:30px"') }, ["header 90x30"]],
+    ["a brand that is the network", { name: "The GitHub Blog", header: link("https://github.com/", drawn(40, 40), 'aria-label="GitHub"') }, ["header 40x40"]],
+    ["a brand that is the network, in the footer too", { name: "The GitHub Blog", header: link("https://github.com/", drawn(40, 40), 'aria-label="GitHub"'), footer: link("https://github.com/", drawn(120, 32), 'aria-label="GitHub"') }, ["header 40x40", "footer 120x32"]],
+    // None of the site's, also where it has no other.
+    ["an icon whose class names the network", { header: link(REPO, drawn(24, 24, 'class="icon-tabler-brand-github"'), 'title="Acme source code"') }, []],
+    ["a wide icon whose link names the network", { header: link(LINKEDIN, drawn(84, 21), 'title="Acme on LinkedIn"') }, []],
+    ["a file with the network's name", { header: link("https://x.com/acme", img("logo_x.svg", "Acme", 90, 30)) }, []],
+    ["a store's badge", { header: link(STORE, img("get.svg", "Download Acme on the App Store", 135, 40)), footer: link(PLAY, img("get.svg", "Acme on Google Play", 135, 40)) }, []],
+    ["a badge of a brand with a word of the store's name", { name: "Acme Store", footer: link(STORE, img("get.svg", "Download on the App Store", 135, 40)) }, []],
+    ["icons in the footer that say the brand's name alone", { footer: link(LINKEDIN, img("in.svg", "Acme", 32, 32)) + link(REPO, img("gh.svg", "Acme", 32, 32)) }, []],
+    ["a photo of a feed", { header: own, footer: link("https://www.instagram.com/p/C1a2b3/", img("photo.svg", "Photo by Acme", 300, 300)) }, ["header Acme 160x40"]],
+  ];
+  const { server, origin } = await serve((req, res) => {
+    if (req.url.endsWith(".svg")) return res.writeHead(200, { "content-type": "image/svg+xml" }).end('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 50"><rect width="200" height="50" fill="rgb(10,60,160)"/></svg>');
+    const [, { name = "Acme", header = "", main = "", footer = "" }] = cases[Number(req.url.slice(1))] || cases[0];
+    html(res, `<!doctype html><html><head><title>${name}</title><meta property="og:site_name" content="${name}"></head><body style="margin:0;background:rgb(255,255,255)">
+      <header style="height:60px">${header}</header><main style="height:1500px">${main}</main><footer style="height:320px">${footer}</footer></body></html>`);
+  });
+  t.after(() => server.close());
+  const chrome = await launch({ width: 1600, height: 900 }, { guard: guardFor(origin) });
+  t.after(() => killBrowsers());
+  const cdp = await openPage(chrome, { width: 1600, height: 900 });
+  for (const [i, [what, , said]] of cases.entries()) {
+    await navigate(cdp, `${origin}/${i}`);
+    const m = await metrics(cdp);
+    const { marks } = await findLogos(cdp, `${origin}/${i}`, m.width, m.height);
+    assert.deepEqual(marks.map(({ where, alt, w, h }) => [where, alt, `${w}x${h}`].filter(Boolean).join(" ")), said, what);
+  }
+  // The first of them in a kit: the logo's cut, its vector and its color.
+  const parent = fs.mkdtempSync(path.join(path.resolve(os.tmpdir()), "easybrandkit-out-"));
+  t.after(() => fs.rmSync(parent, { recursive: true, force: true }));
+  const { kit } = await makeKit(`${origin}/`, { dir: path.join(parent, "kit"), stores: false });
+  assert.deepEqual(kit.logos.map(({ where, kind, svg: vector }) => [where, kind, vector]), [["header", "img", "logo-01.svg"]], JSON.stringify(kit.logos));
+  assert.ok(kit.colors.some(({ hex }) => hex === "#0a3ca0"), JSON.stringify(kit.colors));
+});
