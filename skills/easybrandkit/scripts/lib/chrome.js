@@ -1877,7 +1877,9 @@ const ANSWERED_DIALOGS = `(() => {
 // A new tab, set to a desktop screen of the given size. Headless Chrome says
 // "HeadlessChrome" in its user agent, and some sites answer that with a
 // stripped page; the tab says "Chrome", as the same browser with a window
-// would. The tab and the kit's connection to it have what the run has left.
+// would, and so does each frame of another site in it (cdp.agent, see
+// guardFrames). The tab and the kit's connection to it have what the run has
+// left.
 async function openPage(chrome, { width, height }) {
   const targetId = await chrome.newTab(browserWait());
   const cdp = await chrome.attach(targetId, browserWait());
@@ -1911,7 +1913,8 @@ async function openPage(chrome, { width, height }) {
   await cdp.send("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 1, mobile: false });
   const { userAgent = "" } = await cdp.send("Browser.getVersion").catch(() => ({}));
   if (userAgent.includes("HeadlessChrome")) {
-    await cdp.send("Emulation.setUserAgentOverride", { userAgent: userAgent.replace("HeadlessChrome", "Chrome") });
+    cdp.agent = userAgent.replace("HeadlessChrome", "Chrome");
+    await cdp.send("Emulation.setUserAgentOverride", { userAgent: cdp.agent });
   }
   return cdp;
 }
@@ -1988,7 +1991,7 @@ async function guard(cdp) {
   });
   await cdp.send("Page.addScriptToEvaluateOnNewDocument", { source: GUARD, worldName: GUARD_WORLD });
   cdp.frames = new Set();
-  guardFrames(cdp, cdp.frames, watch);
+  guardFrames(cdp, cdp, watch);
   // A browser that does not take the call goes on without, as before.
   await cdp.send("Target.setAutoAttach", ATTACH).catch((err) => {
     if (err.timedOut || err.closed) throw err;
@@ -2000,28 +2003,32 @@ async function guard(cdp) {
 // reach. The browser holds each before it runs anything
 // (waitForDebuggerOnStart) and lets it go once it has the guard, which its
 // own moves then meet as the page's do; its own frames of other sites are
-// held in the same way. frames keeps the session of each while it is there,
-// and watch is told of it. Anything else held so, as a worker, is let go of
-// at once. A frame whose calls fail is let go of too, as it would wait for
-// good otherwise, and runs without the guard, as it did before.
+// held in the same way. What the tab says of its browser's name does not
+// reach such a frame either: Chrome 155 named itself HeadlessChrome to what
+// ran in one and to the sites it asked, so it is told there too (tab.agent).
+// tab.frames keeps the session of each while it is there, and watch is told
+// of it. Anything else held so, as a worker, is let go of at once. A frame
+// whose calls fail is let go of too, as it would wait for good otherwise, and
+// runs without the guard, as it did before.
 const ATTACH = { autoAttach: true, waitForDebuggerOnStart: true, flatten: true };
-function guardFrames(session, frames, watch) {
+function guardFrames(session, tab, watch) {
   session.on("Target.attachedToTarget", ({ sessionId, targetInfo = {}, waitingForDebugger }) => {
     if (!sessionId) return;
     const frame = session.frame(sessionId);
     const go = () => (waitingForDebugger ? frame.send("Runtime.runIfWaitingForDebugger", {}, 5_000).catch(() => {}) : Promise.resolve());
     if (targetInfo.type !== "iframe") return void go().then(() => session.send("Target.detachFromTarget", { sessionId }, 5_000).catch(() => {}));
-    frames.add(frame);
+    tab.frames.add(frame);
     watch(frame);
-    guardFrames(frame, frames, watch);
+    guardFrames(frame, tab, watch);
     Promise.allSettled([
+      ...(tab.agent ? [frame.send("Emulation.setUserAgentOverride", { userAgent: tab.agent }, 5_000)] : []),
       frame.send("Page.enable", {}, 5_000),
       frame.send("Page.addScriptToEvaluateOnNewDocument", { source: GUARD, worldName: GUARD_WORLD }, 5_000),
       frame.send("Target.setAutoAttach", ATTACH, 5_000),
     ]).then(go);
   });
   session.on("Target.detachedFromTarget", ({ sessionId }) => {
-    for (const frame of frames) if (frame.id === sessionId) frames.delete(frame);
+    for (const frame of tab.frames) if (frame.id === sessionId) tab.frames.delete(frame);
   });
 }
 
@@ -2031,16 +2038,21 @@ function guardFrames(session, frames, watch) {
 // and once it has read the last one. A frame that cannot be asked keeps its
 // own. It takes a few seconds at most, and stops at a call a session does not
 // answer: a page whose own script keeps its thread busy answers none of them.
+// All are asked for their frames at once, and one of another site has a
+// second to answer: one that kept its thread busy took the 3 s of all of them
+// each time the kit left a page, and those after it were not asked.
 async function triedSoFar(cdp) {
   if (!cdp.tried) return [];
   const until = Date.now() + Math.min(3_000, Math.max(1_000, timeLeft()));
   const waitLeft = () => Math.max(1, until - Date.now());
   let asked = 0;
-  for (const session of [cdp, ...(cdp.frames || [])]) {
+  const sessions = [cdp, ...(cdp.frames || [])];
+  const trees = await Promise.all(sessions.map((session) => session.send("Page.getFrameTree", {}, session === cdp ? waitLeft() : Math.min(1_000, waitLeft())).catch(() => ({}))));
+  for (const [i, session] of sessions.entries()) {
     if (Date.now() >= until) break;
     const ask = (method, params) => session.send(method, params, waitLeft());
     try {
-      const { frameTree } = await ask("Page.getFrameTree", {});
+      const { frameTree } = trees[i];
       const frames = [];
       for (let next = [frameTree]; next.length && frames.length < 20; ) {
         const node = next.shift();
@@ -2061,7 +2073,7 @@ async function triedSoFar(cdp) {
         for (const url of cancelled) if (typeof url === "string" && cdp.tried.length < 50) cdp.tried.push({ page: cdp.page || "", url: url.slice(0, 300), how: "cancelled" });
       }
     } catch {
-      // A session that does not answer, or has closed.
+      // A session that did not answer, or has closed.
     }
   }
   return cdp.tried;

@@ -1464,6 +1464,39 @@ test("a frame of another site, which runs apart from the page, gets the guard to
   assert.deepEqual(told, [[null, true, "d", "worker"]]);
 });
 
+// Chrome 155 named itself HeadlessChrome to what ran in a frame of another
+// site, its workers and the frames of a third in it, and to the servers they
+// asked, where the page itself had Chrome.
+test("a page, its frames of other sites, the frames in those and their workers all have the browser's name without the word headless, and so do the servers they ask", { skip: noBrowser }, async (t) => {
+  const said = new Set();
+  const asked = new Set();
+  const nameIn = (agent) => (/\w*Chrome(?=\/)/.exec(agent || "") || ["none"])[0];
+  let site = null;
+  site = await serve((req, res) => {
+    const where = new URL(req.url, "http://x");
+    asked.add(`${where.pathname} ${nameIn(req.headers["user-agent"])}`);
+    if (where.pathname === "/said") {
+      said.add(where.searchParams.get("who"));
+      return res.writeHead(200).end();
+    }
+    if (where.pathname === "/worker.js") return res.writeHead(200, { "content-type": "text/javascript" }).end(`fetch("/said?who=" + encodeURIComponent(location.search.slice(1) + " worker: " + navigator.userAgent.match(/\\w*Chrome/)[0]))`);
+    const inner = { "/": `${site.origin.replace("127.0.0.1", "localhost")}/other`, "/other": `${site.origin}/third` }[where.pathname];
+    const tell = `<script>fetch("/said?who=" + encodeURIComponent(location.pathname + ": " + navigator.userAgent.match(/\\w*Chrome/)[0])); new Worker("/worker.js?" + location.pathname);</script>`;
+    res.writeHead(200, { "content-type": "text/html" }).end(`<!doctype html><title>Acme</title><h1>Acme</h1>${tell}${inner ? `<iframe src="${inner}"></iframe>` : ""}`);
+  });
+  const chrome = await launch({ width: 800, height: 600 }, { guard: guardFor(`${site.origin}/`) });
+  t.after(async () => {
+    await chrome.close();
+    site.server.close();
+  });
+  const cdp = await openPage(chrome, { width: 800, height: 600 });
+  const { navigate } = require("../skills/easybrandkit/scripts/lib/chrome");
+  await navigate(cdp, `${site.origin}/`);
+  for (let waited = 0; waited < 10_000 && said.size < 6; waited += 100) await new Promise((resolve) => setTimeout(resolve, 100));
+  assert.deepEqual([...said].sort(), ["/", "/other", "/third"].flatMap((at) => [`${at} worker: Chrome`, `${at}: Chrome`]));
+  assert.deepEqual([...asked].filter((one) => !/ (Chrome|none)$/.test(one)), []);
+});
+
 test("the address a redirect led to that is not a web address is kept with no control character, in the last line of a run, in the reason a menu page was not read and in facts.json", { skip: noBrowser }, async (t) => {
   // C1 controls, as an 8-bit terminal takes them: an OSC and a DCS.
   const location = "mailto:a@acme.example?x=\u009d0;title\u0090q";
@@ -2063,7 +2096,7 @@ test("a page the kit chose on another port than 80 or 443 is not opened, a menu 
   assert.ok(!asked.some((one) => one.startsWith(`brand.test:${port} `)), asked.join(", "));
 });
 
-test("what the guard cancelled is asked of each frame for a few seconds at most, and not past a frame that does not answer", async () => {
+test("what the guard cancelled is asked of each frame for a few seconds at most, not past a frame that does not answer, and a second at most of one of another site, which keeps no other from being asked", async () => {
   const { triedSoFar } = require("../skills/easybrandkit/scripts/lib/chrome");
   // A page of twenty frames whose thread is busy: no world is made in any.
   const asked = [];
@@ -2097,6 +2130,16 @@ test("what the guard cancelled is asked of each frame for a few seconds at most,
     { page: "https://acme.test/", url: "mailto:a@acme.test", how: "cancelled" },
     { page: "https://acme.test/", url: "news:comp.lang.misc", how: "cancelled" },
   ]);
+  // A frame of another site whose thread is busy, and one after it that
+  // answers.
+  const silent = { send: async (method, params, timeoutMs) => new Promise((resolve, reject) => setTimeout(reject, timeoutMs, Object.assign(new Error(`${method} timed out`), { timedOut: true }))) };
+  kept.main = [];
+  kept.f0 = [];
+  const calm = { send: (method, params) => (method === "Runtime.evaluate" ? { result: { value: ["tel:+15550100"] } } : answering.send(method, params)) };
+  const from = Date.now();
+  const tried = await triedSoFar({ ...answering, tried: [], frames: new Set([silent, { send: async (...args) => calm.send(...args) }]) });
+  assert.ok(Date.now() - from < 2_500, `${Date.now() - from} ms`);
+  assert.deepEqual(tried[0], { page: "https://acme.test/", url: "tel:+15550100", how: "cancelled" });
 });
 
 test("an address tried in more than one way is told by the way that may have reached the system, where one may have", () => {
