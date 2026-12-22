@@ -297,9 +297,10 @@ test("a name too long for the disk it would go on is told by that disk, once the
     const start = path.join(dir, fits, fits);
     fs.mkdirSync(start, { recursive: true });
     takenThen({ url: URL_GIVEN, out: "kit" }, none, { cwd: start });
-    // The folder that is there is named as the name is, cut to 100 characters.
+    // The folder that is there is named as the name is, cut to 100 characters:
+    // an emoji is one, and more of them are left where the path to them is short.
     takenThen({ url: URL_GIVEN, out: path.join(start, over) }, said(start));
-    assert.ok(said(start).length < 400);
+    assert.ok([...said(start)].length < 400);
   }
 });
 
