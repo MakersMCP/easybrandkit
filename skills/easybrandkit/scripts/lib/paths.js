@@ -29,20 +29,33 @@ const bytes = (text) => Buffer.byteLength(String(text));
 // not looked at.
 const longName = (given) => String(given).split(process.platform === "win32" ? /[\\/]/ : "/").find((name) => name.length > NAME_MOST);
 
-// A path made whole from the folder the run was started in, which can have
-// been removed since, as by another shell. No run makes a kit from there,
+// The refusal of a run whose own start folder the system does not name, or
+// null: it was removed since, as by another shell, its path is longer than
+// the system takes, or the system does not give it, as macOS where the
+// terminal has no permission for the folder. No run makes a kit from there,
 // one whose paths are all whole neither, as the thread that reads a site's
 // logos (logos.js findLogos()) does not start: it is refused as the run takes
 // its parameters. Until 0.5.0 a run ended in Node's words for it, "ENOENT: no
 // such file or directory, uv_cwd", or, its paths whole, once the site was
 // opened, in words that said the site could not be read.
-function wholeOf(given) {
+function startRefused() {
+  let said;
   try {
     process.cwd();
+    return null;
   } catch (err) {
-    if (err.code !== "ENOENT") throw err;
-    throw Object.assign(new Error("The folder easybrandkit was started in is not there any more: run it from one that is there"), { exitCode: 1 });
+    if (err.code === "ENOENT") said = "The folder easybrandkit was started in is not there any more: run it from one that is there";
+    else if (["ENOBUFS", "ERANGE", "ENAMETOOLONG"].includes(err.code)) said = "The folder easybrandkit was started in has a path longer than the system takes: run it from a folder nearer the root";
+    else said = `The system does not give the path of the folder easybrandkit was started in (${err.code || err.message}): run it from another folder`;
   }
+  return Object.assign(new Error(said), { exitCode: 1 });
+}
+
+// A path made whole from the folder the run was started in, where the system
+// names that one.
+function wholeOf(given) {
+  const refused = startRefused();
+  if (refused) throw refused;
   return path.resolve(given);
 }
 

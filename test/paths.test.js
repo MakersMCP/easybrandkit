@@ -60,19 +60,44 @@ const none = `No Chrome, Chromium, Edge or Brave found: CHROME_PATH is ${NO_CHRO
 const URL_GIVEN = "http://127.0.0.1:9/";
 
 // The kit as a program, from cwd, with no browser it could start.
-// gone: the run starts in a folder that is removed first, as another shell
-// can remove it, while this process stands in it.
-function kit(argv, { cwd = root, env = {}, preload = [], gone = false } = {}) {
+// from: one of the two below, which starts it from a folder of its own.
+function kit(argv, { cwd = root, env = {}, preload = [], from = null } = {}) {
   const all = { ...process.env, CHROME_PATH: NO_CHROME, ...env };
   delete all.MAKERSMCP_REFUSE_ADDRESSES;
   const args = [...preload.flatMap((p) => ["--require", p]), CLI, ...argv];
-  if (!gone) return spawnSync(process.execPath, args, { cwd, encoding: "utf8", timeout: 120_000, env: all });
+  const start = (at) => spawnSync(process.execPath, args, { cwd: at, encoding: "utf8", timeout: 120_000, env: all });
+  return from ? from(start) : start(cwd);
+}
+// From a folder that is removed first, as another shell can remove it, while
+// this process stands in it.
+function fromGone(start) {
   const [back, dir] = [process.cwd(), folder()];
   process.chdir(dir);
   try {
     fs.rmdirSync(dir);
-    return spawnSync(process.execPath, args, { encoding: "utf8", timeout: 120_000, env: all });
+    return start();
   } finally {
+    process.chdir(back);
+  }
+}
+// From one whose own path is longer than the system takes, 17 names of 250
+// bytes, entered, and removed again, a name at a time, as no path names the
+// last one.
+function fromDeep(start) {
+  const [back, name] = [process.cwd(), "d".repeat(250)];
+  process.chdir(folder());
+  let deep = 0;
+  try {
+    for (; deep < 17; deep++) {
+      fs.mkdirSync(name);
+      process.chdir(name);
+    }
+    return start();
+  } finally {
+    for (; deep; deep--) {
+      process.chdir("..");
+      fs.rmdirSync(name);
+    }
     process.chdir(back);
   }
 }
@@ -430,14 +455,23 @@ test("the browser is given a temp folder that leaves its socket the 107 bytes a 
 
 // Whatever its paths: a thread, which the kit reads a site's logos on, does
 // not start there, so the site was opened for nothing.
-test("a run started in a folder that is not there any more, as one another shell removed, says so as it takes its parameters, whole paths or not, and leaves a --params-once file as it was; --help is given there", { skip: posixOnly }, () => {
-  const said = "The folder easybrandkit was started in is not there any more: run it from one that is there";
+test("a run started in a folder the system does not name says why as it takes its parameters, whole paths or not, and leaves a --params-once file as it was: one that is not there any more, as another shell removed it, one whose path is longer than the system takes and one the system does not give; --help is given there", { skip: posixOnly }, () => {
   const dir = folder();
   const out = path.join(dir, "kit");
-  for (const [object, env] of [[{ url: URL_GIVEN, out }, {}], [{ url: URL_GIVEN, out: "kit" }, {}], [{ url: URL_GIVEN, out: "../kit" }, {}], [{ url: URL_GIVEN }, {}], [{ url: URL_GIVEN, out }, { TMPDIR: "tmp" }]]) {
-    refusedAsTaken(object, said, 1, { gone: true, env });
+  // As macOS answers in a folder the terminal has no permission for.
+  const kept = path.join(root, "kept.js");
+  fs.writeFileSync(kept, 'process.cwd = () => { throw Object.assign(new Error("EPERM: operation not permitted, uv_cwd"), { code: "EPERM" }); };\n');
+  const starts = [
+    [{ from: fromGone }, "The folder easybrandkit was started in is not there any more: run it from one that is there"],
+    [{ preload: [kept] }, "The system does not give the path of the folder easybrandkit was started in (EPERM): run it from another folder"],
+  ];
+  if (process.platform === "linux") starts.push([{ from: fromDeep }, "The folder easybrandkit was started in has a path longer than the system takes: run it from a folder nearer the root"]);
+  for (const [start, said] of starts) {
+    for (const [object, env] of [[{ url: URL_GIVEN, out }, {}], [{ url: URL_GIVEN, out: "kit" }, {}], [{ url: URL_GIVEN, out: "../kit" }, {}], [{ url: URL_GIVEN }, {}], [{ url: URL_GIVEN, out }, { TMPDIR: "tmp" }]]) {
+      refusedAsTaken(object, said, 1, { ...start, env });
+    }
+    assert.equal(kit(["--help"], start).status, 0);
   }
-  assert.equal(kit(["--help"], { gone: true }).status, 0);
   assert.deepEqual(fs.readdirSync(dir), []);
 });
 
