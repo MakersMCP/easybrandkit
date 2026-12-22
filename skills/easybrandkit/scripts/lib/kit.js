@@ -30,7 +30,7 @@ const fs = require("fs");
 const path = require("path");
 const { launch, openPage, navigate, triedSoFar, triedNotes, refusedNotes, proxyNotes, lostSheets, sheetLostUnder, lostSheetNotes, sheetLostFailure, lostPictures, pictureLostUnder, lostPictureNotes, pictureLostFailure, lostScripts, lostScriptNotes, markRead, takeMove, pageFailed, noKit } = require("./chrome");
 const { metrics, walk, waitForContent, hideOverlays, resetPictureWait, capture } = require("./page");
-const { findLogos, captureLogos, readWords } = require("./logos");
+const { findLogos, captureLogos, readWords, noteHeader, putHeaderBack } = require("./logos");
 const { renderCard } = require("./card");
 const { brandYml } = require("./brandyml");
 const { readFactPages, writeFacts } = require("./facts");
@@ -206,10 +206,12 @@ function withLogoColor(colors, logos) {
 }
 
 // The first screen at 2x, without what hideOverlays tells floats over it,
-// as a cookie bar, a chat bubble or a promo box.
-async function captureFirstScreen(cdp, dir) {
+// as a cookie bar, a chat bubble or a promo box. header: the page's header
+// was gone after the walk, so it can be again (see logos.js noteHeader).
+async function captureFirstScreen(cdp, dir, { header = false } = {}) {
   await cdp.send("Runtime.evaluate", { expression: "window.scrollTo({ top: 0, left: 0, behavior: 'instant' })" }).catch(() => {});
   await sleep(600);
+  if (header) await putHeaderBack(cdp);
   const m = await metrics(cdp);
   await hideOverlays(cdp, m.width, m.viewportHeight);
   const shot = await capture(cdp, 0, 0, m.width, m.viewportHeight, 2, false);
@@ -308,30 +310,41 @@ async function readPage(url, dir, log, { alsoNamed = "", facts = false, deeper =
     // hides whatever paints over a mark anyway.
     const content = await waitForContent(cdp);
     log("Reading the page");
+    await noteHeader(cdp);
     await walk(cdp);
     // Back at the top, headers swap their scrolled style and re-render.
     await sleep(1_000);
-    let m = await metrics(cdp);
+    let m;
+    let found;
+    let header = false;
+    const has = (where) => found.marks.some((mark) => mark.where === where);
     // The page is read from here: a style sheet, a script or data it gets
     // from now on takes back no loss for this read (see chrome.js markRead).
     // Marked after the walk and the pause after it, as what the page gets
     // during them is in the read, and before the look for its logos and
-    // colors, as what comes while the look takes in the page is not.
-    markRead(cdp.answer);
-    let found = await findLogos(cdp, pageUrl, m.width, m.height, alsoNamed);
+    // colors, as what comes while the look takes in the page is not. A header
+    // that is gone with its marks since the walk began is put back and looked
+    // for once more.
+    const look = async () => {
+      m = await metrics(cdp);
+      markRead(cdp.answer);
+      found = await findLogos(cdp, pageUrl, m.width, m.height, alsoNamed);
+      if (has("header") || !(await putHeaderBack(cdp))) return;
+      header = true;
+      markRead(cdp.answer);
+      found = await findLogos(cdp, pageUrl, m.width, m.height, alsoNamed);
+    };
+    await look();
     // A single-page app can still be drawing its header, and a lazy footer
     // logo loads only once the walk reaches it: when either one is missing,
     // give the page one more walk. The page is then read again, from its
     // logos and colors on, and what it got during the walk and the pause
     // after it is in that read.
-    const has = (where) => found.marks.some((mark) => mark.where === where);
     if (!(has("header") && has("footer")) && timeLeft() > 40_000) {
       await sleep(2_000);
       await walk(cdp);
       await sleep(1_000);
-      m = await metrics(cdp);
-      markRead(cdp.answer);
-      found = await findLogos(cdp, pageUrl, m.width, m.height, alsoNamed);
+      await look();
     }
     // Also a page that has moved on to such a page since it loaded.
     refuseOtherPage(cdp, url, pageUrl, found.challenge);
@@ -351,7 +364,7 @@ async function readPage(url, dir, log, { alsoNamed = "", facts = false, deeper =
       throw pageFailed(`${pageUrl} still shows no content after 30 s, so nothing was read. Try again, or check the page in a browser.`, "still shows no content after 30 s");
     }
     log("Taking the first screen");
-    const screenshots = await captureFirstScreen(cdp, dir);
+    const screenshots = await captureFirstScreen(cdp, dir, { header });
     refuseOtherPage(cdp, url, pageUrl, "");
     // A style sheet of the page whose connection was closed under the
     // browser leaves the page without the fonts and colors it sets, which no

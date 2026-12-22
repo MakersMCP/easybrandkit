@@ -9,7 +9,8 @@
 // mark is kept when it sits in the page header (the bar at the top) or the
 // page footer (the block that ends the page), inside a link to the home page,
 // or is named after the brand; customer, partner and payment strips are
-// skipped. Everything is read from one DOM snapshot, on a thread of its own
+// skipped, and so is a mark in a link to a social network or a store, which
+// is that one's icon. Everything is read from one DOM snapshot, on a thread of its own
 // (see findLogos): no extra request, no page JavaScript, until the marks are
 // cut out one by one. Once cut, a mark in the page body that sits on a picture
 // is dropped (an event's lockup over a photo), and a mark the page draws as
@@ -87,6 +88,20 @@ const SOCIAL_HOSTS = [
   [/^t\.me$/, "telegram"],
   [/^discord\.(gg|com)$/, "discord"],
 ];
+// Whose icon a mark in a link is, by the link's host: the stores and the
+// networks above, and more networks whose icons stand beside theirs.
+const ICON_HOSTS = [
+  ...SOCIAL_HOSTS,
+  [/^(apps|itunes)\.apple\.com$/, "appstore"],
+  [/^play\.google\.com$/, "googleplay"],
+  [/^(wa\.me|whatsapp\.com)$/, "whatsapp"],
+  [/^bsky\.app$/, "bluesky"],
+  [/^reddit\.com$/, "reddit"],
+  [/^snapchat\.com$/, "snapchat"],
+  [/^vimeo\.com$/, "vimeo"],
+  [/^twitch\.tv$/, "twitch"],
+  [/^xing\.com$/, "xing"],
+];
 
 function absoluteUrl(raw, base) {
   try {
@@ -159,6 +174,24 @@ function brandLink(raw, base) {
     if (pattern.test(host)) return { type, url: `https://${host}${page}` };
   }
   return null;
+}
+
+// The network or the store an address is on, or "". A share link, its home
+// page and a host of its own below the network's, as nl.linkedin.com, count
+// too, unlike for brandLink(): the network's icon goes with each of them.
+function iconHost(raw, base) {
+  let host = "";
+  try {
+    const url = new URL(String(raw || "").trim(), base);
+    if (/^https?:$/.test(url.protocol)) host = url.hostname.toLowerCase();
+  } catch {
+    // No address.
+  }
+  for (; host.includes("."); host = host.slice(host.indexOf(".") + 1)) {
+    const at = ICON_HOSTS.find(([pattern]) => pattern.test(host));
+    if (at) return at[1];
+  }
+  return "";
 }
 
 // The marks, the look and the links of the page as it stands, read from one
@@ -383,6 +416,9 @@ function readSnapshot({ snap, pageUrl, pageWidth, pageHeight, alsoNamed }) {
     const lower = text.toLowerCase();
     return brand.some((token) => lower.includes(token));
   });
+  // A site that is itself such a network links its own mark to itself.
+  const ownNetwork = iconHost(pageUrl);
+  const isIconLink = once((raw) => !["", ownNetwork].includes(iconHost(raw, base)));
   const candidates = [];
   names.forEach((name, i) => {
     const own = attrs(i);
@@ -406,6 +442,7 @@ function readSnapshot({ snap, pageUrl, pageWidth, pageHeight, alsoNamed }) {
     let where = "page";
     let homeLink = kind === "css" && name === "A" && isHomeHref(own.href);
     let linkLabels = null;
+    let icon = kind === "css" && name === "A" && isIconLink(own.href);
     let thirdParty = namedThirdParty(own) || thirdPartyPath(srcPath);
     for (let p = i, depth = 0; p >= 0 && depth < 60; p = parents[p], depth++) {
       if (p !== i) {
@@ -429,11 +466,15 @@ function readSnapshot({ snap, pageUrl, pageWidth, pageHeight, alsoNamed }) {
         if (names[p] === "A" && !linkLabels) {
           linkLabels = [a["aria-label"] || "", a.title || ""];
           homeLink = homeLink || isHomeHref(a.href);
+          icon = isIconLink(a.href);
         }
         if (depth < 8 && namedThirdParty(a)) thirdParty = true;
       }
     }
-    if (thirdParty) return;
+    // The icon of a network or a store, however its title or its link's
+    // names the brand: "Go to the LinkedIn page of Acme" made three such
+    // icons a hospital's logos.
+    if (thirdParty || icon) return;
 
     // The brand's name counts in what a reader is told (alt, title, label)
     // and in the file's name; class names often carry a site-wide prefix.
@@ -846,6 +887,62 @@ async function bringIntoView(cdp, mark) {
   }
   return (await metrics(cdp)).scrollY;
 }
+
+// A header that slides away as the page is scrolled down does not always come
+// back once it is at its top again: lumc.nl's stayed at top: -81px there for
+// the 4 s it was watched. So before the walk down the page (see kit.js) the
+// look of what holds the header's marks is noted, each mark's and that of
+// all around it up to the header, as the page shows them to someone who comes
+// to it, and where no mark is in the header after the walk, each of them
+// that looks otherwise is given that look back. Not the boxes that hold the
+// rest of the page too, taller than a header is (see readSnapshot): their
+// height grows as the page loads more. A logo that is still fading in as it is
+// noted is shown whole first, and what hides one that the page is yet to show
+// is not noted. It is kept in the kit's own world.
+const HEADER_LOOK = ["position", "top", "right", "bottom", "left", "margin-top", "display", "visibility", "opacity", "transform", "translate", "scale", "height", "max-height", "overflow-x", "overflow-y", "clip-path", "z-index"];
+const HEADER_MARKS = 1_000;
+const NOTE_HEADER = `(() => {
+  const says = (el, pattern) => ["class", "id"].some((name) => (el.getAttribute(name) || "").split(/\\s+/, 200).some((token) => token.length <= 100 && pattern.test(token)));
+  const isHeader = (el) => /^(header|nav)$/.test(el.localName) || /^(banner|navigation)$/i.test(el.getAttribute("role") || "") || says(el, ${HEADER_TOKEN});
+  const noted = new Map();
+  for (const mark of [...document.querySelectorAll("img, svg, [class*=logo i], [class*=brand i], [id*=logo i], [id*=brand i]")].slice(0, ${HEADER_MARKS})) {
+    const { width, height, top, bottom, left, right } = mark.getBoundingClientRect();
+    if (!(width >= 12 && height >= 10) || bottom <= 0 || top + scrollY > 520 || right <= 0 || left >= innerWidth) continue;
+    const around = [];
+    let header = false;
+    for (let el = mark; el && el !== document.body && el.getBoundingClientRect().height <= 400; el = el.parentElement) {
+      around.push(el);
+      header = header || isHeader(el);
+    }
+    if (!header) continue;
+    for (const el of around) {
+      if (noted.has(el)) continue;
+      for (const running of el.getAnimations()) if (running.effect && isFinite(running.effect.getComputedTiming().endTime)) running.finish();
+      const look = getComputedStyle(el);
+      noted.set(el, ${JSON.stringify(HEADER_LOOK)}.map((name) => [name, look.getPropertyValue(name)]).filter(([name, value]) => !["display none", "visibility hidden", "opacity 0"].includes(name + " " + value)));
+    }
+  }
+  globalThis.easybrandkitHeader = noted;
+})()`;
+const PUT_HEADER_BACK = `(() => {
+  const changed = [];
+  for (const [el, noted] of globalThis.easybrandkitHeader || []) {
+    const now = getComputedStyle(el);
+    const other = noted.filter(([name, was]) => now.getPropertyValue(name) !== was);
+    if (el.isConnected && other.length) changed.push([el, other]);
+  }
+  for (const [el, other] of changed) for (const [name, was] of [["transition", "none"], ["animation", "none"], ...other]) el.style.setProperty(name, was, "important");
+  return changed.length;
+})()`;
+// A page that does not answer in time, or has moved on, is read as it stands.
+const inHeader = (cdp, expression) =>
+  inOwnWorld(cdp, (contextId) => cdp.send("Runtime.evaluate", { expression, returnByValue: true, contextId }, 5_000)).then(
+    ({ result }) => (result && result.value) || 0,
+    () => 0,
+  );
+const noteHeader = (cdp) => inHeader(cdp, NOTE_HEADER);
+// How many of them were given their look back.
+const putHeaderBack = (cdp) => inHeader(cdp, PUT_HEADER_BACK);
 
 // What a vector may hold, and nothing else: the elements a drawing is made of,
 // the attributes they have, the names a style may set and the functions its
@@ -1758,4 +1855,4 @@ function groundOf(png, band, sides = { top: true, right: true, bottom: true, lef
   return { hex: "#" + middle.map((v) => v.toString(16).padStart(2, "0")).join(""), solid: near >= samples.length * 0.9 };
 }
 
-module.exports = { findLogos, readSnapshot, captureLogos, saveVector, readWords, brandLink, brandTokens, tagPng, logoInk, groundOf, CHALLENGE_TITLE, LOADED };
+module.exports = { findLogos, readSnapshot, noteHeader, putHeaderBack, captureLogos, saveVector, readWords, brandLink, brandTokens, tagPng, logoInk, groundOf, CHALLENGE_TITLE, LOADED };
