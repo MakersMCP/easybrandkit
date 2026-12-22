@@ -247,7 +247,12 @@ test("the hidden folder of a killed run, with something else in its place from a
   assert.deepEqual(await throughCalls({ ready, work: (dir) => sweep(dir, { dev: s.dev, uid: s.uid, mode: 0o700 }), holds: () => KEPT }), []);
 });
 
+// What SKILL.md quotes to the assistant that reads such a line.
+const SKILL = fs.readFileSync(path.join(__dirname, "..", "skills", "easybrandkit", "SKILL.md"), "utf8");
+const ANOTHER = "another folder came in its place while the run worked";
+
 test("the kit's own folder, with something else in its place from any call of a run on: nothing there is touched, and each file of the earlier kit is in its folder or in the hidden one there", async () => {
+  const told = new Set();
   for (const { link, open } of TWO) {
     const home = fs.mkdtempSync(path.join(root, "home-"));
     const [dir, mine] = [path.join(home, "kit"), path.join(home, "mine")];
@@ -261,10 +266,13 @@ test("the kit's own folder, with something else in its place from any call of a 
       assert.deepEqual(filesOf(change && !link ? dir : mine), before, `the user's folder, ${here}`);
       const there = Object.entries(filesOf(change ? seen.away : dir));
       for (const [file, words] of Object.entries(EARLIER)) assert.ok(there.some(([name, body]) => body === words && (name === file || name.endsWith(`/.earlier/${file}`))), `${file}, ${here}`);
+      told.add(String(seen.said));
       if (change && !link) fs.renameSync(dir, mine);
       for (const at of [dir, seen.away || dir]) fs.rmSync(at, { recursive: true, force: true });
     }
   }
+  assert.ok([...told].some((words) => words.includes(ANOTHER)), [...told].join("\n"));
+  assert.ok(SKILL.includes(`\`${ANOTHER}\``), ANOTHER);
 });
 
 // The folders of a run started in a project, with the kit in brand/acme there,
@@ -310,6 +318,7 @@ test("the folder a run was started in, with another one laid out the same in its
     }
     for (const words of [`Cannot write to ${KIT_AT}: ${MOVED}.`, `The new kit was not put in ${KIT_AT}: ${MOVED}. Nothing there was changed.`]) assert.ok(told.has(words), `${words}\n${[...told].join("\n")}`);
   }
+  assert.ok(SKILL.includes(`\`${MOVED}\``), MOVED);
 });
 
 // Of the calls of node:fs in after, those that make, move or remove something in
