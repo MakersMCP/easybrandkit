@@ -42,7 +42,7 @@ const { wholeOf } = require("./paths");
 const { guardFor, refusedAddresses, readUrl, notPublicByForm, interfacesUnread } = require("./address");
 const { moreFiles } = require("./programs");
 const { keepFonts, facesOf } = require("./fontfaces");
-const { line, unsigned, told } = require("./signed");
+const { line, unsigned, mistyped, told, runWith } = require("./signed");
 const { plainText, toJson, md, mdAddress, mdLine, fenceFor } = require("./text");
 const version = require("./version");
 
@@ -69,16 +69,17 @@ const otherKind = (text) => {
 };
 
 // "acme.com", "www.acme.com/pricing" and "https://acme.com" all mean a web
-// address; anything that is not http(s) is refused, and so is one the URL
-// parser here cannot read, as one whose host has a label of broken punycode
-// (see address.js readUrl). example: the run that the refusal of no address
+// address; anything that is not http(s) is refused, and so is one typed with a
+// slash or its colon short (signed.js mistyped), and one the URL parser here
+// cannot read, as one whose host has a label of broken punycode (see
+// readurl.js). example: the run that the refusal of no address
 // gives as an example, a command line by default, or the parameters' object
 // where the run came with them.
 function normalizeUrl(raw, { example = "easybrandkit acme.com" } = {}) {
   const text = String(raw || "").trim();
   if (!text) throw new Error(`Give a website address, for example: ${example}`);
   const whole = /^[a-z][a-z0-9+.-]*:\/\//i.test(text);
-  const url = whole || !otherKind(text) ? readUrl(whole ? text : `https://${text}`) : null;
+  const url = whole || !(otherKind(text) || mistyped(text)) ? readUrl(whole ? text : `https://${text}`) : null;
   if (!url || !/^https?:$/.test(url.protocol) || !url.hostname) throw new Error(`Not a web address: ${unsigned(text)}`);
   return url.href;
 }
@@ -646,14 +647,9 @@ function readAsHttps(message, asked) {
 // The address given and every other is told without a user name and a password
 // in it, in the lines of the log, in what a run throws and in the kit (see
 // signed.js).
-async function makeKit(rawUrl, options = {}) {
+function makeKit(rawUrl, options = {}) {
   const { log } = options;
-  try {
-    return await readBrand(rawUrl, { ...options, ...(log ? { log: (said) => log(line(said)) } : {}) });
-  } catch (err) {
-    if (err instanceof Error) for (const part of ["message", "stack"]) if (typeof err[part] === "string") err[part] = line(err[part]);
-    throw err;
-  }
+  return runWith([rawUrl, options.namedBy], () => readBrand(rawUrl, { ...options, ...(log ? { log: (said) => log(line(said)) } : {}) }));
 }
 
 async function readBrand(rawUrl, { dir, stores = true, facts = false, timeLimit = 120_000, namedBy = "", log = () => {} } = {}) {

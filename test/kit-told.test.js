@@ -7,9 +7,11 @@
 const assert = require("node:assert/strict");
 const dns = require("node:dns");
 const fs = require("node:fs");
+const http = require("node:http");
 const os = require("node:os");
 const path = require("node:path");
 const test = require("node:test");
+const { spawnSync } = require("node:child_process");
 const { makeKit, normalizeUrl } = require("../skills/easybrandkit/scripts/lib/kit");
 const { withoutUser, unsigned, unsignedIn, line, told } = require("../skills/easybrandkit/scripts/lib/signed");
 const { brandLink, findLogos } = require("../skills/easybrandkit/scripts/lib/logos");
@@ -20,7 +22,7 @@ const { readArgv, readObject, build } = require("../skills/easybrandkit/scripts/
 const { setTimeLimit } = require("../skills/easybrandkit/scripts/lib/time");
 const { noBrowserHere } = require("./temp-skip");
 const { withoutBusyNotes } = require("./busy-notes");
-const { serve, svg, pngOf, readPng } = require("./kit-helpers");
+const { CLI, serve, svg, pngOf, readPng } = require("./kit-helpers");
 const { storeAnswers } = require("./store-answers");
 const { blockFont } = require("./fixtures/font");
 
@@ -222,6 +224,13 @@ test("an address is told without the user name and the password in it: as an add
     () => build(readObject({ url: `https://${secret}@acme.example/${"a".repeat(9000)}` })),
     () => build(readObject({ url: "acme.com", "named-by": `https://${secret}@acme.example/${"a".repeat(9000)}` })),
   ]) assert.throws(refused, (err) => !/ann|s3cret/.test(err.message) && /acme\.example/.test(err.message));
+  // One given where a file's name is due.
+  for (const [given, quoted] of [["https://ann:s3cret@acme.example", "https://acme.example"], ["https://ann:s3/cret@acme.example", "https://...@acme.example"], ["https//ann:s3cret@acme.example", "...@acme.example"], ["https://ann:a,s3cret x@acme.example/", "https://acme.example/"], ["ann:s3cret@acme.example/", "...@acme.example/"]]) {
+    for (const args of [["--params", given], [`--params-once=${given}`]]) {
+      const run = spawnSync(process.execPath, [CLI, ...args], { encoding: "utf8", timeout: 60_000 });
+      assert.deepEqual([run.status, run.stderr], [2, `easybrandkit: Cannot read ${quoted}: no such file\n`]);
+    }
+  }
   const page = {
     url: "https://ann:s3%20cr@acme.example/",
     links: [{ url: "https://bob@other.example/a", from: "footer" }],
@@ -244,6 +253,11 @@ test("an address is told without the user name and the password in it: as an add
   assert.equal(at.url, "https://acme.example/");
   assert.equal(page.url, "https://ann:s3%20cr@acme.example/");
   assert.throws(() => normalizeUrl("https://ann:s3/cret@acme.example/"), { message: "Not a web address: https://...@acme.example/" });
+  // One typed with a slash or its colon short is no page of a host named http.
+  for (const [typed, quoted] of [["http:/ann:s3cret@acme.example/", "http:/...@acme.example/"], ["https:\\\\ann:s3cret@acme.example", "https:\\\\...@acme.example"], ["http//ann:s3cret@acme.example", "...@acme.example"], ["https/ann:s3cret@acme.example", "...@acme.example"], ["https:/acme.example", "https:/acme.example"]]) {
+    assert.throws(() => normalizeUrl(typed), { message: `Not a web address: ${quoted}` });
+  }
+  for (const [typed, read] of [["http.example/a", "https://http.example/a"], ["https.example", "https://https.example/"], ["http://http/a", "http://http/a"]]) assert.equal(normalizeUrl(typed), read);
 });
 
 test("a site that asks for a user name and a password is read with those in the address given, and no file, no line and no picture's words of the kit hold either", { skip: noBrowser }, async (t) => {
@@ -306,6 +320,49 @@ test("a site that asks for a user name and a password is read with those in the 
   const deep = await makeKit(`http://ann:s3%20cr%40t@${host}/pricing`, { dir: path.join(parent, "deep"), stores: false });
   assert.doesNotMatch(JSON.stringify(deep.kit), holds);
   assert.ok(deep.kit.notes.some((note) => note.includes(`${served.origin}/pricing`)), deep.kit.notes.join("\n"));
+});
+
+test("an address that shares another one is read, told and opened again as it was given, and a user name and a password with letters that end one there are told nowhere, however the page hands them on", { skip: noBrowser }, async (t) => {
+  const asked = [];
+  const known = `Basic ${Buffer.from("ann+x:p,w;a&b+c").toString("base64")}`;
+  const server = http.createServer((req, res) => {
+    if (req.headers.authorization !== known) return res.writeHead(401, { "www-authenticate": 'Basic realm="Acme"' }).end("no");
+    asked.push(req.url);
+    if (req.url.startsWith("/lost.css")) return res.destroy();
+    res.writeHead(200, { "content-type": "text/html; charset=utf-8" }).end(`<!doctype html><html><head><title>Acme</title></head><body><h1>Acme</h1><p>Body text of the page.</p>
+      <script>
+        const own = document.URL;
+        document.title = "Acme at " + own;
+        const form = new URLSearchParams({ of: own }).toString();
+        for (const of of ["of=" + encodeURIComponent(own), form, "of=" + encodeURIComponent(encodeURIComponent(own))]) document.head.append(Object.assign(document.createElement("link"), { rel: "stylesheet", href: "/lost.css?" + of }));
+        document.body.append(Object.assign(document.createElement("img"), { src: "http://10.0.0.1/a.png?" + form }));
+      </script></body></html>`);
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const parent = fs.mkdtempSync(path.join(path.resolve(os.tmpdir()), "easybrandkit-out-"));
+  t.after(() => {
+    server.closeAllConnections();
+    server.close();
+    fs.rmSync(parent, { recursive: true, force: true });
+  });
+  const bare = `http://127.0.0.1:${server.address().port}`;
+  const signed = bare.replace("//", "//ann+x:p,w;a&b+c@");
+  const shared = "/?text=https%3A%2F%2Facme.com%20by%20%40acme&via=@acme";
+  for (const [name, given] of [["given", `${signed}${shared}`], ["again", ""]]) {
+    const lines = [];
+    const dir = path.join(parent, name);
+    // Again from the address the first kit names, with the two put back.
+    const from = given || JSON.parse(fs.readFileSync(path.join(parent, "given", "brand.json"), "utf8")).url.replace("//", "//ann+x:p,w;a&b+c@");
+    asked.length = 0;
+    const { kit } = await makeKit(from, { dir, stores: false, log: (one) => lines.push(one) });
+    assert.equal(kit.url, `${bare}${shared}`);
+    assert.ok(asked.includes(shared), asked.join("\n"));
+    assert.ok(lines.includes(`Opening ${bare}${shared}`), lines.join("\n"));
+    const notes = kit.notes.join("\n");
+    for (const of of [encodeURIComponent(`${bare}${shared}`), encodeURIComponent(encodeURIComponent(`${bare}${shared}`))]) assert.ok(notes.includes(`/lost.css?of=${of}`), `${of}\n${notes}`);
+    const names = fs.readdirSync(dir, { recursive: true }).map(String);
+    for (const [what, text] of [["the names", names.join("\n")], ["the lines", lines.join("\n")], ["the kit", JSON.stringify(kit)], ...["brand.json", "BRAND.md", "_brand.yml"].map((file) => [file, fs.readFileSync(path.join(dir, file), "utf8")])]) assert.doesNotMatch(text, /ann(?:\+|%)|p(?:,|%(?:25)*2C)w|b(?:\+|%(?:25)*2B)c/i, `${name}: ${what}`);
+  }
 });
 
 test("a page that gives its own address as its name, or hands it on in another address, percent coded, is told without the user name and the password there too, on the card as well, and so is one the site itself led to with two of its own, and one a note or a reason names", { skip: noBrowser }, async (t) => {

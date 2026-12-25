@@ -50,6 +50,27 @@ async function withTab(t, work) {
   await work({ cdp, ask, show: async (html) => ((shown = html), navigate(cdp, `${origin}/`)) });
 }
 
+// The ids of the elements hidden, those in an open shadow root too.
+const HIDDEN = `(() => {
+  const all = (root) => [...root.querySelectorAll("*")].flatMap((el) => [el, ...(el.shadowRoot ? all(el.shadowRoot) : [])]);
+  return all(document).filter((el) => el.id && getComputedStyle(el).display === "none").map((el) => el.id).join(", ");
+})()`;
+
+// Text at the left of the page from its top on, a picture of a size, what a <footer> and the like
+// at the foot says, and boxes in a component.
+const lines = (words) => `<main style="padding:0 40px"><h1>${words}</h1>${`<p>${`${words}, `.repeat(4)}</p>`.repeat(20)}</main>`;
+const picture = (width, height) => `<svg width="${width}" height="${height}" style="display:block"><rect width="100%" height="100%" fill="#888"/></svg>`;
+const foot = (tag, names, inner) => `${lines("Some words that stand on the page")}<${tag} id="bar" class="pin ${names}" style="left:0;right:0;bottom:0;height:100px;background:#111;color:#fff">${inner}</${tag}>`;
+const component = (inner) => `<x-box></x-box><script>document.querySelector("x-box").attachShadow({ mode: "open" }).innerHTML = ${JSON.stringify(inner)}</script>`;
+const LINES = lines("Some words that stand on the page");
+const BLUR = '<div id="wall" style="position:fixed;inset:0;backdrop-filter:blur(8px)"></div>';
+// Two drawn shapes, each far smaller than the screen.
+const SHAPES = `<div style="position:absolute;left:160px;top:90px">${picture(480, 390)}</div><div style="position:absolute;left:960px;top:390px">${picture(480, 390)}</div>`;
+const popup = (place, inner = "Join our newsletter <button>x</button>") => `<div id="popup" style="position:fixed;background:#c00;${place}">${inner}</div>`;
+const NEAR_TOP = "left:50%;margin-left:-220px;top:60px;width:440px;height:360px";
+const GLASS = "background:rgba(255,255,255,.6);backdrop-filter:blur(9px)";
+const CALL = '<a id="call" class="pin" href="/start" style="right:24px;top:24px;width:160px;height:40px;background:#f50">Start a project</a>';
+
 // Each row: what is pinned, the page, and the ids of what is hidden for the
 // first screen. All else that has an id stays.
 const PINNED = {
@@ -71,6 +92,27 @@ const PINNED = {
     ["one kept ready unseen", `${PAGE}<div id="ready" class="all" style="opacity:0"><p>Join our list</p></div>`, "ready"],
     ["a wall over slides, called as they are", `<div class="all slide" style="background:#a00"><h2>One</h2></div><div class="all slide" style="background:#0a0"><h2>Two</h2><p>Two</p></div><div id="wall" class="all" style="background:rgba(0,0,0,.5)"></div>`, "wall"],
     ["a note over an app's own box", `<div id="app" class="all" style="overflow:auto">${TOP}${MORE}</div><div id="note" class="pin" style="right:20px;bottom:20px;width:300px;height:80px;background:#c00">We use cookies</div>`, "note"],
+    ["a popup near the top, whose middle is over no line's middle, and a wall behind it that only blurs", `${LINES}${BLUR}${popup(NEAR_TOP)}`, "wall, popup"],
+    ["the same in a component, over German", `${lines("Wir bauen Häuser für Familien")}${component(BLUR + popup("left:300px;top:60px;width:440px;height:360px", "Newsletter abonnieren <button>OK</button>"))}`, "wall, popup"],
+    ["a wall that only blurs over a heading alone", `<h1>Acme</h1>${BLUR}`, "wall"],
+    ["a wall that only blurs over a picture of the whole screen with a heading on it", `${picture(1600, 900)}<h1 style="position:absolute;left:40px;top:500px">Acme</h1>${BLUR}`, "wall"],
+    ["the same over small pictures alone, with a popup and with the page's own header over it", `<header id="head" class="pin" style="z-index:9;left:0;right:0;top:0;height:60px;background:#fff">${LOGO}<a href="/a">Pricing</a></header>${SHAPES}${BLUR}${popup(NEAR_TOP)}`, "wall, popup"],
+    ["a popup half off the screen at its top", `${LINES}${popup("left:400px;top:-80px;width:440px;height:360px")}`, "popup"],
+    ["a popup over a corner of a picture", `<div style="padding:60px 40px">${picture(500, 400)}</div>${popup("left:380px;top:110px;width:440px;height:360px")}`, "popup"],
+    ["a popup of glass over text", `${LINES}<div id="popup" class="pin" style="${NEAR_TOP};backdrop-filter:blur(20px)">Join us</div>`, "popup"],
+    ["a popup before a wall, where the page is blank", `<h1>Acme</h1><div id="wall" class="all" style="background:rgba(0,0,0,.5)"></div>${popup("left:900px;top:60px;width:440px;height:360px")}`, "wall, popup"],
+    ["an offer as low as a header, over the first lines", `${LINES}${popup("left:200px;top:100px;width:600px;height:60px", '20% off <button style="backdrop-filter:blur(2px)">x</button>')}`, "popup"],
+    ["words with no ground of their own, over the heading", `${LINES}<div id="offer" class="pin" style="left:40px;top:30px">20% off everything today</div>`, "offer"],
+    ["a strip of glass at the top that asks about cookies, over text", `${LINES}<div id="bar" class="pin" style="left:100px;right:100px;top:24px;height:64px;${GLASS}">We use cookies to improve the site. <button>OK</button></div>`, "bar"],
+    ["a cookie bar in a <footer>, its class one word", foot("footer", "cookiebanner", "Tracking <button>OK</button>"), "bar"],
+    ["one in a <nav> called consentbar", foot("nav", "consentbar", "Tracking <button>OK</button>"), "bar"],
+    ["one called privacy-notice", foot("footer", "privacy-notice", "We value your privacy <button>OK</button>"), "bar"],
+    ["one called siteCookieBar", foot("footer", "siteCookieBar", "Tracking <button>OK</button>"), "bar"],
+    ["one by its words", foot("footer", "", "<p><span>This site uses </span><strong>cookies</strong></p><button><span>Accept</span></button>"), "bar"],
+    ["one by its words in German, cookies in a link of the sentence", foot("footer", "", 'Wir verwenden <a href="/c">Cookies</a>, um die Seite zu verbessern. <button>Einverstanden</button>'), "bar"],
+    ["one by its words in Turkish", foot("footer", "", '<p>ÇEREZLER KULLANIYORUZ. <a href="/c">Çerez politikası</a></p><button>Kabul et</button>'), "bar"],
+    ["one by its words in Japanese, a link for its button", foot("footer", "", '当サイトはクッキーを使用しています。<a href="#">同意する</a>'), "bar"],
+    ["one by its words in a <header> of a component", `${LINES}${component('<header id="bar" style="position:fixed;left:0;right:0;bottom:0;height:100px">We use cookies <button>OK</button></header>')}`, "bar"],
   ],
   "what the page pins of its own": [
     ["a side of a split screen", `<div id="side" class="pin" style="left:0;top:0;bottom:0;width:40%;background:#0b3d91"><h1>We build houses</h1><a href="/call">Call us</a></div><main style="margin-left:40%"><h2>Our work</h2>${MORE}</main>`, ""],
@@ -86,10 +128,34 @@ const PINNED = {
     ["a film behind the page, by its place", `<div id="film" class="all" style="background:#0b3d91"><p>One</p><p>Two</p></div><main style="position:relative">${TOP}${MORE}</main>`, ""],
     ["a film behind the page, by its z-index", `${TOP}${MORE}<div id="film" class="all" style="z-index:-1;background:#0b3d91"><p>One</p><p>Two</p></div>`, ""],
     ["a page pinned in place under a dialog", `<div id="wall" class="all" style="background:rgba(0,0,0,.5)">${DIALOG}</div>${TOP}${MORE}`, "wall", "body{position:fixed;inset:0;overflow:hidden}"],
+    ["an app's box beside a bar whose long labels are cut off", `<div style="position:absolute;left:0;top:0;width:240px;height:900px;overflow:hidden;white-space:nowrap">${"<p>A very long label that goes on under the pane of the app</p>".repeat(9)}</div><div id="app" class="pin" style="left:240px;top:0;right:0;bottom:0;overflow:auto;background:#fff">${LINES}</div>`, ""],
+    ["a sheet of glass over drawn shapes, a background with the page's words over it", `${SHAPES}${BLUR}<div style="position:relative">${LINES}</div>`, ""],
+    ["the same, the shapes pinned too", `<div id="shapes" class="all">${SHAPES}</div>${BLUR}<div style="position:relative">${LINES}</div>`, ""],
+    ["an app's box of glass over a wallpaper", `${picture(1600, 900)}<div id="app" class="all" style="overflow:auto;backdrop-filter:blur(20px)">${LINES}</div>`, ""],
+    ["a side of a split screen beside pictures that are cut off", `<div id="side" class="pin" style="left:0;top:0;bottom:0;width:38%;background:#0b3d91"><h1>We build houses</h1></div><main style="margin-left:38%;overflow:hidden"><div style="width:3000px;transform:translateX(-900px);display:flex">${picture(500, 400).repeat(6)}</div></main>`, ""],
+    ["a panel over a map of the whole screen", `${picture(1600, 900)}<div id="panel" class="pin" style="left:16px;top:16px;width:380px;height:600px;background:#fff">Search a place</div>`, ""],
+    ["a button beside the menu, over a banner", `${picture(1600, 400)}${CALL}${MORE}`, ""],
+    ["a button beside the menu, over the blank upper edge of large letters", `<h1 style="margin:44px 0 0;font:300px/1 sans-serif;white-space:nowrap">ACMEACME</h1>${CALL}${MORE}`, ""],
+    ["a button beside the menu, over a search kept hidden", `<div style="position:absolute;left:0;top:20px;width:1600px;visibility:hidden">${"What are you looking for ".repeat(9)}</div>${CALL}${TOP}${MORE}`, ""],
+    ["a see-through bar under a line of news, over a banner", `<div style="height:40px">Free shipping</div>${picture(1600, 400)}<div id="menu" class="pin" style="left:0;right:0;top:40px;height:70px;background:rgba(0,0,0,.3)">${LOGO}</div>${MORE}`, ""],
+    ["a header of glass, text under it", `${LINES}<header id="bar" class="pin" style="left:0;right:0;top:0;height:70px;${GLASS}">${LOGO}</header>`, ""],
+    ["a header of glass that floats and is no <header>, a menu kept hidden in it", `${LINES}<div id="bar" class="pin" style="left:20px;right:20px;top:24px;height:64px;${GLASS}">${LOGO}<div style="position:absolute;top:64px;left:0;right:0;height:400px;background:#fff;visibility:hidden"><p>Shoes</p></div></div>`, ""],
+    ["one whose glass is drawn before it", `${LINES}<div id="bar" class="pin glass" style="left:100px;right:100px;top:24px;height:64px">${LOGO}<a href="/a">Work</a></div>`, "", `.glass::before{content:"";position:absolute;inset:0;z-index:-1;${GLASS}}`],
+    ["one of three pieces of glass", `${LINES}<div id="bar" class="pin" style="left:20px;right:20px;top:24px;display:flex;justify-content:space-between">${["Acme", "Shop", "Start"].map((word) => `<div style="padding:14px;${GLASS}"><a href="/x">${word}</a></div>`).join("")}</div>`, ""],
+    ["a layer over the page that blurs by 0 px", `${LINES}<div id="layer" class="all" style="backdrop-filter:blur(0px)"></div>`, ""],
+    ["a plain <footer> at the foot, a link Cookies and a button in it", foot("footer", "", '© 2026 Acme <a href="/p">Privacy</a> <a href="/c">Cookies</a> <button>English</button>'), ""],
+    ["one of Privacy and Cookies", foot("footer", "", '<a href="/p">Privacy</a> and <a href="/c">Cookies</a> <button>Top</button>'), ""],
+    ["one with a button Cookie settings", foot("footer", "", '<a href="/p">Privacy</a> <button>Cookie settings</button>'), ""],
+    ["one in Turkish", foot("footer", "", '<ul><li><a href="/g">Gizlilik</a></li><li><a href="/c">Çerezler</a></li></ul><button>Yukarı</button>'), ""],
+    ["one in Japanese", foot("footer", "", '<a href="/p">プライバシー</a>・<a href="/c">Cookieの設定</a>・<a href="/t">利用規約</a> <button>上へ</button>'), ""],
+    ["one that sets no cookies and has no button", foot("footer", "", 'We set no cookies. <a href="/a">Shop</a>'), ""],
+    ["one of many links that speaks of cookies", foot("footer", "", `${["Shop", "Work", "Team", "Terms", "Help"].map((word) => `<a href="/x">${word}</a>`).join(" ")} We set no cookies. <button>Subscribe</button>`), ""],
+    ["a tab bar in a <nav> called has-cookiebar", foot("nav", "has-cookiebar", '<a href="/a">Home</a> <button>Search</button>'), ""],
   ],
 };
 
-test("a page's first screen is without what lies over it, a consent wall on a page of few words too, and with what the page pins of its own: a side of a split screen, a button beside the menu, a header in a layer over the page, slides and an app's own box", { skip: noBrowser }, async (t) => {
+test("a page's first screen is without what lies over it, a consent wall on a page of few words too, and with what the page pins of its own: a side of a split screen, a button beside the menu, a header in a layer over the page, one of glass, slides and an app's own box", { skip: noBrowser }, async (t) => {
+  setTimeLimit(240_000);
   await withTab(t, async ({ cdp, ask, show }) => {
     const wrong = [];
     for (const [kind, rows] of Object.entries(PINNED)) {
@@ -97,7 +163,7 @@ test("a page's first screen is without what lies over it, a consent wall on a pa
         await show(page(body, style));
         const { width, viewportHeight } = await metrics(cdp);
         await hideOverlays(cdp, width, viewportHeight);
-        const hidden = await ask('[...document.querySelectorAll("[id]")].filter((el) => getComputedStyle(el).display === "none").map((el) => el.id).join(", ")');
+        const hidden = await ask(HIDDEN);
         if (hidden !== wanted) wrong.push(`${kind}, ${what}: ${hidden || "nothing"} hidden instead of ${wanted || "nothing"}`);
       }
     }
@@ -142,6 +208,21 @@ test("a page of one screen under a wall of another color has its own ground and 
     const { brand } = await findLogos(cdp, "https://acme.test/", width, height, "Acme", viewportHeight);
     assert.equal(brand.background, "#ffffff");
     assert.ok(!brand.colors.some(({ hex }) => hex === "#7c3aed"), JSON.stringify(brand.colors));
+  });
+});
+
+test("a popup near the top and a cookie bar in a <footer>, neither told as one, give the brand no color and no font", { skip: noBrowser }, async (t) => {
+  const button = (color) => `<button style="width:160px;height:44px;border:0;background:${color};color:#fff">OK</button>`;
+  const bar = foot("footer", "", `<p>This site uses cookies</p>${button("rgb(0,170,255)")}`);
+  const offer = popup(NEAR_TOP, `<h2 style="font-family:Georgia">Join our newsletter</h2>${button("rgb(255,0,170)")}`);
+  await withTab(t, async ({ cdp, show }) => {
+    await show(page(`${bar}<a href="/start" style="width:160px;height:44px;background:rgb(234,88,12);color:#fff">Start now</a>${BLUR}${offer}`, "h1{font-family:Verdana}"));
+    const { width, height, viewportHeight } = await metrics(cdp);
+    const { brand } = await findLogos(cdp, "https://acme.test/", width, height, "Acme", viewportHeight);
+    const colors = brand.colors.map(({ hex }) => hex);
+    assert.ok(colors.includes("#ea580c"), `the page's own: ${colors}`);
+    for (const other of ["#ff00aa", "#00aaff", "#cc0000", "#111111"]) assert.ok(!colors.includes(other), `${other} of what lies over it: ${colors}`);
+    assert.ok(!JSON.stringify(brand.fonts).includes("Georgia"), JSON.stringify(brand.fonts));
   });
 });
 

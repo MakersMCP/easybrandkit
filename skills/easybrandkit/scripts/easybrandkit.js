@@ -17,7 +17,7 @@ const fs = require("fs");
 const os = require("os");
 const path = require("path");
 const { makeKit, normalizeUrl } = require("./lib/kit");
-const { unsigned, unsignedIn } = require("./lib/signed");
+const { unsigned, unsignedIn, refusalTold } = require("./lib/signed");
 const { factsNotes } = require("./lib/facts");
 const { OUT_ROOM, OUT_MOST, discardRuns, savedRuns } = require("./lib/run");
 const { defaultFolder, folderRefused } = require("./lib/folder");
@@ -514,6 +514,9 @@ async function main() {
     // setting no run can use (held()) are refused as a run that failed is,
     // with exit 1 and its one line, no usage after it.
     const failed = err.exitCode === 1;
+    // Without the user name and the password of an address given where a
+    // file's name was due, which lib/params.js repeats.
+    err.message = refusalTold(err.message, argv);
     if (json) process.stdout.write((failed ? JSON.stringify({ ok: false, error: oneLine(err.message).trim() }) : toJson({ ok: false, error: err.message })) + "\n");
     process.stderr.write(params || failed ? `easybrandkit: ${oneLine(err.message).trim()}\n` : `easybrandkit: ${oneLine(err.message)}\n\n${USAGE}\n`);
     // Ended by its exit code once all of it is written, not by

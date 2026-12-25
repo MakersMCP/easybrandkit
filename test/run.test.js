@@ -1095,12 +1095,18 @@ test("a lock is live while its process runs or, from another machine, for two mi
 
 test("a run that was killed is over where no process takes it up, though its number still answers: its lock holds nothing, and its part folder goes", { skip: process.platform !== "linux" && "reads /proc", timeout: 60_000 }, async (t) => {
   // What the shell turns into never asks for the child it started, and
-  // neither does the first process of many a container.
-  const keeper = spawn("/bin/sh", ["-c", "sleep 0 & echo $!; exec sleep 60"], { stdio: ["ignore", "pipe", "ignore"] });
+  // neither does the first process of many a container. The shell itself
+  // does, before its next words, so the child is ended once it has turned.
+  const keeper = spawn("/bin/sh", ["-c", "sleep 60 & echo $!; exec sleep 60"], { stdio: ["ignore", "pipe", "ignore"] });
   t.after(() => keeper.kill("SIGKILL"));
   const pid = Number(await new Promise((resolve) => keeper.stdout.once("data", resolve)));
-  const state = () => /\) (\S)/.exec(fs.readFileSync(`/proc/${pid}/stat`, "latin1"))[1];
-  for (const began = Date.now(); state() !== "Z"; await new Promise((resolve) => setTimeout(resolve, 5))) assert.ok(Date.now() - began < 40_000, `the child is ${state()}`);
+  const told = (of, file) => fs.readFileSync(`/proc/${of}/${file}`, "latin1");
+  const until = async (what, holds) => {
+    for (const began = Date.now(); !holds(); await new Promise((resolve) => setTimeout(resolve, 5))) assert.ok(Date.now() - began < 40_000, what);
+  };
+  await until("the shell turns into the other program", () => told(keeper.pid, "cmdline").startsWith("sleep"));
+  process.kill(pid, "SIGKILL");
+  await until("the child ends", () => /\) Z/.test(told(pid, "stat")));
   process.kill(pid, 0);
   const parent = tempParent(t);
   const dir = path.join(parent, "kit");
