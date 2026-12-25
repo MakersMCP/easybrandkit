@@ -398,9 +398,11 @@ test("the logo in a link home is the header's where nothing around it says heade
     ["a canvas", { top: header(anchor("/", '<canvas width="68" height="57"></canvas>', 'aria-label="Acme" style="display:inline-block;width:68px;height:57px"')) }, ["header css 68x57"]],
     ["a background beside other words", { top: header(`<a href="/" style="display:inline-block;width:132px;height:30px;background:${DOT}">See what is new</a>`) }, []],
     ["a gradient", { top: header(styled("background:linear-gradient(red,blue)")) }, []],
-    // bombas.com: a glyph of an icon font, which stands in no alphabet.
-    ["a glyph", { top: `<style>.g::before{content:"\\e901";display:block;width:107px;height:22px}</style>${header(anchor("/", '<span class="g" style="display:block"></span>', 'aria-label="Acme" style="display:inline-block;width:107px;height:22px"'))}` }, ["header css 107x22"]],
-    ["a glyph as text", { top: header(anchor("/", '<i style="font:20px/22px monospace">&#xe901;</i>', 'aria-label="Acme" style="display:inline-block;width:107px;height:22px"')) }, ["header css 107x22"]],
+    // bombas.com: a glyph of an icon font, which stands in no alphabet. No font
+    // here has it, and the box drawn for it is as wide as the font makes it: at
+    // 16 px under the 12 of a sign on Ubuntu 22.04, so it is set large.
+    ["a glyph", { top: `<style>.g::before{content:"\\e901";display:block;width:107px;height:22px;font:40px/22px monospace}</style>${header(anchor("/", '<span class="g" style="display:block"></span>', 'aria-label="Acme" style="display:inline-block;width:107px;height:22px"'))}` }, ["header css 107x22"]],
+    ["a glyph as text", { top: header(anchor("/", '<i style="font:40px/22px monospace">&#xe901;</i>', 'aria-label="Acme" style="display:inline-block;width:107px;height:22px"')) }, ["header css 107x22"]],
     ["a letter", { top: header(anchor("/", '<i style="font:20px/22px monospace">A</i>', 'aria-label="Acme" style="display:inline-block;width:107px;height:22px"')) }, []],
     ["a background beside a drawn logo", { top: header(styled(`background:${DOT}`) + anchor("/", logo)) }, ["header svg 160x20"]],
   ]);
