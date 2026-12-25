@@ -249,6 +249,11 @@ test("the purity fixture outlives a load that ends the process, and says so, and
   assert.deepEqual(clean.build.outcomes, [{ taken: '{"pure":true}' }, { taken: '{"pure":true}' }]);
 });
 
+test("the fixture's report comes whole, however long it is", () => {
+  const long = purity(kitWith("long", "", ['"x".repeat(600000)']), [{ argv: ["0"] }]);
+  assert.equal(long.build.outcomes[0].taken.length, 600002);
+});
+
 // The command line a call's object stands for: the address, then each
 // option as its flag and its value as text, a switch as its flag alone.
 const argvOf = (object) => Object.entries(object).flatMap(([name, value]) => (name === "url" ? [String(value)] : value === true ? [`--${name}`] : value === false ? [] : [`--${name}`, String(value)]));
