@@ -636,12 +636,22 @@ test("an http address given on a name the browser takes only over https, as ever
   await once(server, "listening");
   t.after(() => server.close());
   const port = server.address().port;
+  // Chrome goes by the list of such names it was built with for ten weeks. An
+  // older one asks for the page over http, which this server tells by its first
+  // bytes, so there is nothing of the kit to test. GitHub's is never that old.
+  let overHttp = false;
+  server.on("tlsClientError", (err) => { overHttp = overHttp || err.code === "ERR_SSL_HTTP_REQUEST"; });
   // The browser takes the certificate as a machine that trusts it would.
   useRelay(t, parent, {}, ["--ignore-certificate-errors"]);
   await dialHere(t, () => null, /^myapp\.dev$/);
   t.mock.method(dns.promises, "lookup", async (host) => [{ address: host === "myapp.dev" ? "127.0.0.1" : "93.184.216.34", family: 4 }]);
   const given = `http://myapp.dev:${port}/`;
-  const { kit } = await makeKit(given, { dir: path.join(parent, "kit"), stores: false });
+  const read = await makeKit(given, { dir: path.join(parent, "kit"), stores: false }).catch((err) => {
+    if (overHttp && !process.env.CI) return null;
+    throw err;
+  });
+  if (!read) return t.skip("this browser was built more than ten weeks ago and no longer goes by its list of the names that are https alone");
+  const { kit } = read;
   assert.equal(kit.url, `https://myapp.dev:${port}/`);
   assert.deepEqual(kit.logos.map((logo) => logo.file), ["logo-01.png"]);
   assert.ok(asked.includes(`myapp.dev:${port}/`), asked.join(" "));
@@ -786,9 +796,9 @@ test("a page that gives no answer in its time, or to which the browser makes no 
   const late = () => {
     throw Object.assign(new Error("Page.navigate timed out"), { timedOut: true });
   };
-  await assert.rejects(navigate(tab(late), "http://acme.test/"), (err) => err.silent === "did not answer in 30 s" && err.message === "http://acme.test/ did not answer in 30 s, so no kit was made. The site may be down or slow: try again later.");
+  await assert.rejects(navigate(tab(late), "http://acme.test/"), (err) => err.silent === "did not answer in 30 s" && err.message === "http://acme.test/ did not answer in 30 s, so no kit was made. The site may be down or slow, or this computer busy: try again later.");
   const hop = "http://shop.acme.test/";
-  await assert.rejects(navigate(tab(late, hop), "http://acme.test/"), (err) => !err.silent && err.pageFailed === `led to ${hop}, which did not answer` && err.message === `http://acme.test/ led to ${hop}, which did not answer in 30 s, so no kit was made. The site may be down or slow: try again later.`);
+  await assert.rejects(navigate(tab(late, hop), "http://acme.test/"), (err) => !err.silent && err.pageFailed === `led to ${hop}, which did not answer` && err.message === `http://acme.test/ led to ${hop}, which did not answer in 30 s, so no kit was made. The site may be down or slow, or this computer busy: try again later.`);
   for (const errorText of ["net::ERR_CONNECTION_REFUSED", "net::ERR_CONNECTION_RESET", "net::ERR_CONNECTION_CLOSED", "net::ERR_CONNECTION_ABORTED", "net::ERR_CONNECTION_FAILED", "net::ERR_CONNECTION_TIMED_OUT", "net::ERR_TIMED_OUT", "net::ERR_EMPTY_RESPONSE"]) {
     await assert.rejects(navigate(tab(() => ({ errorText })), "http://acme.test/"), (err) => err.silent === `could not be opened (${errorText})` && err.message === `Could not open http://acme.test/: ${errorText}`, errorText);
     await assert.rejects(navigate(tab(() => ({ errorText }), hop), "http://acme.test/"), (err) => !err.silent && err.pageFailed === `led to ${hop}, which could not be opened (${errorText})` && err.message === `http://acme.test/ led to ${hop}, which could not be opened (${errorText}), so no kit was made.`, `${errorText} after a redirect`);
@@ -1115,7 +1125,7 @@ test("a page asked for once more that fails again is told in the words a first f
   assert.ok(Math.abs(timed.given[1] - 8_000) < 1_000, `${timed.given[1]} ms for the second try`);
   await timed.noAnswer();
   const { error } = await timed.outcome;
-  assert.equal(error.message, `${address} did not answer in 8 s, so no kit was made. The site may be down or slow: try again later.`);
+  assert.equal(error.message, `${address} did not answer in 8 s, so no kit was made. The site may be down or slow, or this computer busy: try again later.`);
   assert.equal(error.silent, "did not answer in 8 s");
   // With the run's time used up when the first try ends, there is no second,
   // and the first failure is told.
@@ -1130,7 +1140,7 @@ test("a page asked for once more that fails again is told in the words a first f
   const slow = (await openingTab(address)).open();
   await slow.noAnswer();
   assert.deepEqual(slow.sent, ["Page.navigate"]);
-  assert.equal((await slow.outcome).error.message, `${address} did not answer in 30 s, so no kit was made. The site may be down or slow: try again later.`);
+  assert.equal((await slow.outcome).error.message, `${address} did not answer in 30 s, so no kit was made. The site may be down or slow, or this computer busy: try again later.`);
 });
 
 // Where the kit's own rule or proxy ended the request, the browser's answer

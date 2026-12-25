@@ -17,6 +17,7 @@ const fs = require("fs");
 const os = require("os");
 const path = require("path");
 const { makeKit, normalizeUrl } = require("./lib/kit");
+const { unsigned, unsignedIn } = require("./lib/signed");
 const { factsNotes } = require("./lib/facts");
 const { OUT_ROOM, OUT_MOST, discardRuns, savedRuns } = require("./lib/run");
 const { defaultFolder, folderRefused } = require("./lib/folder");
@@ -68,6 +69,10 @@ and a value of another kind are refused with exit code 2. stdin is read to
 its end within 120 s and 64 MiB, and never from a terminal; a file only as a
 regular file of 64 MiB at most, not a link, owned by the user who runs
 easybrandkit.
+
+An address with a user name and a password in it, as
+https://name:password@acme.com, is read with both, and told without them in
+every file of the kit and every line printed.
 
 An address of more than 8192 bytes is refused before any work, from the
 parameters and the command line alike, and so is a folder, given or by
@@ -206,7 +211,7 @@ function readArgv(argv) {
     } else if (arg.startsWith("--timeout=")) {
       r.raw.set("timeout", arg.slice(10));
       r.given.push("--timeout");
-    } else if (arg.startsWith("-")) throw new Error(`Unknown option: ${cut(arg)}`);
+    } else if (arg.startsWith("-")) throw new Error(`Unknown option: ${cut(unsignedIn(arg))}`);
     else r.inputs.push(arg);
   }
   return r;
@@ -218,15 +223,16 @@ function readArgv(argv) {
 const MEMBERS = new Map([["url", "url"], ...VALUED_NAMES.map((name) => [name, "valued"]), ...SWITCH_NAMES.map((name) => [name, "switch"])]);
 
 // A value of the parameters as a message shows it: as JSON writes it, a
-// number as JavaScript writes it, cut.
-const shown = (value) => (typeof value === "number" ? cut(String(value), 60) : cutJson(value, 60));
+// number as JavaScript writes it, cut, and an address in it without its user
+// name and password, taken out before the cut, which can fall before the @.
+const shown = (value) => (typeof value === "number" ? cut(String(value), 60) : cut(unsignedIn(cutJson(value, 400)), 60));
 
 function readObject(object) {
   const r = record("params");
   for (const [name, value] of Object.entries(object)) {
     if (name === "help" || name === "version") throw new Error(`--${name} is not an option of the parameters; see easybrandkit --${name}`);
     const kind = MEMBERS.get(name);
-    if (!kind) throw new Error(/^-/.test(name) ? `Unknown option: ${cut(name)}; the parameters name each option by its flag without the two dashes` : `Unknown option: --${cut(name)}`);
+    if (!kind) throw new Error(/^-/.test(name) ? `Unknown option: ${cut(unsignedIn(name))}; the parameters name each option by its flag without the two dashes` : `Unknown option: --${cut(unsignedIn(name))}`);
     const label = kind === "url" ? name : `--${name}`;
     // A NUL ends a name for the system and is in no address or value.
     if (typeof value === "string" && value.includes("\0")) throw new Error(`${label} holds a NUL character, which no address, no folder's name and no option's value holds`);
@@ -261,8 +267,8 @@ function build(r) {
   const rest = r.inputs;
   // Bounded before any work, and before any address is parsed.
   const bytes = (value) => Buffer.byteLength(String(value));
-  for (const input of rest) if (bytes(input) > ADDRESS_MOST) throw new Error(`The address given is ${bytes(input)} bytes, longer than the ${ADDRESS_MOST} easybrandkit reads: ${cut(input)}`);
-  if (raw["named-by"] !== undefined && bytes(raw["named-by"]) > ADDRESS_MOST) throw new Error(`--named-by takes a web address, and was given ${bytes(raw["named-by"])} bytes, longer than the ${ADDRESS_MOST} easybrandkit reads: ${cut(raw["named-by"])}`);
+  for (const input of rest) if (bytes(input) > ADDRESS_MOST) throw new Error(`The address given is ${bytes(input)} bytes, longer than the ${ADDRESS_MOST} easybrandkit reads: ${cut(unsigned(input))}`);
+  if (raw["named-by"] !== undefined && bytes(raw["named-by"]) > ADDRESS_MOST) throw new Error(`--named-by takes a web address, and was given ${bytes(raw["named-by"])} bytes, longer than the ${ADDRESS_MOST} easybrandkit reads: ${cut(unsigned(raw["named-by"]))}`);
   // By the text of the path alone, as build() looks at no folder, that the
   // run was started in among them: held() judges the whole path.
   const long = raw.out === undefined ? null : folderRefused(raw.out);
@@ -281,7 +287,7 @@ function build(r) {
     try {
       normalizeUrl(options.namedBy);
     } catch {
-      throw new Error(`--named-by takes the web address that named the site, as a store listing's: ${cut(options.namedBy)} is not one`);
+      throw new Error(`--named-by takes the web address that named the site, as a store listing's: ${cut(unsigned(options.namedBy))} is not one`);
     }
   }
   // The address's form, which normalizeUrl tells from its text alone and

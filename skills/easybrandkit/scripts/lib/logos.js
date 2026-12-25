@@ -21,9 +21,11 @@ const path = require("path");
 const zlib = require("zlib");
 const { Worker } = require("worker_threads");
 const { inOwnWorld, pageFailed } = require("./chrome");
-const { capture, metrics, nearest } = require("./page");
+const { capture, metrics, nearest, OWN_MEMBER, OVERLAY_STYLES, overlaysOf, keepAround } = require("./page");
 const { sleep, outOfTime, timeLeft, LONGEST_TIMER } = require("./time");
 const { plainText, noEndSlashes, xmlText } = require("./text");
+const { isDark } = require("./brandyml");
+const { SVG_FILE, WHY_NONE, holdsCode } = require("./svgclean");
 
 const LOGO_MAX = 6;
 // How many later copies of a mark's picture file are kept with it (see
@@ -38,7 +40,10 @@ const THIRD_PARTY = /partner|client|customer|reference|sponsor|testimonial|marqu
 // "modal-footer" is not the page's header or footer.
 const HEADER_TOKEN = /^(site-|page-|main-|global-)?(header|navbar|nav-bar|topbar|top-bar|masthead)([_-].*)?$/i;
 const FOOTER_TOKEN = /^(site-|page-|main-|global-)?footer([_-].*)?$/i;
-const MARK_TOKEN = /^([a-z0-9]+[_-]+)*(logo|brand)([_-]+[a-z0-9]+)*$/i;
+const MARK_TOKEN = /^([a-z0-9]+[_-]+)*(logo(type|mark)?|wordmark|brand)([_-]+[a-z0-9]+)*$/i;
+// "brand" alone is a color or a design system's name as well: GitHub's "Sign
+// in" is a Primer_Brand__Button, and it came back as a logo.
+const LOGO_TOKEN = /^([a-z0-9]+[_-]+)*(logo(type|mark)?|wordmark)([_-]+[a-z0-9]+)*$/i;
 // No class or id this long names a logo, and a site can write one to keep
 // these patterns busy for minutes, or give an element more classes than any
 // real one has.
@@ -51,6 +56,44 @@ const WHOLE_VALUES = new Set(["src", "href", "content"]);
 const LD_BLOCKS = 1_000;
 const LD_CHARS = 15_000_000;
 const LOGO_WORD = /logo|brand/i;
+// A picture whose text is a sentence shows what the sentence says: "Nine tiles
+// representing GitLab platform capabilities arranged around the GitLab logo".
+const NAME_MOST = 60;
+// But a firm writes more than its name on its own logo, as "Acme - Family
+// dentistry in downtown Springfield": where the mark can only be the site's,
+// so much is read.
+const OWN_NAME_MOST = 200;
+// How many words of a name are looked at, and above how many a site's own name
+// for itself is taken for a slogan.
+const NAME_WORDS = 40;
+const SITE_NAME_WORDS = 5;
+// What a picture in a link home is when its class, its id or its file says so:
+// the house beside "Home", a language's flag, the arrow of a menu.
+const SIGN_WORD = /(^|[^a-z])(home|house|flags?|chevron|arrow|caret|hamburger|menu|search|cart|basket|globe|language)([^a-z]|$)/i;
+// Where a site's home is, by the path of a link: its root, a language's or a
+// country's root, and the names such a page has.
+const HOME_PATH = /^\/(?:([a-z]{2})(?:[-_]([a-z]{2,4}))?(?:\/|$))?(?:([a-z]{2})(?:[-_]([a-z]{2,4}))?(?:\/|$))?(?:(?:index|default|home)(?:\.[a-z]{3,5})?\/?)?$/i;
+const HOME_WORD = /(^|[^a-z])(home ?page|home|logo|brand)([^a-z]|$)/i;
+// What stands beside the brand's name in what a link home says of itself:
+// "Acme home", "Acme, zur Startseite", "Back to the Acme homepage".
+const BESIDE_NAME = /^(\p{L}{1,3}|home|homepage|page|back|start|startseite|anasayfa|sayfa|accueil|inicio|início|pagina|página|official|website|site)$/u;
+// What a menu's first entry says, beside a house or nothing.
+const SAYS_HOME = /^(home( ?page)?|start|ana ?sayfa|startseite|accueil|inicio|início|página inicial|pagina iniziale|strona główna|hem|hjem|forside|etusivu|domů|domov|acasă|főoldal|naslovna|početna|αρχική|главная|головна|начало|الرئيسية|בית|ホーム|首页|首頁|홈|trang chủ|beranda|หน้าแรก)$/i;
+// How far down the page a link home with a mark in it is the header's, though
+// nothing around it says header, or the header stands below an advertisement,
+// and how large it is at most: a hero's picture can lead home too.
+const HEADER_DOWN = 500;
+const GUESSED_WIDTH = 640;
+const GUESSED_HEIGHT = 160;
+// A mark without a name is there no flag from this size on, and none beside the
+// logo either.
+const GUESSED_LEAST = 20;
+// How large the icon of a menu's entry is at most.
+const ENTRY_MOST = 32;
+// What stands behind the brand's name and "logo" in the class of its logo.
+const LOGO_PART = /^(type|mark|icon|text|word|wordmark|symbol|img|image|svg)?$/;
+// Letters of nobody's alphabet, which an icon font draws its pictures with.
+const GLYPHS = /^[\s\uE000-\uF8FF\u{F0000}-\u{10FFFD}]+$/u;
 // What is worked out from a value, once per value. A snapshot holds each
 // string once, so one line of a page's script can give one very long value
 // to every element, and working it out for each of them could use up the
@@ -88,12 +131,20 @@ const SOCIAL_HOSTS = [
   [/^t\.me$/, "telegram"],
   [/^discord\.(gg|com)$/, "discord"],
 ];
+// The hosts of a country, or of a language there, that a network gives its
+// pages on, which a site links as it links the network's own.
+const OF_A_COUNTRY = /^[a-z]{2}\.(?=(linkedin|pinterest)\.com$)|^[a-z]{2}-[a-z]{2}\.(?=facebook\.com$)/;
 // Whose icon a mark in a link is, by the link's host: the stores and the
 // networks above, and more networks whose icons stand beside theirs.
 const ICON_HOSTS = [
   ...SOCIAL_HOSTS,
   [/^(apps|itunes)\.apple\.com$/, "appstore"],
   [/^play\.google\.com$/, "googleplay"],
+  [/^appgallery\.(cloud\.)?huawei\.com$/, "appgallery"],
+  [/^(galaxystore|apps)\.samsung\.com$/, "galaxystore"],
+  [/^apps\.microsoft\.com$/, "microsoftstore"],
+  [/^chromewebstore\.google\.com$/, "chromewebstore"],
+  [/^addons\.mozilla\.org$/, "firefoxaddons"],
   [/^(wa\.me|whatsapp\.com)$/, "whatsapp"],
   [/^bsky\.app$/, "bluesky"],
   [/^reddit\.com$/, "reddit"],
@@ -111,6 +162,11 @@ const ICON_NAMES = {
   xing: /(^| )xing( |$)/,
   appstore: /app ?store|itunes|(^| )apple( |$)/,
   googleplay: /google|play ?store/,
+  appgallery: /app ?gallery|huawei/,
+  galaxystore: /galaxy ?store|samsung/,
+  microsoftstore: /microsoft|windows/,
+  chromewebstore: /(^| )chrome( |$)/,
+  firefoxaddons: /firefox/,
 };
 // The most an icon of theirs has on each side, in CSS pixels.
 const ICON_MOST = 64;
@@ -134,16 +190,24 @@ function pathOf(url) {
 
 // The brand is the site's own name: og:site_name, else the first label of a
 // host name (acme.com → acme). Matched against paths and labels, never host
-// names, so images served from the brand's own CDN are not all "logos".
+// names, so images served from the brand's own CDN are not all "logos". The end
+// of the site's address is no part of its name: with "com" out of "Acme.com"
+// every "company" and every other firm's ".com" was the brand's.
 function brandTokens(pageUrl, siteName) {
   const tokens = new Set();
+  let ends = [];
   try {
     const host = new URL(pageUrl).hostname.replace(/^www\./, "");
-    if (!/^[\d.]+$/.test(host) && !host.includes(":")) tokens.add(host.split(".")[0].toLowerCase());
+    if (!/^[\d.]+$/.test(host) && !host.includes(":")) {
+      const [first, ...rest] = host.toLowerCase().split(".");
+      tokens.add(first);
+      ends = rest;
+    }
   } catch {
     // No host name to take a brand from.
   }
-  for (const word of String(siteName || "").toLowerCase().split(/[^\p{L}\p{N}]+/u)) tokens.add(word);
+  const name = String(siteName || "").toLowerCase().replace(/\.([a-z]+)(?![\p{L}\p{N}])/gu, (whole, end) => (ends.includes(end) ? " " : whole));
+  for (const word of name.split(/[^\p{L}\p{N}]+/u)) tokens.add(word);
   return [...tokens].filter((token) => token.length >= 3 && !BRAND_STOPWORDS.has(token));
 }
 
@@ -182,14 +246,15 @@ function brandLink(raw, base) {
   }
   const page = noEndSlashes(url.pathname);
   if (!page || /\/(sharer|share|intent|sharearticle|dialog)(\/|\.|$)|\/pin\/create/i.test(page)) return null;
+  const network = host.replace(OF_A_COUNTRY, "");
   for (const [pattern, type] of SOCIAL_HOSTS) {
-    if (pattern.test(host)) return { type, url: `https://${host}${page}` };
+    if (pattern.test(network)) return { type, url: `https://${host}${page}` };
   }
   return null;
 }
 
 // The network or the store an address is on, or "". A share link, its home
-// page and a host of its own below the network's, as nl.linkedin.com, count
+// page and any host of its own below the network's, as ads.x.com, count
 // too, unlike for brandLink(): the network's icon goes with each of them.
 function iconHost(raw, base) {
   let host = "";
@@ -206,6 +271,10 @@ function iconHost(raw, base) {
   return "";
 }
 
+// The styles the snapshot has of each element, which styleOf below gives by
+// their places here.
+const STYLES = [...new Set(["visibility", "opacity", "background-color", "overflow-x", "overflow-y", "color", "font-family", "position", "z-index", "background-image", "mask-image", ...OVERLAY_STYLES])];
+
 // The marks, the look and the links of the page as it stands, read from one
 // DOM snapshot on a thread of its own, for as long as the run still has. It
 // takes a moment on a real page, but how long it takes is up to what the page
@@ -213,9 +282,11 @@ function iconHost(raw, base) {
 // and the run's own time limit from working. alsoNamed: more names the brand
 // goes by, such as the app a store listing named when its maker's domain says
 // something else (Things on culturedcode.com).
-async function findLogos(cdp, pageUrl, pageWidth, pageHeight, alsoNamed = "") {
+// screenHeight: how much of the page one screen shows.
+async function findLogos(cdp, pageUrl, pageWidth, pageHeight, alsoNamed = "", screenHeight = 900) {
   const snap = await cdp.send("DOMSnapshot.captureSnapshot", {
-    computedStyles: ["visibility", "opacity", "background-color", "overflow-x", "overflow-y", "color", "font-family"],
+    computedStyles: STYLES,
+    includePaintOrder: true,
   });
   return new Promise((resolve, reject) => {
     let worker;
@@ -231,7 +302,7 @@ async function findLogos(cdp, pageUrl, pageWidth, pageHeight, alsoNamed = "") {
       done(reject, pageFailed(`${pageUrl} ${large ? "is too large to read" : "could not be read"}, so no kit was made.`, large ? "is too large to read" : "ended the kit's read with an error"));
     };
     try {
-      worker = new Worker(path.join(__dirname, "logos-thread.js"), { workerData: { snap, pageUrl, pageWidth, pageHeight, alsoNamed } });
+      worker = new Worker(path.join(__dirname, "logos-thread.js"), { workerData: { snap, pageUrl, pageWidth, pageHeight, alsoNamed, screenHeight } });
     } catch (err) {
       failed(err);
       return;
@@ -243,7 +314,7 @@ async function findLogos(cdp, pageUrl, pageWidth, pageHeight, alsoNamed = "") {
 }
 
 // What a snapshot holds, on findLogos's thread: it only reads what it is given.
-function readSnapshot({ snap, pageUrl, pageWidth, pageHeight, alsoNamed }) {
+function readSnapshot({ snap, pageUrl, pageWidth, pageHeight, alsoNamed, screenHeight }) {
   const doc = (snap.documents || [])[0];
   const empty = { marks: [], icons: [], images: [], manifest: "", links: [], siteName: "", title: "", description: "", challenge: "", brand: { colors: [], fonts: {} }, wordTargets: [] };
   if (!doc || !doc.nodes || !doc.layout) return empty;
@@ -275,6 +346,7 @@ function readSnapshot({ snap, pageUrl, pageWidth, pageHeight, alsoNamed }) {
     return (a) => Boolean((a.class && answer(a.class)) || (a.id && answer(a.id)));
   };
   const namedMark = hintSays((value) => hasToken(value, MARK_TOKEN));
+  const namedLogo = hintSays((value) => hasToken(value, LOGO_TOKEN));
   const namedHeader = hintSays((value) => hasToken(value, HEADER_TOKEN));
   const namedFooter = hintSays((value) => hasToken(value, FOOTER_TOKEN));
   const namedThirdParty = hintSays((value) => THIRD_PARTY.test(value));
@@ -290,6 +362,8 @@ function readSnapshot({ snap, pageUrl, pageWidth, pageHeight, alsoNamed }) {
     const li = layoutIndex.get(i);
     return li === undefined ? null : doc.layout.bounds[li] || null;
   };
+  // Its place in the order the browser paints the page in.
+  const paintOf = (i) => (doc.layout.paintOrders || [])[layoutIndex.get(i)] || 0;
   const styleOf = (i, k) => {
     const li = layoutIndex.get(i);
     return li === undefined ? "" : str((doc.layout.styles[li] || [])[k]);
@@ -297,19 +371,42 @@ function readSnapshot({ snap, pageUrl, pageWidth, pageHeight, alsoNamed }) {
   const currentSrc = new Map();
   const rare = nodes.currentSourceURL;
   if (rare && rare.index) rare.index.forEach((nodeIndex, k) => currentSrc.set(nodeIndex, str(rare.value[k])));
-  let pageOrigin = "";
+  // Where a link leads: "home", "maybe" where its address has a query or a
+  // fragment besides, as /?ref=nav and #top have, "abroad" for the root of
+  // another language, or "". The site is the same one with www. and without, by
+  // http and by https. The root of a language is home where the page is in it,
+  // by its address or by what <html> says it is written in, or where the page
+  // does not say: on a page in Turkish, /en is a switch to English, and its flag
+  // came back as a logo. But /us is the home of a page in English, too, and a
+  // template can say English on any page. The page's own address is home, as a
+  // site can move its root on to /europe.
+  const siteOf = (url) => (/^https?:$/.test(url.protocol) ? url.host.replace(/^www\./, "") : "");
+  const slashed = (at) => (at.endsWith("/") ? at : `${at}/`);
+  let page = null;
   try {
-    pageOrigin = new URL(base).origin;
+    page = new URL(str(doc.documentURL) || pageUrl);
   } catch {
-    // An origin-less page has no home link either.
+    // A page without an address has no home link either.
   }
-  const isHomeHref = once((raw) => {
+  const ownPath = page ? slashed(pathIn(page.href) || page.pathname) : "";
+  const language = attrs(names.indexOf("HTML")).lang || "";
+  const homeOf = once((raw) => {
+    if (raw === undefined) return "";
+    let to;
     try {
-      const href = new URL(raw || "", base);
-      return href.origin === pageOrigin && !href.search && /^\/([a-z]{2}(-[a-z]{2})?\/?)?(index\.html?)?$/i.test(href.pathname);
+      to = new URL(raw, base);
     } catch {
-      return false;
+      return "";
     }
+    if (!page || !siteOf(page) || siteOf(to) !== siteOf(page)) return "";
+    const root = to.pathname.match(HOME_PATH);
+    if (slashed(to.pathname) !== ownPath) {
+      if (!root) return "";
+      const places = root.slice(1).filter(Boolean).map((part) => part.toLowerCase());
+      const says = language.toLowerCase().split(/[-_]/);
+      if (places.length && language && !ownPath.startsWith(slashed(to.pathname)) && !places.some((part) => says.includes(part))) return "abroad";
+    }
+    return to.search || to.hash || /^\s*#/.test(raw) ? "maybe" : "home";
   });
 
   // The head and the links: icons, social preview images, the manifest, the
@@ -406,7 +503,13 @@ function readSnapshot({ snap, pageUrl, pageWidth, pageHeight, alsoNamed }) {
     if (fallback) icons.push({ rel: "default", href: fallback, sizes: "" });
   }
 
-  const brand = brandTokens(pageUrl, `${siteName} ${alsoNamed}`);
+  // Some sites give their slogan for a name, "Acme: ship your agents faster" or
+  // "Ship your agents faster | Acme", and then every picture of an agent was the
+  // brand's. The name is the part with the fewest words.
+  const wordCount = (text) => text.split(/\s+/).length;
+  const named = wordCount(siteName) > SITE_NAME_WORDS ? siteName.split(/\s*[|:–—·]\s+|\s+-\s+/).reduce((least, part) => (part && wordCount(part) < wordCount(least) ? part : least)) : siteName;
+  const brand = brandTokens(pageUrl, `${named} ${alsoNamed}`);
+  const closedBrand = new Set(brand.map((token) => token.replace(/[^\p{L}\p{N}]+/gu, "")));
 
   // Every ancestor of an <img> or <svg>: a "logo" wrapper around one is
   // captured through the image, not a second time as itself.
@@ -424,9 +527,51 @@ function readSnapshot({ snap, pageUrl, pageWidth, pageHeight, alsoNamed }) {
   };
 
   const backgroundOf = nearest(parents, (p) => cssColorToHex(styleOf(p, 2)));
+  // Whole words that make up the name count too, without what stands between
+  // them: a site at vuejs.org says "Vue.js", one at mercedes-benz.com
+  // "Mercedes Benz".
+  const wordsOf = (text) => text.toLowerCase().split(/[^\p{L}\p{N}]+/u, NAME_WORDS).filter(Boolean);
+  const longest = Math.max(0, ...[...closedBrand].map((name) => name.length));
+  // The place behind the last word of a name that begins at from, or 0.
+  const nameEnd = (words, from) => {
+    let end = 0;
+    for (let at = from, closed = ""; at < words.length && closed.length < longest; at++) if (closedBrand.has((closed += words[at]))) end = at + 1;
+    return end;
+  };
   const namesBrand = once((text) => {
     const lower = text.toLowerCase();
-    return brand.some((token) => lower.includes(token));
+    if (brand.some((token) => lower.includes(token))) return true;
+    const words = wordsOf(text);
+    return words.some((word, from) => nameEnd(words, from));
+  });
+  // Whether a text calls a thing by that name, as "Acme", "The Acme logo" and
+  // "Logo of Acme, white" do, and does not only tell of the brand: "Learn more
+  // about Acme on Taste" was on a magazine's logo, "Google logo, an Acme
+  // integration" on Google's and "Offrir Le Monde" on the gift beside that
+  // paper's own. Before the name stand short words and those for a logo alone.
+  const callsIt = once((text) => {
+    if (!namesBrand(text)) return false;
+    const words = wordsOf(text);
+    const first = words.findIndex((word, from) => brand.some((token) => word.includes(token)) || nameEnd(words, from));
+    return words.slice(0, Math.max(0, first)).every((word) => word.length <= 3 || LOGO_WORD.test(word));
+  });
+  // Whether a text is that name, with up to two words more behind it.
+  const isTitle = once((text) => {
+    const words = text.split(/\s+/, 5).filter(Boolean);
+    return words.length > 0 && words.length <= 4 && (namesBrand(words[0]) || closedBrand.has(words.slice(0, 2).join("").toLowerCase()));
+  });
+  // Whether it is the name and nothing more than a link home says of itself:
+  // "Acme", "Acme home", but not "Open the Acme menu" or "Try Acme".
+  const isName = once((text) => {
+    const words = wordsOf(text);
+    let named = false;
+    for (let from = 0; from < words.length; ) {
+      const end = nameEnd(words, from);
+      if (!end && !BESIDE_NAME.test(words[from]) && !LOGO_WORD.test(words[from])) return false;
+      named = named || end > 0;
+      from = end || from + 1;
+    }
+    return named;
   });
   // The network or the store a link leads to, or "". A site that is itself such
   // a network links its own mark to itself.
@@ -446,15 +591,99 @@ function readSnapshot({ snap, pageUrl, pageWidth, pageHeight, alsoNamed }) {
       return name.test(words);
     });
   });
+  // Whether a link leads to somebody else's site: to a host that is neither the
+  // page's, one above or below it, nor one with the brand's name.
+  const elsewhere = once((raw) => {
+    let to = "";
+    try {
+      to = siteOf(new URL(raw, base));
+    } catch {
+      // No address, so nobody's.
+    }
+    const here = page ? siteOf(page) : "";
+    return Boolean(to && here && to !== here && !to.endsWith(`.${here}`) && !here.endsWith(`.${to}`) && !namesBrand(to));
+  });
+  const linkAbove = nearest(parents, (p) => (names[p] === "A" ? p + 1 : 0));
+  const anchorOf = (i) => (linkAbove(i) || 0) - 1;
+  const leadsHome = (link) => (link < 0 ? "" : homeOf(attrs(link).href));
+  // The words a visitor reads in each link, and all it says with those that
+  // are only for a screen reader, as the "Home" beside a logo often is: in a
+  // box of a pixel, faded out or off the page.
+  const wordsIn = new Map();
+  const toldIn = new Map();
+  const unseen = nearest(parents, (p) => {
+    const box = boxOf(p);
+    if (!box) return 0;
+    const cut = [styleOf(p, 3), styleOf(p, 4)].some((v) => v && v !== "visible");
+    return (cut && Math.min(box[2], box[3]) <= 1) || parseFloat(styleOf(p, 1)) === 0 ? 1 : 0;
+  });
+  // The links home that draw a picture by CSS, on a canvas or with the glyph of
+  // an icon font, each with the first element that does.
+  const draws = new Map();
+  const pictured = once((css) => /url\(\s*["']?[^"'#\s)]/i.test(css));
+  const saysSign = once((text) => SIGN_WORD.test(text));
+  const isSign = (a, file) => [a.class || "", a.id || "", file].some(saysSign);
+  names.forEach((name, i) => {
+    const box = boxOf(i);
+    if (!box || styleOf(i, 0) === "hidden") return;
+    const written = str((doc.layout.text || [])[layoutIndex.get(i)]);
+    const glyph = Boolean(written.trim()) && GLYPHS.test(written) && !insideSvg(i);
+    if (name === "#text" && !glyph) {
+      const link = anchorOf(parents[i]);
+      const around = boxOf(parents[i]);
+      if (link < 0 || insideSvg(i)) return;
+      const said = shortText(str((nodes.nodeValue || [])[i]));
+      const add = (all) => {
+        const had = all.get(link) || "";
+        if (said && had.length <= 200) all.set(link, `${had} ${said}`.trim());
+      };
+      add(toldIn);
+      if (!around || Math.min(box[2], box[3], around[2], around[3]) <= 1 || box[0] + box[2] <= 0 || box[1] + box[3] <= 0 || unseen(parents[i])) return;
+      add(wordsIn);
+    } else if (box[2] >= 12 && box[3] >= 10 && (glyph || name === "CANVAS" || pictured(styleOf(i, 9)) || pictured(styleOf(i, 10)))) {
+      const link = anchorOf(i);
+      if (!leadsHome(link) || draws.has(link)) return;
+      // A sign by its own class or by one around it, as an icon font's "fa-home"
+      // draws its house in front of nothing. The link itself can be called
+      // home-link; one called icon-home is a house.
+      for (let p = i, depth = 0; p >= link && depth < 60; p = parents[p], depth++) {
+        if (isSign(attrs(p), "") && (p !== link || /ico/i.test(attrs(p).class || ""))) return;
+      }
+      draws.set(link, i);
+    }
+  });
+  // Whether a class or an id is the name of the brand's logo, "AcmeLogo",
+  // "logo-acme" or "acme-logo-icon", and not a component's, "acme-logo-grid".
+  const namedOwnLogo = hintSays((value) =>
+    value.split(/\s+/, 200).some((token) => {
+      const closed = token.length <= 100 ? token.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, "") : "";
+      return [...closedBrand].some((name) => closed === `logo${name}` || (closed.startsWith(`${name}logo`) && LOGO_PART.test(closed.slice(name.length + 4))));
+    }),
+  );
+  // The words for a drawing that stand in it, as <title> right under <svg>.
+  const titleIn = new Map();
+  names.forEach((name, i) => {
+    if (name !== "#text" || names[parents[i]] !== "title" || names[parents[parents[i]]] !== "svg") return;
+    const svg = parents[parents[i]];
+    if (!titleIn.has(svg)) titleIn.set(svg, shortText(str((nodes.nodeValue || [])[i])));
+  });
+  // Whether an element is called a logo, by its class, by its id or by its own
+  // name, as a component's <acme-logo> or <p-wordmark> is.
+  const calledLogo = (i) => namedLogo(attrs(i)) || (names[i].includes("-") && hasToken(names[i], LOGO_TOKEN));
   const candidates = [];
   const unsure = new Set();
-  names.forEach((name, i) => {
+  // Marks in the page body of a first screen that nothing but such a class
+  // names: an app without a header has its logo there.
+  const byClass = [];
+  // What else is known of a mark: the link it is in, whether that leads home,
+  // what it stands for there (see siteMarks) and whether nothing around it says
+  // header (guessed).
+  const about = new Map();
+  const logoLinks = new Set();
+  // drawn: a link home that draws its logo itself, or the element in it that does.
+  const consider = (i, kind, drawn = false) => {
+    const name = names[i];
     const own = attrs(i);
-    let kind = "";
-    if (name === "IMG") kind = "img";
-    else if (name === "svg" && !insideSvg(i)) kind = "svg";
-    else if (!isMarkName(name) && !wrapsImage.has(i) && namedMark(own)) kind = "css";
-    if (!kind) return;
     const box = boxOf(i);
     if (!box) return;
     const [x, y, w, h] = box;
@@ -467,10 +696,16 @@ function readSnapshot({ snap, pageUrl, pageWidth, pageHeight, alsoNamed }) {
 
     const src = kind === "img" ? currentSrc.get(i) || absolute(own.src) : "";
     const srcPath = pathIn(src);
+    const link = anchorOf(i);
+    const linked = link < 0 ? {} : attrs(link);
+    const leads = leadsHome(link);
+    const network = link < 0 ? "" : networkOf(linked.href);
+    const away = link >= 0 && !leads && !network && elsewhere(linked.href);
     let where = "page";
-    let homeLink = kind === "css" && name === "A" && isHomeHref(own.href);
-    let linkLabels = null;
-    let network = kind === "css" && name === "A" ? networkOf(own.href) : "";
+    let lower = false;
+    let inButton = name === "BUTTON" || roleOf(i) === "button";
+    const ofButton = [];
+    let wrapped = false;
     let thirdParty = namedThirdParty(own) || thirdPartyPath(srcPath);
     for (let p = i, depth = 0; p >= 0 && depth < 60; p = parents[p], depth++) {
       if (p !== i) {
@@ -490,11 +725,16 @@ function readSnapshot({ snap, pageUrl, pageWidth, pageHeight, alsoNamed }) {
           const footerLike = names[p] === "FOOTER" || role === "contentinfo" || namedFooter(a);
           if (headerLike && by <= 120 && bh <= 400) where = "header";
           else if (footerLike && by + bh >= pageHeight * 0.9 - 50) where = "footer";
+          else if (headerLike && bh <= 400 && by <= 2 * HEADER_DOWN) lower = true;
         }
-        if (names[p] === "A" && !linkLabels) {
-          linkLabels = [a["aria-label"] || "", a.title || ""];
-          homeLink = homeLink || isHomeHref(a.href);
-          network = networkOf(a.href);
+        // What stands between a mark and its link, that link included, or
+        // close around one in none.
+        if (link >= 0 ? p >= link : depth <= 3) {
+          if (names[p] === "BUTTON" || role === "button") {
+            inButton = true;
+            ofButton.push(a["aria-label"], a.title);
+          }
+          if (depth <= 8 && calledLogo(p)) wrapped = true;
         }
         if (depth < 8 && namedThirdParty(a)) thirdParty = true;
       }
@@ -506,17 +746,64 @@ function readSnapshot({ snap, pageUrl, pageWidth, pageHeight, alsoNamed }) {
     // Not in the folders above the file: a product page under /things/
     // keeps every picture there, the press logos too, and Apple's logo came
     // back as a Things logo. Asked of each text by itself, since neither looks
-    // for anything with a space in it.
-    const labels = [own.alt || "", own.title || "", own["aria-label"] || ""];
-    const ofLink = linkLabels || [];
-    const itselfNamed = [...labels, fileIn(srcPath)].some(namesBrand);
-    const brandHit = itselfNamed || ofLink.some(namesBrand);
-    const logoHit = [...labels, own.class || "", own.id || ""].some(saysLogo) || saysLogo(srcPath);
+    // for anything with a space in it. A sentence is no name, and what a link
+    // to somebody else's site says is of that site: "Ask AI about Webflow" was
+    // on the icon of OpenAI.
+    const upTo = (most) => (text) => text && text.length <= most;
+    const told = [own.alt, own.title, own["aria-label"], titleIn.get(i)];
+    const labels = told.filter(upTo(NAME_MOST));
+    const ofLink = link < 0 || away ? ofButton.filter(upTo(NAME_MOST)) : [linked["aria-label"], linked.title].filter(upTo(NAME_MOST));
+    // A name in letters in the header, "Acme" or "Acme Docs", where "Sign up
+    // for Acme" is a button in the brand's color. In the footer, GitHub's class
+    // for a link says brand, and "GitHub Skills" is one of the menu's.
+    const said = link < 0 ? "" : wordsIn.get(link) || "";
+    const titled = kind === "css" && where === "header" && isTitle(said);
+    // "brand" in a class is a color's name as well, so there it counts only in
+    // a link home, or in neither a link nor a button.
+    const ofClass = [own.class || "", own.id || ""];
+    const file = fileIn(srcPath);
+    const logoHit = wrapped || labels.some(saysLogo) || saysLogo(srcPath) || (leads || (link < 0 && !inButton) ? ofClass.some(saysLogo) : ofClass.some((text) => /logo/i.test(text)));
+    // A link to #, to /?ref=nav or to the root of another language can be the
+    // logo's, a menu's or a switch: it is the logo's where the brand's name or
+    // its class says so, and in the header and the footer also where a logo is
+    // told of, or where what stands in it is larger than an icon. What looks
+    // like a language's root can be a product's, as /su on getir.com, so there
+    // the name has to be all that is said.
+    const big = w > ICON_MOST || h > ICON_MOST;
+    const inPage = where === "page";
+    const meant = () =>
+      titled || [...labels, ...ofLink, file].some(leads === "maybe" ? namesBrand : isName) || isName(toldIn.get(link) || "") ||
+      [...ofLink, linked.class || "", linked.id || ""].some((text) => HOME_WORD.test(text) || saysLogo(text)) || (!inPage && (logoHit || big));
+    const homeLink = leads === "home" || (Boolean(leads) && meant());
+    // In a link home every mention is of the brand, and in the header or the
+    // footer where the mark is in no link.
+    const its = homeLink || (link < 0 && !inPage);
+    const named = its ? namesBrand : callsIt;
+    const itselfNamed = titled || (its ? told.filter(upTo(OWN_NAME_MOST)) : labels).some(named) || namesBrand(file);
+    const brandHit = itselfNamed || ofLink.some(named);
+    if (kind === "css" && !drawn && !calledLogo(i) && (inButton || link >= 0) && !homeLink && !titled) return;
+    if (inButton && !homeLink && !logoHit && (kind === "css" || ![...labels, ...ofLink].some(isName))) return;
+    // An icon beside the words of a link to another page is that link's, though
+    // its title names the brand: an arrow stood behind "Acme Games".
+    if (link >= 0 && !homeLink && !network && !big && !itselfNamed && !logoHit && !ofLink.some(isName)) return;
+    const words = homeLink ? said : "";
+    const otherWords = Boolean(words) && !namesBrand(words);
+    const guessed = homeLink && inPage && (lower || y < HEADER_DOWN) && w <= GUESSED_WIDTH && h <= GUESSED_HEIGHT;
+    if (guessed) where = "header";
     const keep =
       where === "header" ? homeLink || brandHit || logoHit
       : where === "footer" ? homeLink || brandHit
       : brandHit && logoHit;
-    if (!keep) return;
+    const classOnly = !keep && where === "page" && y < screenHeight && !drawn && !network && !away && !labels.length && [i, parents[i], parents[parents[i]]].some((p) => p >= 0 && namedOwnLogo(attrs(p)));
+    if (!(keep || classOnly) || (drawn && (otherWords || where !== "header"))) return;
+    // Beside other words in the header's link home stands the icon of a menu's
+    // entry, or a crest beside the name of a public body in letters.
+    const crest = otherWords && where === "header" && Math.min(w, h) > ENTRY_MOST;
+    // An icon that nothing but its place names: its link leads home, or stands
+    // in a box called logo. A small one where nothing says header is a flag or an
+    // arrow before it is a logo, and one drawn by CSS the house of a menu.
+    const bare = !big && !crest && !brandHit && !(link >= 0 ? logoHit || isName(toldIn.get(link) || "") : labels.some(saysLogo) || saysLogo(srcPath) || ofClass.some(saysLogo));
+    if (bare && (drawn || (guessed && Math.min(w, h) < GUESSED_LEAST))) return;
 
     // A mark in a link to a network or a store is mostly that one's icon or
     // badge, however its title or its link's names the brand: "Go to the
@@ -528,24 +815,88 @@ function readSnapshot({ snap, pageUrl, pageWidth, pageHeight, alsoNamed }) {
     // in no footer, where such icons stand. Elsewhere it can be either, and so
     // can one that names no brand, and a picture in the footer that does not say
     // it is a logo, as a photo of an Instagram feed: each of these counts only
-    // where the header and the footer have no other.
+    // where the header and the footer have no other. So does one in a link to
+    // any other site that does not say both, an icon in no link in a box called
+    // logo, as the phone beside it, and in a link home what is called a house, a
+    // flag or an arrow and is larger than an icon, what stands beside the word
+    // "Home", and in the footer what stands beside any words but the brand's name.
     let doubt = false;
+    let entry = false;
     if (network) {
-      const small = w <= ICON_MOST && h <= ICON_MOST;
-      if ((small && where === "footer") || [...labels, fileIn(srcPath), own.class || "", own.id || "", ...(itselfNamed ? [] : ofLink)].some(namesNetwork(network))) return;
+      const small = !big;
+      const toldOf = [linked["aria-label"] || "", linked.title || ""];
+      if ((small && where === "footer") || [...labels, file, own.class || "", own.id || "", ...(itselfNamed ? [] : toldOf)].some(namesNetwork(network))) return;
       doubt = small || !brandHit || (where === "footer" && !logoHit);
+    } else if (away) {
+      doubt = !brandHit || !logoHit;
+    } else if (link < 0) {
+      doubt = bare && where !== "page";
+    } else if (homeLink && !itselfNamed && !logoHit) {
+      const sign = !drawn && isSign(own, file);
+      if (sign && !big) return;
+      if (sign || SAYS_HOME.test(words)) doubt = true;
+      else if (otherWords && where === "header") entry = !crest;
+      else if (otherWords) doubt = true;
     }
     // The colour it sits on as CSS has it: the first element up from it with
     // a background, white when none has one. The cut's own pixels have the
     // last word (captureLogos): CSS says white under a logo on a hero photo.
     const mark = { kind, where, x, y, w, h, src, alt: plainText(own.alt), background: backgroundOf(i) || "#ffffff", backendNodeId: (nodes.backendNodeId || [])[i] };
-    candidates.push(mark);
+    (classOnly ? byClass : candidates).push(mark);
+    about.set(mark, { link, home: homeLink, bare, entry, guessed: guessed || drawn, named: brandHit, called: [...labels, ...ofLink].some(isName) });
     if (doubt) unsure.add(mark);
+    if (link >= 0 && !bare) logoLinks.add(link);
+  };
+  names.forEach((name, i) => {
+    if (name === "IMG") consider(i, "img");
+    else if (name === "svg") {
+      if (!insideSvg(i)) consider(i, "svg");
+    } else if (!wrapsImage.has(i) && (namedMark(attrs(i)) || calledLogo(i))) consider(i, "css");
   });
-  const sure = candidates.filter((c) => !unsure.has(c));
-  const found = sure.some((c) => c.where !== "page") ? sure : candidates;
+  // How surely a mark in the header or the footer is the site's own, 0 the most:
+  // what a link home holds, what stands in no link or has the brand's name and
+  // nothing more on it, an icon in a link home that nothing names, and all else.
+  // An icon in one link with a logo is its sign.
+  const levelOf = (mark) => {
+    const { home, link, bare, called } = about.get(mark);
+    return home ? (bare && !logoLinks.has(link) ? 2 : 0) : link < 0 || called ? 1 : 3;
+  };
+  // Of the marks there, the site's own. Where a link home holds its logo, what
+  // stands in a link to another page is a section's or a product's: the paper's
+  // gift offer, the PHP 8.6 release. Not so with the brand's name alone on it,
+  // as the logo of a help site leads to the firm's main one, and one can lead to
+  // /tr/ana-sayfa: an icon that leads home beside it is a house, an arrow or a
+  // search. Beside a logo in a link home such an icon can be its sign, but one of
+  // a flag's size is the page's own language in a switch. And an icon beside the
+  // words of a menu's entry is that entry's.
+  const siteMarks = (marks) => {
+    const plain = marks.filter((mark) => !about.get(mark).entry);
+    const best = Math.min(...plain.map(levelOf), 4);
+    if (best === 0) return plain.filter((mark) => levelOf(mark) < 2 || (levelOf(mark) === 2 && Math.min(mark.w, mark.h) >= GUESSED_LEAST));
+    if (best === 1) return plain.filter((mark) => levelOf(mark) === 1);
+    return best === 2 ? plain : marks;
+  };
+  const certain = (where, guessed) => candidates.filter((c) => c.where === where && !unsure.has(c) && about.get(c).guessed === guessed);
+  // A header without a picture of its own logo: the link home can draw it. The
+  // link is cut out whole, as the name often stands beside the drawing.
+  if (![...certain("header", false), ...certain("header", true)].some((c) => !about.get(c).entry)) {
+    for (const [link, i] of draws) {
+      const [, , w, h] = boxOf(link) || [0, 0, 0, 0];
+      consider(w >= 12 && h >= 10 ? link : i, "css", true);
+    }
+  }
+  // The header's own marks, or else those of one link home that nothing says is
+  // the header's: with the brand's name before one without, then the first down
+  // the page. A menu's entry is the last resort.
+  const ofHeader = certain("header", false);
+  const guesses = certain("header", true).sort((a, b) => about.get(b).named - about.get(a).named || about.get(a).bare - about.get(b).bare || a.y - b.y || a.x - b.x);
+  const header =
+    guesses.length && !ofHeader.some((c) => !about.get(c).entry) ? guesses.filter((c) => about.get(c).link === about.get(guesses[0]).link) : siteMarks(ofHeader);
+  const sure = [...header, ...siteMarks(certain("footer", false)), ...certain("page", false)];
+  const found = sure.some((c) => c.where !== "page") ? sure : candidates.length || byClass.length > 2 ? candidates : byClass;
 
-  // Header marks first, then the footer, then the page, each top to bottom.
+  // Header marks first, then the footer, then the page, in each the surest
+  // first and then top to bottom.
   // One file per image, even when a page loads it twice under a build hash
   // (acme-logo.IozOd3nk.png is acme-logo.png), and one per drawn logo (a
   // "brand" link and the "brand" text inside it). The later <img> copies of
@@ -555,7 +906,7 @@ function readSnapshot({ snap, pageUrl, pageWidth, pageHeight, alsoNamed }) {
   // and the same logo in the footer, marked lazy, was asked for again later
   // and came.
   const rank = { header: 0, footer: 1, page: 2 };
-  found.sort((a, b) => rank[a.where] - rank[b.where] || a.y - b.y || a.x - b.x);
+  found.sort((a, b) => rank[a.where] - rank[b.where] || levelOf(a) - levelOf(b) || a.y - b.y || a.x - b.x);
   const byKey = new Map();
   const marks = [];
   const fileKey = once((src) => fileIn(pathIn(src)).replace(/\.[a-z0-9_-]{6,12}(?=\.[a-z0-9]+$)/i, ""));
@@ -574,6 +925,12 @@ function readSnapshot({ snap, pageUrl, pageWidth, pageHeight, alsoNamed }) {
     marks.push(c.kind === "img" && c.src ? Object.assign(c, { copies: [] }) : c);
     if (marks.length >= LOGO_MAX) break;
   }
+  // What lies over the page says nothing of the brand: a cookie bar's button is
+  // often its vendor's color, and a dialog can wait unseen, at an opacity of 0.
+  const overlays = overlaysOf(doc, strings, (li, k) => str((doc.layout.styles[li] || [])[STYLES.indexOf(OVERLAY_STYLES[k])]), pageWidth, screenHeight);
+  keepAround(overlays, doc, marks.filter((mark) => mark.where === "header").map((mark) => mark.backendNodeId), screenHeight * 0.5);
+  const over = nearest(parents, (p) => overlays.has(p));
+
   const challenge = marks.length === 0 && (CHALLENGE_TITLE.test(title) || (challengeScript && pageHeight < 1200)) ? title || "a bot check" : "";
   return {
     marks,
@@ -585,8 +942,8 @@ function readSnapshot({ snap, pageUrl, pageWidth, pageHeight, alsoNamed }) {
     title,
     description: description || ogDescription,
     challenge,
-    brand: brandLook(names, parents, roleOf, boxOf, styleOf, pageWidth, pageHeight),
-    wordTargets: wordTargets(names, parents, roleOf, boxOf, styleOf, nodes.backendNodeId || [], pageWidth, pageHeight),
+    brand: brandLook(names, parents, roleOf, boxOf, styleOf, paintOf, over, pageWidth, pageHeight),
+    wordTargets: wordTargets(names, parents, roleOf, boxOf, styleOf, over, nodes.backendNodeId || [], pageWidth, pageHeight),
   };
 }
 
@@ -614,7 +971,53 @@ function isBrandButton(name, role, background, w, h) {
   return (name === "BUTTON" || name === "A" || role === "button") && Boolean(background) && colourful(background) && w >= 40 && w <= 600 && h >= 24 && h <= 120;
 }
 
-function brandLook(names, parents, roleOf, boxOf, styleOf, pageWidth, pageHeight) {
+// What the page stands on, a solid color or "". Every element with one lies
+// over those painted before it, so it is, of the colors that take up the whole
+// page, the one that begins to be painted last: as one element, or as a header,
+// a main part and a footer that each have it. Only what is inside the page
+// counts, as a menu can wait beside it. The body's color goes on behind the
+// whole page where <html> has none, however short the body is. With no such
+// color it is the one that covers most of the page, and at least half of it,
+// where a box inside another of its color, or beside one, counts once: a page
+// left on the browser's white has no ground, nor has one with a colored band
+// across it, however many boxes the band is built of.
+const GROUND_ACROSS = 0.9;
+const GROUND_DOWN = 0.95;
+function pageGround(names, parents, boxOf, styleOf, paintOf, over, pageWidth, pageHeight) {
+  const root = names.indexOf("HTML");
+  const rootColor = root < 0 ? "" : solidHex(styleOf(root, 2));
+  // Seen through altogether: so is all that is in it.
+  const unseen = nearest(parents, (p) => parseFloat(styleOf(p, 1)) === 0);
+  const large = [];
+  names.forEach((name, i) => {
+    const box = boxOf(i);
+    const hex = box && name !== "#text" ? solidHex(styleOf(i, 2)) : "";
+    if (!hex || styleOf(i, 0) === "hidden" || unseen(i) || over(i)) return;
+    const whole = i === root || (name === "BODY" && !rootColor);
+    const [x, y, w, h] = whole ? [0, 0, pageWidth, pageHeight] : box;
+    const top = Math.max(0, y);
+    const across = Math.min(pageWidth, x + w) - Math.max(0, x);
+    const down = Math.min(pageHeight, y + h) - top;
+    if (across >= pageWidth * 0.5 && down > 0) large.push({ hex, top, across, down, paint: whole ? -1 : paintOf(i) });
+  });
+  large.sort((a, b) => a.top - b.top || b.down - a.down);
+  // How much of the page's height and of its area each color takes up.
+  const covers = (boxes) => {
+    const colors = new Map();
+    for (const { hex, top, across, down, paint } of boxes) {
+      const had = colors.get(hex) || { hex, down: 0, area: 0, end: 0, paint };
+      const more = Math.max(0, top + down - Math.max(top, had.end));
+      colors.set(hex, { hex, down: had.down + more, area: had.area + more * across, end: Math.max(had.end, top + down), paint: Math.min(had.paint, paint) });
+    }
+    return [...colors.values()];
+  };
+  const under = covers(large.filter(({ across }) => across >= pageWidth * GROUND_ACROSS)).filter(({ down }) => down >= pageHeight * GROUND_DOWN);
+  if (under.length) return under.reduce((last, one) => (one.paint >= last.paint ? one : last)).hex;
+  const [most] = covers(large.filter(({ down }) => down >= 80)).sort((a, b) => b.area - a.area);
+  return most && most.area >= pageWidth * pageHeight * 0.5 ? most.hex : "";
+}
+
+function brandLook(names, parents, roleOf, boxOf, styleOf, paintOf, over, pageWidth, pageHeight) {
   const tally = new Map();
   const add = (role, hex, weight = 1) => {
     if (!hex) return;
@@ -628,7 +1031,7 @@ function brandLook(names, parents, roleOf, boxOf, styleOf, pageWidth, pageHeight
   names.forEach((name, i) => {
     const box = boxOf(i);
     if (name === "#text" || !box || !(box[2] > 0 && box[3] > 0)) return;
-    if (styleOf(i, 0) === "hidden" || parseFloat(styleOf(i, 1)) === 0) return;
+    if (styleOf(i, 0) === "hidden" || parseFloat(styleOf(i, 1)) === 0 || over(i)) return;
     const [, y, w, h] = box;
     const role = roleOf(i);
     const background = solidHex(styleOf(i, 2));
@@ -655,13 +1058,8 @@ function brandLook(names, parents, roleOf, boxOf, styleOf, pageWidth, pageHeight
   push("header", [header]);
   push("footer", [footer]);
   push("surface", top("surface", 3));
-  // The page's own ground: the solid color that covers most of it, when it
-  // covers at least half. A page left on the browser's white has none, nor
-  // has one whose largest colored area is a band across a white page. The
-  // list above can file this color under the header or footer instead.
-  const [ground] = [...(tally.get("surface") || new Map()).entries()].sort((p, q) => q[1] - p[1]);
-  const background = ground && ground[1] >= pageWidth * pageHeight * 0.5 ? ground[0] : "";
-  return { colors: colors.slice(0, 8), fonts, background };
+  // The list above can file the page's ground under the header or footer.
+  return { colors: colors.slice(0, 8), fonts, background: pageGround(names, parents, boxOf, styleOf, paintOf, over, pageWidth, pageHeight) };
 }
 
 // The page's own words, for copy that has to say what the product is: its
@@ -671,7 +1069,7 @@ function brandLook(names, parents, roleOf, boxOf, styleOf, pageWidth, pageHeight
 // snapshot picks the elements; their text is read as the page renders it
 // (innerText), because a snapshot's text pieces lose the line breaks and the
 // spaces between them.
-function wordTargets(names, parents, roleOf, boxOf, styleOf, backendIds, pageWidth, pageHeight) {
+function wordTargets(names, parents, roleOf, boxOf, styleOf, over, backendIds, pageWidth, pageHeight) {
   const within = (test) => {
     const above = nearest(parents, (p) => test(names[p], roleOf(p)));
     return (i) => above(parents[i]);
@@ -683,7 +1081,7 @@ function wordTargets(names, parents, roleOf, boxOf, styleOf, backendIds, pageWid
   const ground = (i) => groundAbove(parents[i]) || "#ffffff";
   const visible = (i) => {
     const box = boxOf(i);
-    if (!box || !(box[2] > 0 && box[3] > 0)) return false;
+    if (!box || !(box[2] > 0 && box[3] > 0) || over(i)) return false;
     const [x, y, w, h] = box;
     if (x + w <= 0 || y + h <= 0 || x >= pageWidth || y >= pageHeight) return false;
     for (let p = i, depth = 0; p >= 0 && depth < 60; p = parents[p], depth++) {
@@ -798,57 +1196,125 @@ async function paintedBox(cdp, mark, scrollY) {
 // one shop's logo in half, caught the tops of the buttons under another's,
 // and an open popup's backdrop greyed a third one's header. What lies above
 // the mark is found by stacking order, with every element made hit-testable
-// for the moment it takes; everything is put back after the capture.
-const ISOLATE_MARK = `function (r) {
+// for the moment it takes; everything is put back after the capture. A web
+// component is looked into, as a page's own script can: the consent dialog of
+// one vendor is in one, and its backdrop greyed three logos of 36. It is done
+// in the kit's own world, and what an element has is asked of the browser's own
+// interfaces, as a form gives its fields by their names before anything of its
+// own. A page can have any number of components, so what lies over the mark is
+// looked for in 50 of them.
+const COMPONENTS_MOST = 50;
+const ISOLATE_MARK = `function (r) {${OWN_MEMBER}
+  const mark = this;
+  const [parentOf, treeOf, holds] = ["parentNode", "getRootNode", "contains"].map((name) => own(Node, name));
+  const [boxOf, slotOf, innerOf, show] = ["getBoundingClientRect", "assignedSlot", "shadowRoot", "scrollIntoView"].map((name) => own(Element, name));
+  const hostOf = own(ShadowRoot, "host");
+  const [allOf, allIn] = [Document, DocumentFragment].map((type) => own(type, "querySelectorAll"));
+  const [hitsOf, hitsIn] = [Document, ShadowRoot].map((type) => own(type, "elementsFromPoint"));
+  const styles = [HTMLElement, SVGElement].map((type) => [type, own(type, "style")]);
+  const nameOf = own(Element, "localName");
   try {
-    document.getAnimations().forEach(function (a) {
-      var t = a.effect && a.effect.getComputedTiming();
-      if (t && isFinite(t.endTime)) a.finish();
-    });
-  } catch (e) {}
-  var mark = this;
-  var related = function (el) { return el === mark || mark.contains(el) || el.contains(mark); };
-  var sx = window.scrollX, sy = window.scrollY;
-  var above = new Set();
-  try {
-    mark.scrollIntoView({ block: "center", inline: "center" });
-    var m = mark.getBoundingClientRect();
-    var probe = document.createElement("style");
-    probe.textContent = "*{pointer-events:auto!important}";
-    document.documentElement.appendChild(probe);
-    var stack = document.elementsFromPoint(m.left + m.width / 2, m.top + m.height / 2);
-    probe.remove();
-    for (var i = 0; i < stack.length && !related(stack[i]); i++) above.add(stack[i]);
-  } catch (e) {}
-  window.scrollTo(sx, sy);
-  var mb = mark.getBoundingClientRect();
-  var rx = r.x - window.scrollX, ry = r.y - window.scrollY;
-  var hidden = [];
-  var all = document.querySelectorAll("body *");
-  for (var j = 0; j < all.length; j++) {
-    var el = all[j];
-    if (related(el)) continue;
-    var b = el.getBoundingClientRect();
-    if (!b.width || !b.height || b.right <= rx || b.left >= rx + r.w || b.bottom <= ry || b.top >= ry + r.h) continue;
-    var ground = b.left <= mb.left + 1 && b.top <= mb.top + 1 && b.right >= mb.right - 1 && b.bottom >= mb.bottom - 1;
-    if (ground && !above.has(el)) continue;
-    hidden.push([el, el.style.getPropertyValue("visibility"), el.style.getPropertyPriority("visibility")]);
+    for (const animation of own(Document, "getAnimations")(document)) {
+      const timing = animation.effect && animation.effect.getComputedTiming();
+      if (timing && isFinite(timing.endTime)) animation.finish();
+    }
+  } catch {}
+  // What the mark is in, out of the components too, whose edge contains() does
+  // not see past. A closed one is known from inside alone.
+  const around = new Set();
+  const closed = new Map();
+  const above = (node) => (node instanceof ShadowRoot ? hostOf(node) : (node instanceof Element && slotOf(node)) || parentOf(node));
+  for (let node = above(mark); node && !around.has(node); node = above(node)) {
+    around.add(node);
+    if (node instanceof ShadowRoot) closed.set(hostOf(node), node);
   }
-  hidden.forEach(function (h) { h[0].style.setProperty("visibility", "hidden", "important"); });
-  window.__easybrandkitRestore = function () {
-    hidden.forEach(function (h) {
-      if (h[1]) h[0].style.setProperty("visibility", h[1], h[2]);
-      else h[0].style.removeProperty("visibility");
-    });
-    window.__easybrandkitRestore = null;
+  const treeIn = (el) => innerOf(el) || closed.get(el);
+  const [sx, sy] = [scrollX, scrollY];
+  const over = new Set();
+  // A veil that lets clicks through is named by no list, so everything takes them
+  // meanwhile. By a sheet a script makes, as a page's own rules can forbid a
+  // <style> that comes later.
+  const probe = new CSSStyleSheet();
+  const probed = [];
+  const letHit = (tree) => {
+    const sheets = own(tree === document ? Document : ShadowRoot, "adoptedStyleSheets")(tree);
+    probe.replaceSync("*{pointer-events:auto!important}");
+    sheets.push(probe);
+    probed.push(sheets);
   };
+  try {
+    show(mark, { block: "center", inline: "center", behavior: "instant" });
+    const { left, top, width, height } = boxOf(mark);
+    // A tree's list ends at the mark or at what it is in. In a component's list
+    // stand the elements of the trees around it as well, and a mark put into its
+    // slot is one of them.
+    let looked = 0;
+    const look = (tree) => {
+      if (++looked > ${COMPONENTS_MOST}) return;
+      try {
+        letHit(tree);
+      } catch {}
+      for (const el of (tree === document ? hitsOf : hitsIn)(tree, left + width / 2, top + height / 2)) {
+        const other = treeOf(el) !== tree;
+        if (holds(mark, el) || (other && around.has(el))) return;
+        if (other) continue;
+        const inner = treeIn(el);
+        if (around.has(el)) return inner && around.has(inner) ? look(inner) : undefined;
+        over.add(el);
+        if (inner) look(inner);
+      }
+    };
+    look(document);
+  } catch {}
+  for (const sheets of probed) {
+    const at = sheets.lastIndexOf(probe);
+    if (at >= 0) sheets.splice(at, 1);
+  }
+  scrollTo(sx, sy);
+  const at = boxOf(mark);
+  const [rx, ry] = [r.x - scrollX, r.y - scrollY];
+  const hidden = [];
+  // The whole document, as some covers are put beside its body.
+  const trees = [document];
+  for (const tree of trees) {
+    for (const el of (tree === document ? allOf : allIn)(tree, "*")) {
+      if (holds(mark, el)) continue;
+      const inner = treeIn(el);
+      if (inner) trees.push(inner);
+      const [, styleOf] = styles.find(([type]) => el instanceof type) || [];
+      if (around.has(el) || !styleOf) continue;
+      // What lies above it is hidden whatever its own box is: that of a dialog
+      // is not its backdrop's, and that of a component can have no size. Of the
+      // rest, what is in the cut and is not the ground under the whole mark, and
+      // a pixel or two past the cut too, as a drawing can reach out of its box.
+      if (!over.has(el)) {
+        const b = boxOf(el);
+        if (!b.width || !b.height || b.right <= rx - 2 || b.left >= rx + r.w + 2 || b.bottom <= ry - 2 || b.top >= ry + r.h + 2) continue;
+        if (b.left <= at.left + 1 && b.top <= at.top + 1 && b.right >= at.right - 1 && b.bottom >= at.bottom - 1) continue;
+      }
+      // What is in a component can say that it is visible itself, and a closed one
+      // does not let itself be looked into: there the whole of it is made clear.
+      const style = styleOf(el);
+      for (const [name, value] of over.has(el) || inner || nameOf(el).includes("-") ? [["visibility", "hidden"], ["opacity", "0"]] : [["visibility", "hidden"]]) {
+        hidden.push([style, name, value, style.getPropertyValue(name), style.getPropertyPriority(name)]);
+      }
+    }
+  }
+  window.easybrandkitRestore = () => {
+    for (const [style, name, , value, priority] of hidden) {
+      if (value) style.setProperty(name, value, priority);
+      else style.removeProperty(name);
+    }
+    window.easybrandkitRestore = null;
+  };
+  for (const [style, name, value] of hidden) style.setProperty(name, value, "important");
   return hidden.length;
 }`;
 
 async function isolateMark(cdp, mark, rect) {
   try {
-    const { object } = await cdp.send("DOM.resolveNode", { backendNodeId: mark.backendNodeId });
-    if (!object || !object.objectId) return false;
+    const { object } = await inOwnWorld(cdp, (executionContextId) => cdp.send("DOM.resolveNode", { backendNodeId: mark.backendNodeId, executionContextId }));
+    if (!object || !object.objectId) return;
     await cdp.send("Runtime.callFunctionOn", {
       objectId: object.objectId,
       functionDeclaration: ISOLATE_MARK,
@@ -856,14 +1322,15 @@ async function isolateMark(cdp, mark, rect) {
       returnByValue: true,
     });
     await sleep(150);
-    return true;
   } catch {
-    return false;
+    // The logo is cut as it stands. What was hidden is put back all the same: the
+    // answer alone can have come too late.
   }
 }
 
 async function restorePage(cdp) {
-  await cdp.send("Runtime.evaluate", { expression: "window.__easybrandkitRestore && window.__easybrandkitRestore()" }).catch(() => {});
+  const expression = "window.easybrandkitRestore && window.easybrandkitRestore()";
+  await inOwnWorld(cdp, (contextId) => cdp.send("Runtime.evaluate", { contextId, expression })).catch(() => {});
 }
 
 // A PNG text chunk that names the file a site's logo cut. Tools reading the
@@ -1007,588 +1474,6 @@ const noteHeader = (cdp) => inHeader(cdp, NOTE_HEADER);
 const headerAway = (cdp) => inHeader(cdp, `${HEADER_BACK}(false)`);
 const putHeaderBack = (cdp) => inHeader(cdp, `${HEADER_BACK}(true)`);
 
-// What a vector may hold, and nothing else: the elements a drawing is made of,
-// the attributes they have, the names a style may set and the functions its
-// values may call, those that name an address by themselves, as image-set(),
-// left out. A name that ends in * stands for every name that starts so. Both
-// looks at a logo's SVG go by this one list, the page's own cleaning (see
-// SVG_FILE) and the last look at the text that is written (see holdsCode).
-const KEEPS = {
-  elements: "svg g defs symbol use switch path rect circle ellipse line polyline polygon text tspan textPath title desc style image linearGradient radialGradient stop clipPath mask pattern marker filter feBlend feColorMatrix feComponentTransfer feComposite feConvolveMatrix feDiffuseLighting feDisplacementMap feDistantLight feDropShadow feFlood feFuncA feFuncB feFuncG feFuncR feGaussianBlur feImage feMerge feMergeNode feMorphology feOffset fePointLight feSpecularLighting feSpotLight feTile feTurbulence animateTransform animateMotion mpath".split(" "),
-  attributes: "id class lang role aria-* xml:space xml:lang version baseProfile viewBox preserveAspectRatio systemLanguage type media x y width height d points cx cy r rx ry x1 y1 x2 y2 fx fy fr pathLength transform gradientTransform gradientUnits spreadMethod offset patternUnits patternContentUnits patternTransform clipPathUnits maskUnits maskContentUnits markerUnits markerWidth markerHeight refX refY orient dx dy rotate textLength lengthAdjust startOffset method spacing side path filterUnits primitiveUnits in in2 result mode operator values k1 k2 k3 k4 stdDeviation edgeMode order kernelMatrix divisor bias targetX targetY kernelUnitLength preserveAlpha surfaceScale diffuseConstant specularConstant specularExponent azimuth elevation z pointsAtX pointsAtY pointsAtZ limitingConeAngle tableValues slope intercept amplitude exponent baseFrequency numOctaves seed stitchTiles scale xChannelSelector yChannelSelector radius attributeType begin dur end min max restart repeatCount repeatDur calcMode keyTimes keySplines keyPoints from to by additive accumulate origin".split(" "),
-  styles: "alignment-baseline animation* background* baseline-shift block-size border* box-shadow box-sizing clip clip-path clip-rule color color-interpolation color-interpolation-filters color-profile color-rendering color-scheme contain content-visibility cx cy d direction display dominant-baseline enable-background fill fill-opacity fill-rule filter flood-color flood-opacity font* glyph-orientation-* height image-rendering inline-size isolation kerning letter-spacing lighting-color line-height margin* marker marker-start marker-mid marker-end mask* max-height max-width min-height min-width mix-blend-mode offset* opacity outline* overflow* padding* paint-order perspective* pointer-events r rotate rx ry scale shape-inside shape-padding shape-rendering size-adjust solid-color solid-opacity src stop-color stop-opacity stroke stroke-* tab-size text-* transform transform-box transform-origin transform-style transition* translate unicode-bidi unicode-range user-select vector-effect visibility white-space* width will-change word-break word-spacing word-wrap writing-mode x y position top right bottom left ascent-override descent-override line-gap-override".split(" "),
-  functions: "rgb rgba hsl hsla hwb lab lch oklab oklch color color-mix light-dark icc-color var calc min max clamp round mod rem abs sign sin cos tan asin acos atan atan2 pow sqrt hypot log exp matrix matrix3d translate translate3d translatex translatey translatez scale scale3d scalex scaley scalez rotate rotate3d rotatex rotatey rotatez skew skewx skewy perspective blur brightness contrast drop-shadow grayscale hue-rotate invert opacity saturate sepia linear-gradient radial-gradient conic-gradient repeating-linear-gradient repeating-radial-gradient repeating-conic-gradient polygon circle ellipse inset rect xywh path ray shape cubic-bezier steps linear format local tech selector not is where has lang dir nth-child nth-last-child nth-of-type nth-last-of-type".split(" "),
-  // The kinds of file a data: address may hold: the pictures that are only
-  // pixels, and fonts.
-  pictures: "image/png image/jpeg image/jpg image/gif image/webp image/avif img/png img/jpeg img/jpg".split(" "),
-  fonts: "font/* application/font-* application/x-font-* application/octet-stream application/vnd.ms-fontobject application/vnd.ms-opentype".split(" "),
-};
-const SVG_NS = "http://www.w3.org/2000/svg";
-const XLINK_NS = "http://www.w3.org/1999/xlink";
-
-// Whether the list has the name. This function and the three after it run in
-// the page too (see SVG_FILE), so they need nothing but KEEPS and each other.
-function listed(list, name) {
-  return KEEPS[list].some((one) => (one.endsWith("*") ? name.startsWith(one.slice(0, -1)) : name === one));
-}
-
-// Whether the address is a data: address in base64 of a kind the list has.
-function dataIn(list, address) {
-  const data = /^data:([\w.+-]+\/[\w.+-]+)(?:;[\w-]+=[\w-]+)*;base64,[\w+/=%\s-]*$/i.exec(address);
-  return Boolean(data) && listed(list, data[1].toLowerCase());
-}
-
-// CSS read as a browser reads it, in tokens with their escapes decoded, and
-// what of it a vector keeps, as text: kind is "sheet" for a style element's
-// text, "style" for a style attribute's, or the name of the one property an
-// attribute sets. Comments go, an empty one left where two words would run
-// together, and so do @import, @namespace and @charset, a property the list
-// does not have and one that is not written as a property. An address goes
-// too, address says so, and what stands in its place draws what a browser
-// draws where nothing comes from it. An id of the drawing itself stays only
-// where a browser takes it for that: in any other place, as a background's
-// url(#a), it asks for the file or the page itself. unknown: there is
-// something this does not know, so nothing can be said of the rest: a rule or
-// a function not on the list, a data: address that is no plain picture or
-// font, a bracket or a quote never closed. links and beside: a rule here goes
-// by the links around a shape or by what stands beside it, which another tree
-// can have otherwise.
-function cssKept(css, kind) {
-  const found = { text: css, address: false, unknown: false, links: false, beside: false };
-  if (kind !== "sheet" && kind !== "style" && /^[\w .,#%+-]*$/.test(css)) return found;
-  const SPACE = "[ \\t\\r\\n\\f]";
-  // One way alone to read a run of hex digits, and the end of the text ends a
-  // comment too, as in a browser: a pattern that fails on a long text does not
-  // go over it again and again.
-  const ESCAPE = `\\\\(?:(?:[0-9a-f]{6}|[0-9a-f]{1,5}(?![0-9a-f]))(?:\\r\\n|${SPACE})?|[^\\r\\n\\f0-9a-f])`;
-  const WORD = `(?:--|-?(?:[a-z_\\u0080-\\uffff]|${ESCAPE}))(?:[-\\w\\u0080-\\uffff]|${ESCAPE})*`;
-  const STRING = `"[^"\\\\\\r\\n\\f]*(?:\\\\(?:\\r\\n|[^])[^"\\\\\\r\\n\\f]*)*"|'[^'\\\\\\r\\n\\f]*(?:\\\\(?:\\r\\n|[^])[^'\\\\\\r\\n\\f]*)*'`;
-  const BARE = "[^\"'()\\\\\\u0000-\\u0020\\u007f]*";
-  // What each group of TOKEN is. It is made once, as a file can have a
-  // hundred thousand of these texts.
-  const KINDS = ["", "space", "comment", "string", "call", "at", "word", "hash", "number", "mark"];
-  const TOKEN = (cssKept.token = cssKept.token || new RegExp(`(${SPACE}+)|(/\\*[^]*?(?:\\*/|$))|(${STRING})|(${WORD}\\()|(@${WORD})|(${WORD})|(#(?:[-\\w\\u0080-\\uffff]|${ESCAPE})+)|([-+]?(?:\\d*\\.\\d+|\\d+)(?:e[-+]?\\d+)?(?:%|${WORD})?)|([-{}()[\\]:;,>+~*.|=!/&%^$?])`, "iy"));
-  const ADDRESS = (cssKept.address = cssKept.address || new RegExp(`${SPACE}*(?:(${STRING})|(${BARE}(?:${ESCAPE}${BARE})*))${SPACE}*\\)`, "iy"));
-  // The properties a browser takes an id of the drawing in.
-  const REFERS = /^(?:fill|stroke|clip-path|mask|mask-image|filter|marker|marker-start|marker-mid|marker-end|offset-path)$/;
-  const plain = (raw) =>
-    raw.replace(/\\(?:([0-9a-f]{1,6})(?:\r\n|[ \t\r\n\f])?|(\r\n|[^]))/gi, (all, code, own) => {
-      if (!code) return /[\r\n\f]/.test(own) ? "" : own;
-      const at = parseInt(code, 16);
-      return at === 0 || at > 0x10ffff || (at >= 0xd800 && at <= 0xdfff) ? "\ufffd" : String.fromCodePoint(at);
-    });
-  const unread = () => new Error("not known");
-  const tokens = [];
-  let i = 0;
-  const is = (token, value) => Boolean(token) && token.kind === "mark" && token.value === value;
-  const next = (value) => is(tokens[i], value);
-  const blank = (token) => token.kind === "space" || token.kind === "comment";
-  const textOf = (list) => list.map((token) => token.text).join("");
-  // The tokens up to one of the marks of ends that stands in no bracket.
-  const upTo = (ends) => {
-    const from = i;
-    const open = [];
-    for (; i < tokens.length; i++) {
-      const { kind: what, value } = tokens[i];
-      if (what === "call") open.push(")");
-      if (what !== "mark") continue;
-      if (!open.length && ends.includes(value)) break;
-      if (value === "{" || value === "}") throw unread();
-      if (value === "(" || value === "[") open.push(value === "(" ? ")" : "]");
-      if ((value === ")" || value === "]") && open.pop() !== value) throw unread();
-    }
-    if (open.length) throw unread();
-    return tokens.slice(from, i);
-  };
-  // The tokens of a value, or of what stands before a block (name ""), with
-  // its addresses judged.
-  const judged = (list, name) =>
-    list.map((token) => {
-      if (token.kind === "at" || (token.kind === "call" && !listed("functions", token.value))) throw unread();
-      if (token.kind !== "url") return token;
-      if (!name) throw unread();
-      if (dataIn("pictures", token.value)) return token;
-      const here = token.value.startsWith("#");
-      if (here && REFERS.test(name)) return token;
-      if ((here && name.startsWith("--")) || /^\s*data:/i.test(token.value)) throw unread();
-      found.address = true;
-      return { kind: "word", value: "none", text: REFERS.test(name) ? "url(#left-out)" : "none" };
-    });
-  const declaration = (list) => {
-    const solid = list.filter((token) => !blank(token));
-    if (!solid.length || solid[0].kind !== "word" || !is(solid[1], ":")) return "";
-    const own = solid[0].value.startsWith("--");
-    const name = own ? solid[0].value : solid[0].value.toLowerCase();
-    const bare = name.replace(/^-(?:webkit|moz|ms|o|epub)-/, "");
-    // It sets every property there is, those of no list too.
-    if (bare === "all") throw unread();
-    // An escape can put any character into a name.
-    if (!/^[-\w]+$/.test(name) || (!own && !listed("styles", bare))) return "";
-    // Over the page it is pasted into, a drawing would hide it.
-    if (bare === "position" && !/^(?:static|relative)$/i.test(solid.slice(2).map((token) => token.value).join(" "))) return "";
-    let value = list.slice(list.indexOf(solid[1]) + 1);
-    if (bare === "src") {
-      // Of the files a font names, those within the text.
-      const files = [[]];
-      let deep = 0;
-      for (const token of value) {
-        if (token.kind === "call" || is(token, "(")) deep++;
-        if (is(token, ")")) deep--;
-        if (is(token, ",") && !deep) files.push([]);
-        else files[files.length - 1].push(token);
-      }
-      const kept = files.filter((file) =>
-        file.every((token) => {
-          if (token.kind !== "url" || dataIn("fonts", token.value)) return true;
-          found.address = true;
-          return false;
-        }),
-      );
-      if (!kept.length) return "";
-      return `src:${kept.map((file) => textOf(judged(file.map((token) => (token.kind === "url" ? { ...token, kind: "string" } : token)), "src"))).join(",")}`;
-    }
-    value = judged(value, bare);
-    return `${name}:${textOf(value)}`;
-  };
-  const declarations = (block) => {
-    let out = "";
-    for (;;) {
-      while (i < tokens.length && (blank(tokens[i]) || next(";"))) out += tokens[i++].text;
-      if (i === tokens.length && !block) return out;
-      if (i === tokens.length) throw unread();
-      if (block && next("}")) {
-        i++;
-        return `${out}}`;
-      }
-      const kept = declaration(upTo(block ? ";}" : ";"));
-      out += kept;
-      if (!kept && next(";")) i++;
-    }
-  };
-  const selector = (list) => {
-    let within = 0;
-    let before = null;
-    for (const token of list) {
-      if (is(token, "[")) within++;
-      else if (is(token, "]")) within--;
-      else if (within && is(before, "[") && !blank(token) && (token.kind !== "word" || !(listed("attributes", token.value) || listed("styles", token.value)))) throw unread();
-      else if (!within && is(token, "|")) throw unread();
-      else if (!within && (is(token, "+") || is(token, "~"))) found.beside = true;
-      else if (token.kind === "call") found.beside = found.beside || /^(?:nth-|has$)/.test(token.value);
-      else if (!within && token.kind === "word" && !is(before, ".")) {
-        if (is(before, ":")) found.beside = found.beside || /^(?:first|last|only|empty)/i.test(token.value);
-        found.links = found.links || (is(before, ":") ? /^(?:any-)?link$|^visited$/i : /^(?:a|g|tspan)$/i).test(token.value);
-      }
-      if (!within || !blank(token)) before = token;
-    }
-    return textOf(judged(list, ""));
-  };
-  const sheet = (deep) => {
-    let out = "";
-    for (;;) {
-      while (i < tokens.length && blank(tokens[i])) out += tokens[i++].text;
-      if (i === tokens.length && !deep) return out;
-      if (i === tokens.length || deep > 5) throw unread();
-      if (next("}")) {
-        if (!deep) throw unread();
-        i++;
-        return `${out}}`;
-      }
-      if (tokens[i].kind === "at") {
-        const name = tokens[i++].value.toLowerCase();
-        const prelude = upTo("{;");
-        const ends = !next("{");
-        i++;
-        if (/^(?:import|namespace|charset)$/.test(name) && ends) {
-          if (name === "import") found.address = true;
-          continue;
-        }
-        if (ends || !/^(?:media|supports|font-face|(?:-webkit-)?keyframes)$/.test(name)) throw unread();
-        out += `@${name}${textOf(judged(prelude, ""))}{${name === "font-face" ? declarations(true) : sheet(deep + 1)}`;
-        continue;
-      }
-      const prelude = upTo("{");
-      if (!next("{")) throw unread();
-      i++;
-      out += `${selector(prelude)}{${declarations(true)}`;
-    }
-  };
-  try {
-    for (let at = 0; at < css.length; at = TOKEN.lastIndex) {
-      TOKEN.lastIndex = at;
-      const match = TOKEN.exec(css);
-      if (!match) throw unread();
-      let group = 1;
-      while (match[group] === undefined) group++;
-      const what = KINDS[group];
-      const raw = match[0];
-      const token = { kind: what, value: what === "string" ? plain(raw.slice(1, -1)) : plain(raw), text: raw };
-      if (what === "at") Object.assign(token, { value: token.value.slice(1) });
-      if (what === "call") Object.assign(token, { value: token.value.slice(0, -1).toLowerCase(), text: token.value });
-      if (token.value === "url" && what === "call") {
-        ADDRESS.lastIndex = TOKEN.lastIndex;
-        const address = ADDRESS.exec(css);
-        if (!address) throw unread();
-        TOKEN.lastIndex = ADDRESS.lastIndex;
-        token.kind = "url";
-        token.value = address[1] ? plain(address[1].slice(1, -1)) : plain(address[2]);
-        token.text = `url(${address[0]}`;
-        // Written as it reads, so that no reader takes it for another.
-        if (address[0].includes("\\")) {
-          if (/["'()\\\u0000-\u0020\u007f]/.test(token.value)) throw unread();
-          token.text = `url(${token.value})`;
-        }
-      }
-      tokens.push(token);
-    }
-    // A comment between a space or a mark that ends a word and anything else
-    // parts nothing.
-    const parts = (token) => Boolean(token) && token.kind !== "space" && !(token.kind === "mark" && "{};,:".includes(token.value));
-    tokens.forEach((token, at) => {
-      if (token.kind === "comment") token.text = parts(tokens[at - 1]) && parts(tokens[at + 1]) ? "/**/" : "";
-    });
-    if (kind === "sheet") found.text = sheet(0);
-    else if (kind === "style") found.text = declarations(false);
-    else found.text = textOf(judged(upTo(""), kind));
-  } catch {
-    found.unknown = true;
-  }
-  return found;
-}
-
-// What a vector keeps of an element's attribute, by the name it is written
-// with: its text, or null where it goes, with address and unknown as cssKept
-// gives them. A link leads to an id of the drawing itself or, for a
-// picture, is a data: picture of the plain kinds: an SVG in one could hold
-// anything again.
-function attributeKept(element, name, value) {
-  if (name === "href" || name === "xlink:href") {
-    let from = 0;
-    let end = value.length;
-    while (from < end && value.charCodeAt(from) <= 32) from++;
-    while (end > from && value.charCodeAt(end - 1) <= 32) end--;
-    const to = value.slice(from, end);
-    if (to.startsWith("#")) return { text: to };
-    if (/^(?:image|feImage)$/.test(element) && dataIn("pictures", to)) return { text: to };
-    const data = /^data:/i.test(to);
-    return { text: null, address: Boolean(to) && !data, unknown: data };
-  }
-  if (name === "attributeName") return { text: /^(?:transform|gradientTransform|patternTransform)$/.test(value) ? value : null };
-  if (name === "style") {
-    const kept = cssKept(value, "style");
-    return kept.text.trim() ? kept : { ...kept, text: null };
-  }
-  // HTML's reader takes nearly any character into a name. And src and
-  // background are styles, but no attributes of a drawing.
-  if (!/^[\w:-]+$/.test(name) || /^(?:src$|background)/.test(name)) return { text: null };
-  if (listed("attributes", name)) return { text: /\/\/|@import|\burl\s*\(|\b(?:javascript|vbscript|data|file|blob|https?):/i.test(value) ? null : value };
-  return listed("styles", name) ? cssKept(value, name) : { text: null };
-}
-
-// The logo as a vector file, run in a JavaScript world of the kit's own (see
-// inOwnWorld), since a page can change the builtins of its own world and so
-// switch off what is dropped here. With no text, `this` is an inline <svg>:
-// it is copied with the page's styles written onto every part as plain
-// attributes (a class in the site's stylesheet, currentColor and CSS
-// variables resolved to the colors they came to), without the parts the page
-// hides, and with the symbols and gradients it uses from elsewhere in the
-// page. With text, the text is the SVG file an <img> showed.
-//
-// Either way a new tree is made of it with what KEEPS lists and nothing
-// else, in a document that shows and loads nothing: elements of the SVG
-// namespace alone, a link around a part of the drawing as a plain group,
-// text only where a drawing has it. What it gives is the file's text, or the
-// word of WHY_NONE that says why no vector stands for this drawing, or "".
-// address: a part of it comes from an address. An <img> loads nothing from
-// one, so what a file of its own names there was not in the picture and
-// goes; a page does, so there it is no longer the same logo. motion: a part
-// shows only while an <animate> or a <set> runs, which are not kept, as
-// each can change a link: the drawing is the same picture without that part,
-// or cannot be drawn here to be told.
-const SVG_FILE = `async function (text) {
-  var NS = "${SVG_NS}";
-  var XLINK = "${XLINK_NS}";
-  var KEEPS = ${JSON.stringify(KEEPS)};
-  ${listed}
-  ${dataIn}
-  ${cssKept}
-  ${attributeKept}
-  var NOT_DRAWN = /^(defs|symbol|clippath|mask|pattern|marker|lineargradient|radialgradient|filter)$/;
-  var INHERITED = ["fill", "fill-opacity", "fill-rule", "stroke", "stroke-width", "stroke-opacity", "stroke-linecap", "stroke-linejoin", "stroke-miterlimit", "stroke-dasharray", "stroke-dashoffset", "visibility", "clip-rule", "color", "font-family", "font-size", "font-weight", "font-style", "letter-spacing", "text-anchor", "dominant-baseline", "writing-mode", "paint-order"];
-  var OWN = { "opacity": "1", "clip-path": "none", "mask": "none", "filter": "none", "stop-color": "rgb(0, 0, 0)", "stop-opacity": "1", "mix-blend-mode": "normal", "contain": "none" };
-  // An address of the page itself with an id names a part of the drawing.
-  var here = document.URL.split("#")[0];
-  var local = function (v) { return String(v).replace(/url\\((["']?)([^"')]*)#([^"')]+)\\1\\)/g, function (all, quote, address, id) { return !address || address === here ? "url(#" + id + ")" : all; }); };
-  var parts = function (el) { return [el].concat([].slice.call(el.getElementsByTagName("*"))); };
-  var root;
-  if (typeof text === "string") {
-    var doc = new DOMParser().parseFromString(text, "image/svg+xml");
-    root = doc.documentElement;
-    if (!root || root.namespaceURI !== NS || doc.getElementsByTagName("parsererror").length) return "";
-  } else {
-    var source = this;
-    if (!source || source.namespaceURI !== NS) return "";
-    root = source.cloneNode(true);
-    var from = parts(source);
-    var to = parts(root);
-    // Asked of the browser's own interface: a drawing can hold a form in a
-    // foreignObject, which gives its field named parentNode for it, and the
-    // walk up from that field went on without end.
-    var parentOf = Object.getOwnPropertyDescriptor(Node.prototype, "parentNode").get;
-    var unused = function (el) {
-      for (var p = parentOf.call(el); p && p !== source; p = parentOf.call(p)) if (NOT_DRAWN.test(String(p.localName).toLowerCase())) return true;
-      return false;
-    };
-    // Each part's look goes on as plain attributes (fill="#f7f8f8"), which
-    // tools reading SVG outside a browser understand. A style attribute over
-    // fill="currentColor" left one importer guessing, and Linear's white logo
-    // came out black. The root says where it differs from the SVG defaults,
-    // a group where it differs from its parent, and every shape carries its
-    // own fill and stroke, for readers that skip what the root passes down.
-    var DRAWN = /^(path|rect|circle|ellipse|line|polyline|polygon|text|tspan|textpath|use)$/;
-    var PAINT = /^(fill|stroke)/;
-    var INITIAL = { "fill": "rgb(0, 0, 0)", "fill-opacity": "1", "fill-rule": "nonzero", "stroke": "none", "stroke-width": "1px", "stroke-opacity": "1", "stroke-linecap": "butt", "stroke-linejoin": "miter", "stroke-miterlimit": "4", "stroke-dasharray": "none", "stroke-dashoffset": "0px", "visibility": "visible", "clip-rule": "nonzero", "font-style": "normal", "font-weight": "400", "font-size": "16px", "letter-spacing": "normal", "text-anchor": "start", "dominant-baseline": "auto", "writing-mode": "horizontal-tb", "paint-order": "normal" };
-    var TYPE = /^(font-|letter-spacing|text-anchor|dominant-baseline|writing-mode)/;
-    var hex = function (v) {
-      var m = /^rgb\\((\\d+), (\\d+), (\\d+)\\)$/.exec(v);
-      return m ? "#" + [m[1], m[2], m[3]].map(function (n) { return ("0" + Number(n).toString(16)).slice(-2); }).join("") : v;
-    };
-    var hasText = source.getElementsByTagName("text").length > 0;
-    // content-visibility hides all that is in a group, a text, a <use> and
-    // their like in Chrome 155, and nothing of a shape or a picture. In Chrome
-    // 159 it hides nothing in a group either. So the browser is asked, by parts
-    // made for it, one in the other. What a <use> shows cannot be asked for: it
-    // goes as a group does.
-    var HOLDS = /^(g|a|switch|svg|use|text|tspan|textPath)$/;
-    var answers = {};
-    var hides = function (kind) {
-      if (kind in answers) return answers[kind];
-      var made = (kind === "text" ? ["svg", "text", "tspan"] : /^t/.test(kind) ? ["svg", "text", kind, "tspan"] : ["svg", kind === "use" ? "g" : kind, "g"]).map(function (name) { return document.createElementNS(NS, name); });
-      made.reduce(function (within, el) {
-        el.style.setProperty("all", "initial", "important");
-        return within.appendChild(el);
-      }, document.documentElement);
-      made[made.length - 2].style.setProperty("content-visibility", "hidden", "important");
-      var inner = made[made.length - 1];
-      answers[kind] = !(inner.checkVisibility && inner.checkVisibility());
-      made[0].remove();
-      return answers[kind];
-    };
-    var gone = [];
-    for (var i = 0; i < from.length; i++) {
-      // An animation has no look, and its fill says how it ends.
-      if (/^(animate|animateTransform|animateMotion|set)$/.test(from[i].localName)) continue;
-      var cs = getComputedStyle(from[i]);
-      var hidden = cs.display === "none" || (HOLDS.test(from[i].localName) && cs.getPropertyValue("content-visibility") === "hidden" && hides(from[i].localName));
-      if (i > 0 && hidden && !unused(from[i])) { gone.push(to[i]); continue; }
-      var up = i > 0 ? getComputedStyle(parentOf.call(from[i])) : null;
-      var look = {};
-      var drawn = i > 0 && DRAWN.test(String(from[i].localName).toLowerCase());
-      INHERITED.forEach(function (prop) {
-        var v = cs.getPropertyValue(prop);
-        if (!v || (TYPE.test(prop) && !hasText)) return;
-        var differs = drawn && PAINT.test(prop) ? INITIAL[prop] !== v : up ? up.getPropertyValue(prop) !== v : prop === "color" || INITIAL[prop] !== v;
-        if (differs) look[prop] = v;
-      });
-      Object.keys(OWN).forEach(function (prop) {
-        var v = cs.getPropertyValue(prop);
-        // Of a drawing's parts, only a text is clipped by it.
-        if (prop === "contain" && from[i].localName !== "text") return;
-        if (v && v !== OWN[prop]) look[prop] = v;
-      });
-      // What the page set (a class, fill="currentColor", fill="var(--text)")
-      // is replaced by what it came to.
-      INHERITED.concat(Object.keys(OWN)).forEach(function (prop) { to[i].removeAttribute(prop); });
-      [].slice.call(to[i].attributes).forEach(function (at) {
-        if (at.value.indexOf("var(") !== -1) to[i].removeAttribute(at.name);
-      });
-      to[i].removeAttribute("style");
-      // Two of them are no attributes of a drawing.
-      var styles = [];
-      Object.keys(look).forEach(function (prop) {
-        var v = hex(local(look[prop]));
-        if (prop === "mix-blend-mode" || prop === "contain") styles.push(prop + ":" + v);
-        else to[i].setAttribute(prop, v);
-      });
-      if (styles.length) to[i].setAttribute("style", styles.join(";"));
-    }
-    gone.forEach(function (el) { if (el.parentNode) el.parentNode.removeChild(el); });
-    var box = source.getBoundingClientRect();
-    if (!root.getAttribute("viewBox")) root.setAttribute("viewBox", "0 0 " + box.width + " " + box.height);
-    root.setAttribute("width", String(Math.round(box.width * 100) / 100));
-    root.setAttribute("height", String(Math.round(box.height * 100) / 100));
-    var defs = null;
-    for (var round = 0; round < 5; round++) {
-      var wanted = [];
-      parts(root).forEach(function (el) {
-        [].slice.call(el.attributes).forEach(function (at) {
-          if (/(^|:)href$/.test(at.name) && at.value.charAt(0) !== "#" && at.value.indexOf("#") !== -1) {
-            try { if (new URL(at.value, document.baseURI).href.split("#")[0] === here) at.value = at.value.slice(at.value.indexOf("#")); } catch (e) {}
-          }
-          if (/(^|:)href$/.test(at.name) && at.value.charAt(0) === "#") wanted.push(at.value.slice(1));
-          at.value.replace(/url\\(#([^)]+)\\)/g, function (all, id) { wanted.push(id); return all; });
-        });
-      });
-      var added = false;
-      wanted.forEach(function (id) {
-        if (parts(root).some(function (el) { return el.getAttribute("id") === id; })) return;
-        var used = document.getElementById(id);
-        if (!used || used.namespaceURI !== NS) return;
-        if (!defs) { defs = document.createElementNS(NS, "defs"); root.insertBefore(defs, root.firstChild); }
-        defs.appendChild(used.cloneNode(true));
-        added = true;
-      });
-      if (!added) break;
-    }
-  }
-  var clean = new DOMParser().parseFromString('<svg xmlns="' + NS + '"/>', "image/svg+xml");
-  var TEXT = /^(text|tspan|textPath|title|desc|style)$/;
-  var inFile = typeof text === "string";
-  var copies = new Map();
-  var moved = [];
-  var address = false, unknown = false, links = false, beside = false, relinked = false, dropped = false, xlinked = false;
-  var judge = function (kept) {
-    address = address || Boolean(kept.address);
-    unknown = unknown || Boolean(kept.unknown);
-    links = links || Boolean(kept.links);
-    beside = beside || Boolean(kept.beside);
-    return kept.text;
-  };
-  var copy = function (el, parent) {
-    // A browser takes a style element of XHTML for one of the drawing's.
-    var name = el.namespaceURI === NS || (el.localName === "style" && el.namespaceURI === "http://www.w3.org/1999/xhtml") ? el.localName : "";
-    var link = name === "a";
-    if (link) name = /^(text|tspan|textPath)$/.test(parent) ? "tspan" : "g";
-    // An animateTransform of anything but a transform is run by no browser.
-    var turns = name !== "animateTransform" || attributeKept(name, "attributeName", String(el.getAttribute("attributeName"))).text !== null;
-    // Nor is a part drawn that asks for an extension a browser does not have,
-    // as Illustrator's own data does.
-    var asks = el.getAttribute("requiredExtensions");
-    var drawn = asks === null || (/\\S/.test(asks) && asks.trim().split(/\\s+/).every(function (one) { return one === "http://www.w3.org/1999/xhtml" || one === "http://www.w3.org/1998/Math/MathML"; }));
-    if (link) relinked = true;
-    if (name === "animate" || name === "set") moved.push(el);
-    // HTML in the drawing goes. One that shows something was a part of it.
-    if (name === "foreignObject" && drawn && (/\\S/.test(el.textContent) || el.querySelector("img, canvas, video, svg, [style*=background i]"))) unknown = true;
-    // The styles of an inline <svg> are on its parts already.
-    if (!turns || !drawn || !listed("elements", name) || (name === "style" && !inFile)) return null;
-    var made = clean.createElementNS(NS, name);
-    copies.set(el, made);
-    var own = el.getAttributeNS(null, "href");
-    [].slice.call(el.attributes).forEach(function (at) {
-      var ns = at.namespaceURI;
-      var called = !ns ? at.localName : ns === XLINK && at.localName === "href" ? "xlink:href" : ns === "http://www.w3.org/XML/1998/namespace" ? "xml:" + at.localName : "";
-      if (!called || (!ns && called.indexOf(":") !== -1)) return;
-      // A browser that finds an href looks at no xlink:href.
-      if (link && /href$/.test(called)) return;
-      if (called === "xlink:href" && own !== null && attributeKept(name, "href", own).text === null) return;
-      var value = judge(attributeKept(name, called, at.value));
-      if (value === null) return;
-      if (called === "xlink:href") xlinked = true;
-      made.setAttributeNS(ns, called, value);
-    });
-    var bare = /^(title|desc|style)$/.test(name);
-    [].slice.call(el.childNodes).forEach(function (node) {
-      if (node.nodeType === 1) {
-        var child = bare ? null : copy(node, name);
-        if (child) made.appendChild(child);
-        else dropped = true;
-      } else if ((node.nodeType === 3 || node.nodeType === 4) && (TEXT.test(name) || !/\\S/.test(node.nodeValue))) made.appendChild(clean.createTextNode(node.nodeValue));
-    });
-    if (name === "style") made.textContent = judge(cssKept(made.textContent, "sheet"));
-    return made;
-  };
-  var out = copy(root, "");
-  if (!out || out.localName !== "svg") return "";
-  if (xlinked) out.setAttributeNS("http://www.w3.org/2000/xmlns/", "xmlns:xlink", XLINK);
-  if (unknown || (links && relinked) || (beside && dropped)) return "unknown";
-  if (address && !inFile) return "address";
-  var file = function () { return new XMLSerializer().serializeToString(out); };
-  // More of them than there is time to look at are not looked at.
-  if (moved.length > 200) return "motion";
-  if (moved.length) {
-    // An animation that starts as one of them ends goes with them.
-    var ids = moved.map(function (el) { return el.id; }).filter(Boolean);
-    copies.forEach(function (made, el) {
-      var timing = " " + el.getAttribute("begin") + ";" + el.getAttribute("end");
-      if (/^animate/.test(el.localName) && ids.some(function (id) { return timing.indexOf(id + ".") !== -1; })) moved.push(el);
-    });
-    var ofId = function (id) { return parts(root).filter(function (el) { return el.id === id; })[0]; };
-    var still = new Set();
-    moved.forEach(function (el) {
-      var to = el.getAttributeNS(null, "href") || el.getAttributeNS(XLINK, "href");
-      var made = copies.get(to ? ofId(to.trim().slice(1)) : el.parentNode);
-      if (made) still.add(made);
-    });
-    var seen = async function () {
-      var img = new Image();
-      img.src = "data:image/svg+xml," + encodeURIComponent(file());
-      await img.decode();
-      var scale = Math.min(1, 400 / Math.max(img.naturalWidth, img.naturalHeight, 1));
-      var canvas = document.createElement("canvas");
-      canvas.width = Math.max(1, Math.round(img.naturalWidth * scale));
-      canvas.height = Math.max(1, Math.round(img.naturalHeight * scale));
-      var pen = canvas.getContext("2d", { willReadFrequently: true });
-      pen.drawImage(img, 0, 0, canvas.width, canvas.height);
-      return pen.getImageData(0, 0, canvas.width, canvas.height).data;
-    };
-    // What an animation leaves behind once it has ended, or shows as it
-    // begins where it never ends, is written onto its part for a look, all of
-    // them together. One that waits for a click leaves nothing. False where
-    // it cannot be told.
-    var before = [];
-    var rested = function () {
-      return moved.every(function (el) {
-        if (!/^(animate|set)$/.test(el.localName)) return true;
-        var get = function (name) { return el.getAttribute(name) || ""; };
-        if (get("begin") && get("begin").split(";").every(function (one) { return /^\\s*([^.\\s]+\\.)?(?!(begin|end)\\b)[a-z]\\w*(?![\\w.])/i.test(one) || !/\\S/.test(one); })) return true;
-        var set = el.localName === "set";
-        var round = get("repeatCount") === "indefinite" || get("repeatDur") === "indefinite";
-        if (!round && get("fill") !== "freeze" && !(set && !/\\d/.test(get("dur")))) return true;
-        var values = get("values").split(";").map(function (one) { return one.trim(); }).filter(Boolean);
-        // One that has only its end begins at what the part is written with.
-        if (round && !set && !values.length && !get("from")) return true;
-        var value = set ? get("to") : round ? values[0] || get("from") : values.pop() || get("to");
-        var name = get("attributeName");
-        var to = el.getAttributeNS(null, "href") || el.getAttributeNS(XLINK, "href");
-        var made = copies.get(to ? ofId(to.trim().slice(1)) : el.parentNode);
-        if (!made) return true;
-        var plain = listed("attributes", name);
-        if (!value || (!plain && !listed("styles", name))) return false;
-        var into = plain ? name : "style";
-        before.push([made, into, made.getAttribute(into)]);
-        made.setAttribute(into, plain ? value : (made.getAttribute(into) || "") + ";" + name + ":" + value + "!important");
-        return true;
-      });
-    };
-    // A picture that cannot be drawn here, as where the page's own rules
-    // for its pictures refuse it, is taken for one that shows nothing.
-    try {
-      var until = Date.now() + 5000;
-      var whole = await seen();
-      var known = rested();
-      var rest = known && before.length ? await seen() : whole;
-      before.reverse().forEach(function (was) {
-        if (was[2] === null) was[0].removeAttribute(was[1]);
-        else was[0].setAttribute(was[1], was[2]);
-      });
-      if (!known || whole.some(function (v, k) { return v !== rest[k]; })) return "motion";
-      for (var made of still) {
-        if (Date.now() > until) return "motion";
-        var spot = made.nextSibling, within = made.parentNode, less = null;
-        if (made !== out) {
-          within.removeChild(made);
-          less = await seen();
-          within.insertBefore(made, spot);
-        }
-        if (whole.every(function (v, k) { return v === (less ? less[k] : 0); })) return "motion";
-      }
-    } catch (e) {
-      return "motion";
-    }
-  }
-  return file();
-}`;
-
 // The SVG file an <img> showed, as the browser loaded it: no second request,
 // and nothing fetched from here at an address the page gave. "" when the
 // image is not an SVG file or its text is gone.
@@ -1605,89 +1490,21 @@ async function svgSource(cdp, src) {
   }
 }
 
-// Whether the text of a vector holds anything but a drawing, by the same list
-// (see KEEPS). What comes back from the page is still the page's, so the file
-// is read here too, where nothing of the page's can change the answer, and
-// strictly, as XMLSerializer writes one <svg>: a tag, its attributes in
-// double quotes, text and character references, each element closed in turn.
-// Anything else is taken for no drawing, a comment, a CDATA section, a
-// processing instruction and a doctype among them, and so are an element, an
-// attribute or a style the list does not have, and one it would change.
-function holdsCode(svg) {
-  const TAG = /<(\/?)([A-Za-z]+)/y;
-  const ATTRIBUTE = / ([A-Za-z][\w:.-]*)="([^"<]*)"/y;
-  const END = /(\/?)>/y;
-  const from = (pattern, at) => {
-    pattern.lastIndex = at;
-    return pattern.exec(svg);
-  };
-  // The text a reader of XML takes, or null where a reference is none.
-  const read = (text) => {
-    let known = true;
-    const plain = text.replace(/&(?:(amp|lt|gt|quot|apos)|#(\d{1,7})|#x([0-9a-fA-F]{1,6}));|&/g, (all, name, ten, sixteen) => {
-      if (name) return { amp: "&", lt: "<", gt: ">", quot: '"', apos: "'" }[name];
-      const code = ten ? Number(ten) : parseInt(sixteen, 16);
-      if (all !== "&" && (code === 9 || code === 10 || code === 13 || (code >= 32 && code <= 0x10ffff && !(code >= 0xd800 && code <= 0xdfff)))) return String.fromCodePoint(code);
-      known = false;
-      return "";
-    });
-    return known ? plain : null;
-  };
-  const same = (kept, text) => !kept.address && !kept.unknown && kept.text === text;
-  const open = [];
-  let at = 0;
-  do {
-    const next = svg.indexOf("<", at);
-    const top = open[open.length - 1];
-    if (next === -1) return true;
-    if (next > at) {
-      const text = read(svg.slice(at, next));
-      if (text === null || (/\S/.test(text) && !/^(?:text|tspan|textPath|title|desc|style)$/.test(top))) return true;
-      if (top === "style" && !same(cssKept(text, "sheet"), text)) return true;
-    }
-    const tag = from(TAG, next);
-    if (!tag) return true;
-    const [, closing, name] = tag;
-    at = TAG.lastIndex;
-    if (closing) {
-      if (open.pop() !== name) return true;
-    } else {
-      if (!listed("elements", name) || (!open.length && name !== "svg") || /^(?:title|desc|style)$/.test(top)) return true;
-      for (let own = from(ATTRIBUTE, at); own; own = from(ATTRIBUTE, at)) {
-        at = ATTRIBUTE.lastIndex;
-        const value = read(own[2]);
-        if (value === null) return true;
-        if (own[1] === "xmlns" || own[1] === "xmlns:xlink") {
-          if (value !== (own[1] === "xmlns" ? SVG_NS : XLINK_NS)) return true;
-        } else if (!same(attributeKept(name, own[1], value), value)) return true;
-      }
-    }
-    const end = from(END, at);
-    if (!end || (closing && end[1])) return true;
-    at = END.lastIndex;
-    if (!closing && !end[1]) open.push(name);
-  } while (open.length);
-  return at !== svg.length;
-}
-
-// Why a logo has no vector, for the kit's notes, by the word SVG_FILE gives.
-const WHY_NONE = {
-  address: "a part of its drawing comes from an address, as a picture or a sprite in a file of its own does, and a vector holds nothing from an address",
-  motion: "a part of its drawing is animated, and without the animation, which a vector leaves out, the logo may not be whole",
-  unknown: "its drawing holds something easybrandkit does not know, and a vector holds only what it knows for a drawing",
-};
-
-// Writes the mark's vector as file in dir when the page draws it as SVG (an
-// inline <svg>, or an <img> of an SVG file). The file name, or "", and in
-// notes why there is none where the drawing itself is the reason.
+// The mark's vector when the page draws it as SVG (an inline <svg>, or an
+// <img> of an SVG file), cleaned by the first step of svgclean.js, SVG_FILE.
+// That runs in a JavaScript world of the kit's own (see inOwnWorld), since a
+// page can change the builtins of its own world and so switch off what is
+// dropped there. svg is "" where there is none, and why the word SVG_FILE
+// gives for it where the drawing itself is the reason, else "".
 const SVG_LIMIT = 2_000_000;
-async function saveVector(cdp, mark, dir, file, notes = []) {
-  if (mark.kind !== "svg" && mark.kind !== "img") return "";
+async function vectorOf(cdp, mark) {
+  const none = { svg: "", why: "" };
+  if (mark.kind !== "svg" && mark.kind !== "img") return none;
   try {
     const text = mark.kind === "img" ? await svgSource(cdp, mark.src) : null;
-    if (text === "" || (text && text.length > SVG_LIMIT)) return "";
+    if (text === "" || (text && text.length > SVG_LIMIT)) return none;
     const { object } = await inOwnWorld(cdp, (executionContextId) => cdp.send("DOM.resolveNode", { backendNodeId: mark.backendNodeId, executionContextId }));
-    if (!object || !object.objectId) return "";
+    if (!object || !object.objectId) return none;
     const { result } = await cdp.send("Runtime.callFunctionOn", {
       objectId: object.objectId,
       functionDeclaration: SVG_FILE,
@@ -1701,16 +1518,23 @@ async function saveVector(cdp, mark, dir, file, notes = []) {
     // title and text, which a terminal ran where the file was shown.
     const svg = xmlText(String((result && result.value) || ""));
     const why = Object.hasOwn(WHY_NONE, svg) ? svg : svg.startsWith("<svg") && svg.length <= SVG_LIMIT && holdsCode(svg) ? "unknown" : "";
-    if (why) notes.push(`${file.replace(/\.svg$/, ".png")} has no vector beside it: ${WHY_NONE[why]}.`);
-    if (why || !svg.startsWith("<svg") || svg.length > SVG_LIMIT) return "";
-    fs.writeFileSync(path.join(dir, file), svg + "\n", { flag: "wx" });
-    return file;
-  } catch (err) {
-    // A file that cannot be written fails the run: what it has of the file
-    // would otherwise go into the kit.
-    if (err.syscall) throw err;
-    return "";
+    return why || !svg.startsWith("<svg") || svg.length > SVG_LIMIT ? { svg: "", why } : { svg, why };
+  } catch {
+    return none;
   }
+}
+
+// Writes the mark's vector (vectorOf()) as file in dir: the file name, or ""
+// for none, and in notes why there is none where the drawing says so, with
+// easybrandkit named: in a brand kit's own files "this kit" would be the
+// brand's. A file that cannot be written fails the run: what it has of the
+// file would otherwise go into the kit.
+async function saveVector(cdp, mark, dir, file, notes = [], vector = null) {
+  const { svg, why } = vector || (await vectorOf(cdp, mark));
+  if (why) notes.push(`${file.replace(/\.svg$/, ".png")} has no vector beside it: ${WHY_NONE[why].replace("this kit", "easybrandkit")}.`);
+  if (!svg) return "";
+  fs.writeFileSync(path.join(dir, file), svg + "\n", { flag: "wx" });
+  return file;
 }
 
 // Whether an <img> mark shows its picture: one whose picture did not load,
@@ -1753,9 +1577,13 @@ const pictureCame = async (cdp, copy) => (await askPicture(cdp, copy, CAME)) ===
 // logo whose header picture's request failed and whose footer copy, marked
 // lazy, came on a later request was missing from the kit, which said that
 // no logo was found on the page. Why a mark drawn as SVG has no vector goes
-// into notes, for the kit's own.
-async function captureLogos(cdp, marks, dir, pageWidth, pageHeight, unshown = [], notes = []) {
+// into notes, for the kit's own. A mark that is one saved already is left out
+// (savedBefore()): it leaves no file and no note, and stands in seen alone,
+// which holds every logo found in the order of the marks, as the brand's name
+// and the logo's color are read from all of them (see kit.js readPage).
+async function captureLogos(cdp, marks, dir, pageWidth, pageHeight, unshown = [], notes = [], seen = []) {
   const written = [];
+  const kept = { dir, written, seen, notes, drawn: [] };
   await cdp.send("DOM.getDocument", { depth: 0 });
   for (const own of marks) {
     let mark = own;
@@ -1772,16 +1600,30 @@ async function captureLogos(cdp, marks, dir, pageWidth, pageHeight, unshown = []
         continue;
       }
     }
-    const before = written.length;
-    await cutOut(cdp, mark, dir, pageWidth, pageHeight, written, notes);
-    if (mark !== own && written.length === before && own.src) unshown.push(own.src);
+    const before = seen.length;
+    await cutOut(cdp, mark, pageWidth, pageHeight, kept);
+    if (mark !== own && seen.length === before && own.src) unshown.push(own.src);
   }
   return written;
 }
 
-// The mark cut out as captureLogos says, added to written, or nothing when
-// it gives no logo.
-async function cutOut(cdp, mark, dir, pageWidth, pageHeight, written, notes) {
+// Whether a logo is one saved before it: its vector is the same, byte for
+// byte, on a ground of the same kind, light or dark, or, where it has none,
+// its cut is. The first one stays, so the header's before the footer's. On
+// the other kind of ground the cut shows the mark there, and it is saved. So
+// is one on a solid ground after one over a picture, whose cut holds a part
+// of that picture. drawn is the vector and the cut of each logo saved, by its
+// place in written.
+function savedBefore(logo, svg, png, written, drawn) {
+  return drawn.some((had, k) => {
+    if (!svg) return !had.svg && had.png.equals(png);
+    return had.svg === svg && isDark(written[k].background) === isDark(logo.background) && !(written[k].onPicture && !logo.onPicture);
+  });
+}
+
+// The mark cut out as captureLogos says, added to seen, and to written with
+// its files unless it was saved before, or nothing when it gives no logo.
+async function cutOut(cdp, mark, pageWidth, pageHeight, { dir, written, seen, notes, drawn }) {
   const scrollY = await bringIntoView(cdp, mark);
   const box = await restingBox(cdp, mark, scrollY);
   if (!box) return;
@@ -1791,12 +1633,12 @@ async function cutOut(cdp, mark, dir, pageWidth, pageHeight, written, notes) {
   const height = Math.min(pageHeight - y, box.h + 2 * LOGO_MARGIN);
   if (!(width > 0 && height > 0)) return;
   const scale = Math.min(8, Math.max(2, 240 / height, 1000 / width));
-  const isolated = await isolateMark(cdp, mark, { x, y, w: width, h: height });
+  await isolateMark(cdp, mark, { x, y, w: width, h: height });
   let shot;
   try {
     shot = await capture(cdp, x, y, width, height, scale);
   } finally {
-    if (isolated) await restorePage(cdp);
+    await restorePage(cdp);
   }
   const png = tagPng(Buffer.from(shot.data || "", "base64"), "Source", "easybrandkit logo");
   if (png.length < 33) return;
@@ -1817,10 +1659,9 @@ async function cutOut(cdp, mark, dir, pageWidth, pageHeight, written, notes) {
   const background = ground ? ground.hex : mark.background;
   const color = onPicture ? "" : logoInk(png, background);
   const file = `logo-${String(written.length + 1).padStart(2, "0")}.png`;
-  fs.writeFileSync(path.join(dir, file), png, { flag: "wx" });
-  written.push({
+  const logo = {
     file,
-    svg: await saveVector(cdp, mark, dir, file.replace(/\.png$/, ".svg"), notes),
+    svg: "",
     where: mark.where,
     kind: mark.kind,
     background,
@@ -1830,7 +1671,16 @@ async function cutOut(cdp, mark, dir, pageWidth, pageHeight, written, notes) {
     color,
     src: mark.src,
     alt: mark.alt,
-  });
+  };
+  const vector = await vectorOf(cdp, mark);
+  // The vector of a header's logo is worth having where its cut shows nothing.
+  if ((!vector.svg || mark.where === "page") && isBlank(png)) return;
+  seen.push(logo);
+  if (savedBefore(logo, vector.svg, png, written, drawn)) return;
+  fs.writeFileSync(path.join(dir, file), png, { flag: "wx" });
+  logo.svg = await saveVector(cdp, mark, dir, file.replace(/\.png$/, ".svg"), notes, vector);
+  written.push(logo);
+  drawn.push({ svg: vector.svg, png });
 }
 
 // The pixels of a PNG as Chrome writes it: 8-bit RGB or RGBA, not
@@ -1878,6 +1728,35 @@ function decodePng(png) {
     }
   }
   return { width, height, pixel: (x, y) => pixels.subarray(y * stride + x * channels, y * stride + x * channels + 3) };
+}
+
+// Whether a cut shows nothing but its ground, a color or one that runs into
+// another: what stood there had faded out for the next of a row, or is as white
+// as the page. A drawing of any kind has edges, where the color a few pixels on
+// is another one.
+const EDGE_AWAY = 8;
+const EDGE_LEAST = 24;
+const EDGES_FEW = 0.0005;
+function isBlank(png) {
+  let image;
+  try {
+    image = decodePng(png);
+  } catch {
+    return false;
+  }
+  if (!image) return false;
+  let left = (image.width * image.height * EDGES_FEW) / 4;
+  for (let y = 0; y < image.height; y += 2) {
+    for (let x = 0; x < image.width; x += 2) {
+      const [r, g, b] = image.pixel(x, y);
+      for (const [nx, ny] of [[x + EDGE_AWAY, y], [x, y + EDGE_AWAY]]) {
+        if (nx >= image.width || ny >= image.height) continue;
+        const [nr, ng, nb] = image.pixel(nx, ny);
+        if (Math.abs(r - nr) + Math.abs(g - ng) + Math.abs(b - nb) >= EDGE_LEAST && --left < 0) return false;
+      }
+    }
+  }
+  return true;
 }
 
 // The color a logo is drawn in: the most common color of the cut that is
@@ -1948,4 +1827,4 @@ function groundOf(png, band, sides = { top: true, right: true, bottom: true, lef
   return { hex: "#" + middle.map((v) => v.toString(16).padStart(2, "0")).join(""), solid: near >= samples.length * 0.9 };
 }
 
-module.exports = { findLogos, readSnapshot, noteHeader, headerAway, putHeaderBack, captureLogos, saveVector, readWords, brandLink, brandTokens, tagPng, logoInk, groundOf, CHALLENGE_TITLE, LOADED };
+module.exports = { STYLES, findLogos, readSnapshot, noteHeader, headerAway, putHeaderBack, captureLogos, saveVector, readWords, brandLink, brandTokens, tagPng, logoInk, isBlank, groundOf, CHALLENGE_TITLE, LOADED };

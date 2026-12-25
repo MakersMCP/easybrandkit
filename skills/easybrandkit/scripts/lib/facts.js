@@ -24,7 +24,7 @@ const { Worker } = require("worker_threads");
 const { navigate, inOwnWorld, takeMove, lostForFacts, markRead } = require("./chrome");
 const { guardFor, sameHost, portOf, notPublicByForm } = require("./address");
 const { judgedRequest } = require("./dial");
-const { metrics, walk, waitForContent, hideOverlays } = require("./page");
+const { metrics, walk, waitForContent, hideOverlays, freeScroll } = require("./page");
 const { CHALLENGE_TITLE } = require("./logos");
 const { findClaims, pageOf, textOf, lineOf, regionOf, tidy } = require("./claims");
 const { sleep, timeLeft } = require("./time");
@@ -585,6 +585,7 @@ async function readFactPages(cdp, home, log, { role = "home", guard = guardFor(h
         continue;
       }
       await waitForContent(cdp);
+      await freeScroll(cdp);
       await walk(cdp);
       const m = await metrics(cdp);
       await hideOverlays(cdp, m.width, m.viewportHeight);

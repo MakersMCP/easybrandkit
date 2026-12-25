@@ -32,10 +32,10 @@ const held = (dir) =>
     });
 
 // A temp folder of the test's own with a mode, of 40 bytes, so that on Linux
-// one nobody else may write in is the browser's temp folder too (chrome.js
-// tempOf()), and beside it a folder of the person's: in it every name a run
-// makes, reads or removes in its browser's profile, two of them links into the
-// socket's folder of another browser.
+// the browser is given its profile there as ".", the folder it starts in
+// (chrome.js tempOf()), and beside it a folder of the person's: in it every
+// name a run makes, reads or removes in its browser's profile, two of them
+// links into the socket's folder of another browser.
 function place(t, script) {
   const parent = fs.mkdtempSync(path.join(path.resolve(os.tmpdir()), "e"));
   const chrome = path.join(parent, "chrome");
@@ -124,7 +124,7 @@ test("where others may change names in the temp folder, the browser's profile is
       assert.match(path.basename(own), /^easybrandkit-chrome-[A-Za-z0-9]{6}$/, what);
       if (shared) assert.match(path.basename(profile), /^[0-9a-f]{16}$/);
       assert.equal(rights, "drwx------", what);
-      if (!["darwin", "win32"].includes(process.platform)) assert.equal(given, shared || Buffer.byteLength(at.temp) > 58 ? "." : at.temp, what);
+      if (!["darwin", "win32"].includes(process.platform)) assert.equal(given, ".", what);
       else if (shared) assert.notEqual(given, at.temp, what);
     }
   }

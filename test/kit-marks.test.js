@@ -108,7 +108,7 @@ test("a header that slides away as the page is walked down, and stays away at it
     assert.deepEqual(kit.logos.map(({ where, kind }) => [where, kind]), wheres.map((where) => [where, "svg"]), `${what}: ${JSON.stringify(kit.logos)}`);
     const logo = pixelOf(path.join(dir, kit.logos[0].file));
     assert.deepEqual([logo.pixel(logo.width >> 1, logo.height >> 1), logo.pixel(2, 2)], [[0, 46, 109], [240, 240, 250]], what);
-    assert.deepEqual(kit.links.map(({ type }) => type).sort(), ["instagram", "youtube"], "the networks are links of the kit's still");
+    assert.deepEqual(kit.links.map(({ type }) => type).sort(), ["instagram", "linkedin", "youtube"], "the networks are links of the kit's still");
     // At 2x: the header's ground, and the logo on it.
     const screen = pixelOf(path.join(dir, "screen-01.png"));
     assert.deepEqual([screen.pixel(1600, 80), screen.pixel(360, 86)], [[240, 240, 250], [0, 46, 109]], what);
@@ -257,8 +257,10 @@ test("a site that is itself a network keeps its own marks, in links to itself, a
         ["https://bsky.app/profile/acme.com", "Acme on Bluesky"],
         ["https://developers.acme.com/", "Acme for developers"],
       ],
-      ["header", "Acme", "Acme for developers"],
+      ["header", "Acme"],
     ],
+    // The same without a logo that leads home beside it.
+    ["https://www.acme.com/", own("/", "Acme"), [["https://www.facebook.com/", "Acme on Facebook"], ["https://developers.acme.com/", "Acme for developers"]], ["header", "Acme for developers"]],
   ];
   const { server, origin } = await serve((req, res) => {
     const [, picture] = /^\/picture-(\d)\.svg$/.exec(req.url) || [];
@@ -311,6 +313,8 @@ test("the site's own logo in a link to a store, a repository or a network is its
     ["a wide icon whose link names the network", { header: link(LINKEDIN, drawn(84, 21), 'title="Acme on LinkedIn"') }, []],
     ["a file with the network's name", { header: link("https://x.com/acme", img("logo_x.svg", "Acme", 90, 30)) }, []],
     ["a store's badge", { header: link(STORE, img("get.svg", "Download Acme on the App Store", 135, 40)), footer: link(PLAY, img("get.svg", "Acme on Google Play", 135, 40)) }, []],
+    // migros.com.tr's badge of Huawei's store, on 2026-12-25.
+    ["badges of other stores among the page's logos", { header: own, main: link("https://appgallery.huawei.com/#/app/C1", img("logos/app-gallery.svg", "Acme App Gallery", 140, 52)) + link("https://chromewebstore.google.com/detail/acme/abc", img("logos/chrome.svg", "Add Acme to Chrome", 140, 52)) }, ["header Acme 160x40"]],
     ["a badge of a brand with a word of the store's name", { name: "Acme Store", footer: link(STORE, img("get.svg", "Download on the App Store", 135, 40)) }, []],
     ["icons in the footer that say the brand's name alone", { footer: link(LINKEDIN, img("in.svg", "Acme", 32, 32)) + link(REPO, img("gh.svg", "Acme", 32, 32)) }, []],
     ["a photo of a feed", { header: own, footer: link("https://www.instagram.com/p/C1a2b3/", img("photo.svg", "Photo by Acme", 300, 300)) }, ["header Acme 160x40"]],
@@ -337,4 +341,190 @@ test("the site's own logo in a link to a store, a repository or a network is its
   const { kit } = await makeKit(`${origin}/`, { dir: path.join(parent, "kit"), stores: false });
   assert.deepEqual(kit.logos.map(({ where, kind, svg: vector }) => [where, kind, vector]), [["header", "img", "logo-01.svg"]], JSON.stringify(kit.logos));
   assert.ok(kit.colors.some(({ hex }) => hex === "#0a3ca0"), JSON.stringify(kit.colors));
+});
+
+// What some hundred known sites showed on 2026-12-25: the logo everybody sees was
+// missing on eight of them, and on twelve a button, a flag, a gift or another
+// firm's icon came back as one.
+const BLUE = "rgb(10,60,160)";
+const drawing = (w, h, more = "") => svg(BLUE, w, h).replace("<svg", `<svg ${more}`);
+const anchor = (href, inner, more = "") => `<a href="${href}" ${more}>${inner}</a>`;
+const DOT = `url(&quot;data:image/svg+xml,${encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 9 9"><rect width="9" height="9" fill="rgb(10,60,160)"/></svg>')}&quot;)`;
+// Reads each case's page, { lang, name, at, main, footer, ... }, at an address
+// of its own, and compares its marks with what the case says.
+async function marksOf(t, cases) {
+  const { server, origin } = await serve((req, res) => {
+    if (/\.(svg|png)$/.test(req.url)) return res.writeHead(200, { "content-type": "image/svg+xml" }).end(svg(BLUE, 200, 50));
+    const number = /^\/(?:[a-z]{2}\/)?(\d+)(?:\/|$)/.exec(req.url);
+    const one = number && cases[Number(number[1])];
+    if (!one) return res.writeHead(404).end();
+    const { lang = "", name = "Acme", top = "", main = "", footer = "" } = one[1];
+    html(res, `<!doctype html><html${lang && ` lang="${lang}"`}><head><title>${name}</title><meta property="og:site_name" content="${name}"></head><body style="margin:0;background:rgb(255,255,255)">
+      ${top}<main style="height:1500px">${main}</main><footer style="height:320px">${footer}</footer></body></html>`);
+  });
+  t.after(() => server.close());
+  const chrome = await launch({ width: 1600, height: 900 }, { guard: guardFor(origin) });
+  t.after(() => killBrowsers());
+  const cdp = await openPage(chrome, { width: 1600, height: 900 });
+  for (const [i, [what, { path: at = "" }, said]] of cases.entries()) {
+    const address = `${origin}${at}/${i}`;
+    await navigate(cdp, address);
+    const m = await metrics(cdp);
+    const { marks } = await findLogos(cdp, address, m.width, m.height);
+    assert.deepEqual(marks.map(({ where, kind, alt, w, h }) => [where, kind, alt, `${Math.round(w)}x${Math.round(h)}`].filter(Boolean).join(" ")), said, `${what}: ${JSON.stringify(marks)}`);
+  }
+}
+
+test("the logo in a link home is the header's where nothing around it says header, where the header stands below an advertisement, and where the link draws it by CSS or on a canvas", { skip: noBrowser }, async (t) => {
+  const bar = (inner) => `<div style="height:64px">${inner}</div>`;
+  const header = (inner) => `<header style="height:64px">${inner}</header>`;
+  const logo = drawing(160, 20);
+  const styled = (style, more = "") => `<a href="/" ${more} style="display:inline-block;width:132px;height:60px;${style}"></a>`;
+  await marksOf(t, [
+    // tailwindcss.com, posthog.com, theguardian.com.
+    ["a bar that no name says is one", { top: bar(anchor("/", logo, 'aria-label="Home"')) }, ["header svg 160x20"]],
+    ["the same one with a second logo further down", { top: bar(anchor("/", logo)), main: `<div style="height:900px"></div>${anchor("/", drawing(90, 30))}` }, ["header svg 160x20"]],
+    ["a logo further down than any header's alone", { main: `<div style="height:900px"></div>${anchor("/", drawing(90, 30))}` }, []],
+    // bbc.com.
+    ["a header below an advertisement", { top: `<div style="height:578px"></div>${header(anchor("/", logo))}` }, ["header svg 160x20"]],
+    ["a bar beside a header without a logo", { top: header('<a href="/pricing">Pricing</a>') + bar(anchor("/", logo)) }, ["header svg 160x20"]],
+    ["a header with its logo over a page's own link home", { top: header(anchor("/", logo)) + bar(anchor("/", drawing(100, 40))) }, ["header svg 160x20"]],
+    // svelte.dev, framer.com, basecamp.com.
+    ["a background", { top: header(styled(`background:${DOT}`, 'aria-label="Acme"')) }, ["header css 132x60"]],
+    ["a link that its class calls home", { top: header(styled(`background:${DOT}`, 'class="home-link"')), footer: anchor("/", drawing(90, 30)) }, ["header css 132x60", "footer svg 90x30"]],
+    ["a link that draws a house", { top: header(styled(`background:${DOT}`, 'class="icon-home"')), footer: anchor("/", drawing(90, 30)) }, ["footer svg 90x30"]],
+    ["a mask", { top: header(styled(`background:${BLUE};-webkit-mask-image:${DOT};mask-image:${DOT}`)) }, ["header css 132x60"]],
+    ["a mask beside the name", { top: header(`<a href="./" style="display:inline-block;width:90px;height:26px"><i style="display:inline-block;width:16px;height:24px;background:${BLUE};mask-image:${DOT}"></i>Acme</a>`) }, ["header css 90x26"]],
+    ["a canvas", { top: header(anchor("/", '<canvas width="68" height="57"></canvas>', 'aria-label="Acme" style="display:inline-block;width:68px;height:57px"')) }, ["header css 68x57"]],
+    ["a background beside other words", { top: header(`<a href="/" style="display:inline-block;width:132px;height:30px;background:${DOT}">See what is new</a>`) }, []],
+    ["a gradient", { top: header(styled("background:linear-gradient(red,blue)")) }, []],
+    // bombas.com: a glyph of an icon font, which stands in no alphabet.
+    ["a glyph", { top: `<style>.g::before{content:"\\e901";display:block;width:107px;height:22px}</style>${header(anchor("/", '<span class="g" style="display:block"></span>', 'aria-label="Acme" style="display:inline-block;width:107px;height:22px"'))}` }, ["header css 107x22"]],
+    ["a glyph as text", { top: header(anchor("/", '<i style="font:20px/22px monospace">&#xe901;</i>', 'aria-label="Acme" style="display:inline-block;width:107px;height:22px"')) }, ["header css 107x22"]],
+    ["a letter", { top: header(anchor("/", '<i style="font:20px/22px monospace">A</i>', 'aria-label="Acme" style="display:inline-block;width:107px;height:22px"')) }, []],
+    ["a background beside a drawn logo", { top: header(styled(`background:${DOT}`) + anchor("/", logo)) }, ["header svg 160x20"]],
+  ]);
+});
+
+test("a link leads home at the site's root, at the root of the page's own language, at the page's own address and at an index page, and with a query, a fragment or another language only where something says so or what stands in it is larger than an icon", { skip: noBrowser }, async (t) => {
+  const drawn = (w, h) => (href, more = "", rest = {}) => ({ top: `<header style="height:64px">${anchor(href, drawing(w, h), more)}</header>`, ...rest });
+  const [page, icon] = [drawn(160, 20), drawn(24, 24)];
+  const [yes, small, no] = [["header svg 160x20"], ["header svg 24x24"], []];
+  await marksOf(t, [
+    ["the root", page("/"), yes],
+    ["the root of another host", page("//acme.example/"), no],
+    ["a page", page("/pricing"), no],
+    ["the page itself", page("/3"), yes],
+    ["an icon that leads to the root", icon("/"), small],
+    ["an index page", page("/index.html"), yes],
+    ["a page called home", page("/home"), yes],
+    ["another page of one word", page("/homes"), no],
+    // The page's language by its <html>, by its address, or not said.
+    ["the page's language", page("/tr", "", { lang: "tr-TR" }), yes],
+    ["the page's country", page("/en-tr/", "", { lang: "tr" }), yes],
+    ["another language", icon("/en", "", { lang: "tr" }), no],
+    ["another language, larger than an icon", page("/en", "", { lang: "tr" }), yes],
+    ["a language where the page names none", page("/en"), yes],
+    ["the language of the page's address", page("/de/", "", { lang: "en", path: "/de" }), yes],
+    ["another language than its address's", icon("/fr/", "", { lang: "en", path: "/de" }), no],
+    // webflow.com, shopify.com.
+    ["a query alone", icon("/?ref=nav"), no],
+    ["a query, larger than an icon", page("/?ref=nav"), yes],
+    ["a query of a link that says home", icon("/?ref=nav", 'aria-label="Home Page"'), small],
+    ["a query of a link that says logo", icon("/?ref=nav", 'class="nav-logo_link"'), small],
+    ["a query of a link with the brand's name", icon("/?ref=nav", 'title="Acme"'), small],
+    ["a jump on the page", icon("#main", 'title="Back to the top"'), no],
+    ["no address", { top: `<header style="height:64px"><a>${drawing(160, 20)}</a></header>` }, no],
+  ]);
+});
+
+test("a button, a flag, a house, a sentence and another firm's icon are no logos, and what stands beside a word of the menu is one only where the page has no other", { skip: noBrowser }, async (t) => {
+  const header = (inner) => `<header style="height:64px">${inner}</header>`;
+  const logo = anchor("/", drawing(160, 20));
+  const box = "display:inline-block;width:102px;height:36px";
+  const img = (file, alt, w, h, more = "") => `<img src="/${file}" alt="${alt}" width="${w}" height="${h}" ${more}>`;
+  await marksOf(t, [
+    // github.com, zapier.com.
+    ["a button whose class says brand", { top: header(logo + anchor("/signup", "Sign up", `class="Primer_Brand__Button-module__Button btn-brand" style="${box}"`)) }, ["header svg 160x20"]],
+    ["that button alone", { top: header(anchor("/signup", "Sign up", `class="btn-brand" style="${box}"`) + `<button class="btn-brand" style="${box}">Log in</button>`) }, []],
+    ["a link of the menu whose class says logo", { top: header(anchor("/about", "Acme", `class="logo" style="${box}"`)) }, ["header css 102x36"]],
+    ["the name in a class that says brand, in a link to a page", { top: header(anchor("/docs", "Acme Docs", `class="navbar-brand" style="${box}"`)) }, ["header css 102x36"]],
+    ["a button with the brand's name in it", { top: header(anchor("/signup", "Sign up for Acme", `class="btn-brand" style="${box}"`)) }, []],
+    ["the name in a class that says brand, in no link", { top: header(`<div class="navbar-brand" style="${box}">Acme</div>`) }, ["header css 102x36"]],
+    // grafana.com.
+    ["an icon in a button", { top: header(logo + `<button aria-label="Search Acme">${img("search-ai.svg", "Search icon", 40, 24)}</button>`) }, ["header svg 160x20"]],
+    ["a logo in a button", { top: header(`<button aria-label="Menu">${img("acme-logo.svg", "", 120, 24)}</button>`) }, ["header img 120x24"]],
+    // webflow.com.
+    ["another firm's icon in a link that names the brand", { top: header(logo), footer: anchor("https://chat.example/?q=acme", drawing(24, 24), 'aria-label="Ask AI about Acme"') }, ["header svg 160x20"]],
+    ["that icon alone", { footer: anchor("https://chat.example/?q=acme", drawing(24, 24), 'aria-label="Ask AI about Acme"') }, []],
+    ["the brand's logo in a link to its other site", { top: header(anchor("https://shop.acme-store.example/", drawing(150, 30), 'aria-label="Acme"')) }, ["header svg 150x30"]],
+    // gitlab.com.
+    ["a sentence", { top: header(logo), main: img("tiles.png", "Nine tiles that stand for what Acme does, arranged around the Acme logo", 267, 267) }, ["header svg 160x20"]],
+    ["a name", { main: img("tiles.png", "Acme logo", 267, 67) }, ["page img Acme logo 267x67"]],
+    // trendyol.com.
+    ["a flag and an arrow in a link home", { lang: "en", top: header(logo), footer: anchor("/en", `${img("tr.svg", "Türkiye flag", 32, 22, 'class="country-flag"')}Türkiye${img("chevron_17.svg", "", 14, 14)}`) }, ["header svg 160x20"]],
+    ["a house beside Home", { top: header(anchor("/", `${drawing(24, 24, 'class="icon-home"')}Home`) + logo) }, ["header svg 160x20"]],
+    ["a drawing beside Ana sayfa", { lang: "tr", top: header(anchor("/", `${drawing(24, 24)}Ana sayfa`) + logo) }, ["header svg 160x20"]],
+    ["the word Home for a screen reader alone", { top: header(anchor("/", `${drawing(160, 20)}<span style="position:absolute;width:1px;height:1px;overflow:hidden">Home</span>`)) }, ["header svg 160x20"]],
+    ["a drawing beside the brand's name", { name: "Vue-js", top: header(anchor("/", `${drawing(24, 24)}Vue.js`)) }, ["header svg 24x24"]],
+    ["a drawing beside other words", { top: header(anchor("/", `${drawing(40, 40)}The best of everything`)) }, ["header svg 40x40"]],
+    // rubyonrails.org.
+    ["a customer's logo with a word of a slogan", { name: "Acme: get your agents to work for the whole team", top: header(logo), main: img("logo-freeagents.svg", "Freeagents", 190, 70) }, ["header svg 160x20"]],
+    // calendly.com, deathwishcoffee.com, lemonde.fr, excalidraw.com.
+    ["another firm's logo whose text names the brand after it", { top: header(logo), main: img("google-logo.svg", "Google logo, an Acme integration", 32, 32) }, ["header svg 160x20"]],
+    ["a magazine's logo in a link to it", { top: header(logo), main: anchor("https://taste.example/best", img("Taste_Logo_White.png", "Learn more about Acme on Taste.", 148, 148)) }, ["header svg 160x20"]],
+    ["the brand's logo, called by a sentence's first words", { main: img("mark.svg", "The Acme logo on a dark ground", 148, 48) + img("mark-2.svg", "Logo of Acme, white", 140, 48) }, ["page img The Acme logo on a dark ground 148x48", "page img Logo of Acme, white 140x48"]],
+    ["a gift beside its offer", { top: header(logo + anchor("/gift", drawing(24, 24), 'aria-label="Offer Acme"')) }, ["header svg 160x20"]],
+    ["that gift alone", { top: header(anchor("/gift", drawing(24, 24), 'aria-label="Offer Acme"')) }, []],
+    ["a lock whose link names the brand at its end", { footer: anchor("/blog/keys", drawing(19, 19), 'aria-label="Blog post on encryption in Acme"') }, []],
+    // getir.com, php.net.
+    ["a product's logo beside the link home", { top: header(logo + anchor("/water", img("w.svg", "AcmeWater", 53, 16)) + anchor("/8", img("logo-8.svg", "Acme 8.6", 77, 22))), footer: anchor("/", drawing(90, 30)) + anchor("/life", img("life-logo.svg", "Acme Life", 50, 50)) }, ["header svg 160x20", "footer svg 90x30"]],
+    ["products' logos where no link leads home", { top: header(anchor("/water", img("w.svg", "AcmeWater", 53, 16)) + anchor("/8", img("logo-8.svg", "Acme 8.6", 77, 22))) }, ["header img Acme 8.6 77x22", "header img AcmeWater 53x16"]],
+    // An app without a header.
+    ["a logo that its class alone names", { main: `<div class="center"><div class="AcmeLogo small">${drawing(40, 40, 'class="AcmeLogo-icon"')}${drawing(229, 28, 'class="AcmeLogo-text"')}</div></div>` }, ["page svg 40x40", "page svg 229x28"]],
+    ["such a logo where the header has one", { top: header(logo), main: `<div class="acme-logo">${drawing(40, 40)}</div>` }, ["header svg 160x20"]],
+    ["such a logo down the page", { main: `<div style="height:1000px"></div><div class="acme-logo">${drawing(40, 40)}</div>` }, []],
+    ["a wall of customers' logos under the site's own prefix", { main: `<div class="acme-logo-grid">${[60, 70, 80].map((w) => `<div class="acme-logo-item">${drawing(w, 30)}</div>`).join("")}</div>` }, []],
+    ["three with a class that says logo", { main: [60, 70, 80].map((w) => `<div class="acme-logo">${drawing(w, 30)}</div>`).join("") }, []],
+    ["a customer's name under such a class", { main: `<div class="acme-logo">${img("c.svg", "Shell", 60, 30)}</div>` }, []],
+    ["the link home before what stands left of it", { top: header(img("acme-group-logo.svg", "Acme Group logo", 52, 20) + logo) }, ["header svg 160x20", "header img Acme Group logo 52x20"]],
+  ]);
+});
+
+// As reddit.com and adobe.com were read on 2026-12-25: the turn of the wheel
+// that brings a page back to its top went to a list at its left edge, so the
+// page stood at its end, or some way down, and its header was not the page's.
+test("a page whose list at the left edge takes the wheel is read from its top again", { skip: noBrowser }, async (t) => {
+  const { server, origin } = await serve((req, res) =>
+    html(res, `<!doctype html><html lang="en"><head><title>Acme</title><meta property="og:site_name" content="Acme"></head><body style="margin:0;background:#fff">
+      <header style="position:sticky;top:0;height:60px;background:#fff"><a href="/" aria-label="Acme">${svg("rgb(10,60,160)", 120, 30)}</a></header>
+      <nav style="position:fixed;left:0;top:60px;bottom:0;width:200px;overflow-y:auto;overscroll-behavior:contain"><div style="height:3000px">Topics</div></nav>
+      <main style="margin-left:200px;height:4000px"><h1>First words</h1></main></body></html>`),
+  );
+  const parent = fs.mkdtempSync(path.join(path.resolve(os.tmpdir()), "easybrandkit-out-"));
+  t.after(() => {
+    server.close();
+    fs.rmSync(parent, { recursive: true, force: true });
+  });
+  const { kit } = await makeKit(origin, { dir: path.join(parent, "kit"), stores: false });
+  assert.deepEqual(kit.logos.map(({ where, kind }) => [where, kind]), [["header", "svg"]], JSON.stringify(kit.logos));
+});
+
+// As salesforce.com was: one of a row of icons that change places, faded out
+// as it was cut, came as a blue square.
+test("a picture that shows nothing but the ground it stands on is no logo", { skip: noBrowser }, async (t) => {
+  const { server, origin } = await serve((req, res) => {
+    if (req.url === "/acme-logo-white.svg") return res.writeHead(200, { "content-type": "image/svg+xml" }).end(svg("#fff", 160, 40));
+    html(res, `<!doctype html><html lang="en"><head><title>Acme</title><meta property="og:site_name" content="Acme"></head><body style="margin:0;background:#fff">
+      <header style="height:60px"><a href="/" aria-label="Acme">${svg("rgb(10,60,160)", 120, 30)}</a></header>
+      <main style="height:1500px"><img src="/acme-logo-white.svg" alt="Acme logo"><div style="width:300px;padding:40px;background:linear-gradient(90deg,#0358e6,#0a6cff)"><img src="/acme-logo-white.svg" alt="Acme logo, white" style="opacity:0"></div></main></body></html>`);
+  });
+  const parent = fs.mkdtempSync(path.join(path.resolve(os.tmpdir()), "easybrandkit-out-"));
+  t.after(() => {
+    server.close();
+    fs.rmSync(parent, { recursive: true, force: true });
+  });
+  const { kit } = await makeKit(origin, { dir: path.join(parent, "kit"), stores: false });
+  assert.deepEqual(kit.logos.map(({ file, where }) => [file, where]), [["logo-01.png", "header"]], JSON.stringify(kit.logos));
+  assert.deepEqual(kit.notes, []);
 });

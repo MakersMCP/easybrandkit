@@ -16,7 +16,7 @@ const path = require("node:path");
 const zlib = require("node:zlib");
 const { spawn, spawnSync } = require("node:child_process");
 const { once } = require("node:events");
-const { findChrome, openPage, tempOf } = require("../skills/easybrandkit/scripts/lib/chrome");
+const { findChrome, openPage, tempOf, STAND_INS } = require("../skills/easybrandkit/scripts/lib/chrome");
 const { setTimeLimit } = require("../skills/easybrandkit/scripts/lib/time");
 const dialLib = require("../skills/easybrandkit/scripts/lib/dial");
 
@@ -61,6 +61,51 @@ async function serve(handler) {
   const server = http.createServer(handler).listen(0, "127.0.0.1");
   await new Promise((resolve) => server.once("listening", resolve));
   return { server, origin: `http://127.0.0.1:${server.address().port}` };
+}
+
+// Minimal PNG reader for 8-bit RGB/RGBA, non-interlaced (what Chrome writes).
+function readPng(file) {
+  const buf = fs.readFileSync(file);
+  let pos = 8;
+  let width = 0;
+  let height = 0;
+  let channels = 0;
+  const idat = [];
+  while (pos < buf.length) {
+    const len = buf.readUInt32BE(pos);
+    const type = buf.toString("ascii", pos + 4, pos + 8);
+    const data = buf.subarray(pos + 8, pos + 8 + len);
+    if (type === "IHDR") {
+      width = data.readUInt32BE(0);
+      height = data.readUInt32BE(4);
+      channels = data[9] === 6 ? 4 : 3;
+    } else if (type === "IDAT") idat.push(data);
+    pos += 12 + len;
+  }
+  const raw = zlib.inflateSync(Buffer.concat(idat));
+  const stride = width * channels;
+  const pixels = Buffer.alloc(height * stride);
+  for (let y = 0; y < height; y++) {
+    const filter = raw[y * (stride + 1)];
+    for (let x = 0; x < stride; x++) {
+      const v = raw[y * (stride + 1) + 1 + x];
+      const a = x >= channels ? pixels[y * stride + x - channels] : 0;
+      const b = y > 0 ? pixels[(y - 1) * stride + x] : 0;
+      const c = x >= channels && y > 0 ? pixels[(y - 1) * stride + x - channels] : 0;
+      let p = v;
+      if (filter === 1) p = v + a;
+      else if (filter === 2) p = v + b;
+      else if (filter === 3) p = v + ((a + b) >> 1);
+      else if (filter === 4) {
+        const pa = Math.abs(b - c);
+        const pb = Math.abs(a - c);
+        const pc = Math.abs(a + b - 2 * c);
+        p = v + (pa <= pb && pa <= pc ? a : pb <= pc ? b : c);
+      }
+      pixels[y * stride + x] = p & 0xff;
+    }
+  }
+  return { width, height, pixel: (x, y) => [...pixels.subarray(y * stride + x * channels, y * stride + x * channels + 3)] };
 }
 
 const svg = (fill, w, h) => `<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}"><rect width="${w}" height="${h}" fill="${fill}"/></svg>`;
@@ -114,19 +159,19 @@ function ownTemp(t) {
   return temp;
 }
 
-// The same, one the browser is given as its own temp folder too, so what it
-// leaves there is seen: on Linux it is given its profile where the temp
-// folder's path is short, and its profile again, as ".", where it is long
-// (see chrome.js tempOf). null, and nothing checked, when the system's temp
-// folder is too deep for one. Of the mode 700, as in each temp folder a test
+// The same, one that on macOS the browser is given as its own temp folder too,
+// so what it leaves there is seen: on Linux it is given its profile there,
+// which goes with all it holds (see chrome.js tempOf). null, and nothing
+// checked, when the system's temp folder is too deep for one. Of the mode 700, as in each temp folder a test
 // makes: one that a umask of 002 leaves open to its group is one where others
 // may change names (temp.js), which test/temp-shared.test.js looks at.
+const inProfile = STAND_INS;
 function sharedTemp(t) {
   const parent = fs.mkdtempSync(path.join(path.resolve(os.tmpdir()), "t"));
   t.after(() => fs.rmSync(parent, { recursive: true, force: true }));
   const temp = path.join(parent, "s".repeat(Math.max(1, 40 - Buffer.byteLength(parent) - 1)));
   fs.mkdirSync(temp, { mode: 0o700 });
-  if (tempOf(path.join(temp, "easybrandkit-chrome-XXXXXX"), temp).TMPDIR === temp && !(process.platform === "darwin" && path.join(temp, "com.google.Chrome.XXXXXX", "SingletonSocket").length > 103)) return temp;
+  if ((inProfile || tempOf(path.join(temp, "easybrandkit-chrome-XXXXXX"), temp).TMPDIR === temp) && !(process.platform === "darwin" && path.join(temp, "com.google.Chrome.XXXXXX", "SingletonSocket").length > 103)) return temp;
   t.diagnostic(`${temp} is too deep for the browser to make its own folders in it, so what it leaves there is not checked`);
   return null;
 }
@@ -771,4 +816,4 @@ function setEnv(t, values) {
   }
 }
 
-module.exports = { CLI, sh, pngOf, serve, svg, filesOf, writeFiles, ownTemp, sharedTemp, deepIn, runCli, EARLIER, ANSWERER, useAnswerer, ANSWER, brandPage, BOT_CHECK, held, dialHere, counting, openssl, CLOSED_UNDER, turn, openingTab, pageComes, cdnSite, reloadedKit, limitFromOpening, withStalledTab, countingBoth, until, RELAY, useRelay, readNetLog, setEnv };
+module.exports = { CLI, sh, pngOf, readPng, serve, svg, filesOf, writeFiles, ownTemp, inProfile, sharedTemp, deepIn, runCli, EARLIER, ANSWERER, useAnswerer, ANSWER, brandPage, BOT_CHECK, held, dialHere, counting, openssl, CLOSED_UNDER, turn, openingTab, pageComes, cdnSite, reloadedKit, limitFromOpening, withStalledTab, countingBoth, until, RELAY, useRelay, readNetLog, setEnv };

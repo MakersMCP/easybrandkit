@@ -29,7 +29,7 @@
 const fs = require("fs");
 const path = require("path");
 const { launch, openPage, navigate, triedSoFar, triedNotes, refusedNotes, proxyNotes, lostSheets, sheetLostUnder, lostSheetNotes, sheetLostFailure, lostPictures, pictureLostUnder, lostPictureNotes, pictureLostFailure, lostScripts, lostScriptNotes, markRead, takeMove, pageFailed, noKit } = require("./chrome");
-const { metrics, walk, waitForContent, hideOverlays, resetPictureWait, capture } = require("./page");
+const { metrics, walk, waitForContent, hideOverlays, freeScroll, resetPictureWait, capture } = require("./page");
 const { findLogos, captureLogos, readWords, noteHeader, headerAway, putHeaderBack } = require("./logos");
 const { renderCard } = require("./card");
 const { brandYml } = require("./brandyml");
@@ -41,6 +41,8 @@ const { checkDir, defaultFolder, folderRefused } = require("./folder");
 const { wholeOf } = require("./paths");
 const { guardFor, refusedAddresses, readUrl, notPublicByForm, interfacesUnread } = require("./address");
 const { moreFiles } = require("./programs");
+const { keepFonts, facesOf } = require("./fontfaces");
+const { line, unsigned, told } = require("./signed");
 const { plainText, toJson, md, mdAddress, mdLine, fenceFor } = require("./text");
 const version = require("./version");
 
@@ -77,7 +79,7 @@ function normalizeUrl(raw, { example = "easybrandkit acme.com" } = {}) {
   if (!text) throw new Error(`Give a website address, for example: ${example}`);
   const whole = /^[a-z][a-z0-9+.-]*:\/\//i.test(text);
   const url = whole || !otherKind(text) ? readUrl(whole ? text : `https://${text}`) : null;
-  if (!url || !/^https?:$/.test(url.protocol) || !url.hostname) throw new Error(`Not a web address: ${text}`);
+  if (!url || !/^https?:$/.test(url.protocol) || !url.hostname) throw new Error(`Not a web address: ${unsigned(text)}`);
   return url.href;
 }
 
@@ -208,12 +210,14 @@ function withLogoColor(colors, logos) {
 // The first screen at 2x, without what hideOverlays tells floats over it,
 // as a cookie bar, a chat bubble or a promo box. header: the page's header
 // was gone after the walk, so it can be again (see logos.js noteHeader).
-async function captureFirstScreen(cdp, dir, { header = false } = {}) {
+// marks: the header's, by the browser's number of each, as what holds one is
+// no overlay.
+async function captureFirstScreen(cdp, dir, { header = false, marks = [] } = {}) {
   await cdp.send("Runtime.evaluate", { expression: "window.scrollTo({ top: 0, left: 0, behavior: 'instant' })" }).catch(() => {});
   await sleep(600);
   if (header) await putHeaderBack(cdp);
   const m = await metrics(cdp);
-  await hideOverlays(cdp, m.width, m.viewportHeight);
+  await hideOverlays(cdp, m.width, m.viewportHeight, marks);
   const shot = await capture(cdp, 0, 0, m.width, m.viewportHeight, 2, false);
   const png = Buffer.from(shot.data || "", "base64");
   if (png.length < 24) return [];
@@ -282,6 +286,7 @@ async function readPage(url, dir, log, { alsoNamed = "", facts = false, deeper =
   let inPlace = null;
   try {
     const cdp = await openPage(chrome, SCREEN);
+    const takeFonts = keepFonts(cdp);
     resetPictureWait();
     log(`Opening ${url}`);
     let pageUrl;
@@ -301,15 +306,15 @@ async function readPage(url, dir, log, { alsoNamed = "", facts = false, deeper =
     // through to the site.
     if (errorPage(cdp.answer)) {
       const challenge = await metrics(cdp)
-        .then((size) => findLogos(cdp, pageUrl, size.width, size.height, alsoNamed))
+        .then((size) => findLogos(cdp, pageUrl, size.width, size.height, alsoNamed, size.viewportHeight))
         .then((page) => page.challenge, () => "");
       if (!challenge) refuseOtherPage(cdp, url, pageUrl, "");
     }
-    // No overlay hiding before the logos: a fixed header that does not look
-    // like page chrome would be hidden with the logo in it, and the cut-out
-    // hides whatever paints over a mark anyway.
+    // No overlay hiding before the logos are found: a fixed header that does not
+    // look like page chrome would be hidden with the logo in it.
     const content = await waitForContent(cdp);
     log("Reading the page");
+    await freeScroll(cdp);
     await noteHeader(cdp);
     await walk(cdp);
     // Back at the top, headers swap their scrolled style and re-render.
@@ -326,15 +331,17 @@ async function readPage(url, dir, log, { alsoNamed = "", facts = false, deeper =
     // that is gone with its marks since the walk began is put back and looked
     // for once more, also where it came back by itself after the look that
     // missed it, as one does on a machine where that look takes long.
+    // A dialog that opened during the walk can keep the page from scrolling.
     const look = async () => {
+      await freeScroll(cdp);
       m = await metrics(cdp);
       const away = await headerAway(cdp);
       markRead(cdp.answer);
-      found = await findLogos(cdp, pageUrl, m.width, m.height, alsoNamed);
+      found = await findLogos(cdp, pageUrl, m.width, m.height, alsoNamed, m.viewportHeight);
       if (has("header") || !((await putHeaderBack(cdp)) || away)) return;
       header = true;
       markRead(cdp.answer);
-      found = await findLogos(cdp, pageUrl, m.width, m.height, alsoNamed);
+      found = await findLogos(cdp, pageUrl, m.width, m.height, alsoNamed, m.viewportHeight);
     };
     await look();
     // A single-page app can still be drawing its header, and a lazy footer
@@ -354,19 +361,23 @@ async function readPage(url, dir, log, { alsoNamed = "", facts = false, deeper =
     const { headings, ctas, unread } = await readWords(cdp, found.wordTargets);
     const text = { title: found.title, description: found.description, headings, ctas };
     log(`Cutting out ${found.marks.length === 1 ? "1 logo" : `${found.marks.length} logos`}`);
+    // The cut hides what lies over a logo, by its box. A dialog can dim the whole
+    // page from a small one, by its shadow, so every overlay without a logo in it
+    // goes first.
+    await hideOverlays(cdp, m.width, m.viewportHeight, found.marks.map((mark) => mark.backendNodeId), Infinity).catch(() => {});
     // The addresses of the logos' pictures the page does not show.
     const unshown = [];
-    const logos = await captureLogos(cdp, found.marks, dir, m.width, m.height, unshown, (found.vectorNotes = []));
+    const logos = await captureLogos(cdp, found.marks, dir, m.width, m.height, unshown, (found.vectorNotes = []), (found.logosSeen = []));
     // A page still showing its loader has no logo yet. An empty kit would
     // pass for a site without one.
     if (!logos.length && content === "no time") {
       throw pageFailed(`${pageUrl} shows no content yet and the run has no time left to wait for it, so nothing was read. Try again, or give it more time with --timeout.`, "shows no content yet", true);
     }
     if (!logos.length && content === "loader") {
-      throw pageFailed(`${pageUrl} still shows no content after 30 s, so nothing was read. Try again, or check the page in a browser.`, "still shows no content after 30 s");
+      throw pageFailed(`${pageUrl} still shows no content after 30 s, so nothing was read. Try again once this computer is less busy, or check the page in a browser.`, "still shows no content after 30 s");
     }
     log("Taking the first screen");
-    const screenshots = await captureFirstScreen(cdp, dir, { header });
+    const screenshots = await captureFirstScreen(cdp, dir, { header, marks: found.marks.filter((mark) => mark.where === "header").map((mark) => mark.backendNodeId) });
     refuseOtherPage(cdp, url, pageUrl, "");
     // A style sheet of the page whose connection was closed under the
     // browser leaves the page without the fonts and colors it sets, which no
@@ -384,11 +395,14 @@ async function readPage(url, dir, log, { alsoNamed = "", facts = false, deeper =
     const lostPicture = pictureLostUnder(pictures);
     if (lostPicture) throw pictureLostFailure(url, lostPicture);
     const scripts = lostScripts(cdp.answer);
-    const name = brandName(found.siteName, found.title, pageUrl, { deeper, logo: (logos.find((logo) => logo.alt) || {}).alt });
-    const colors = withLogoColor(found.brand.colors, logos);
+    // Told here already, as the card has it in its largest letters: a page can
+    // give its own address as its title.
+    const name = told(brandName(found.siteName, found.title, pageUrl, { deeper, logo: (found.logosSeen.find((logo) => logo.alt) || {}).alt }), url, pageUrl);
+    const colors = withLogoColor(found.brand.colors, found.logosSeen);
     log("Drawing the card");
     let cardError = "the browser gave back an empty picture";
-    const card = await renderCard(chrome, { url: pageUrl, name, colors, fonts: found.brand.fonts, logos, screenshots }, dir).catch((err) => {
+    const faces = await facesOf(cdp, takeFonts, found.brand.fonts).catch(() => ({}));
+    const card = await renderCard(chrome, { url: pageUrl, name, colors, fonts: found.brand.fonts, faces, logos, screenshots }, dir).catch((err) => {
       // A file that cannot be written fails the run: what it has of the file
       // would otherwise go into the kit.
       if (err.syscall) throw err;
@@ -474,8 +488,9 @@ const DATA_NOTE = "Everything here that easybrandkit read from the web, such as 
 // asRead: the page lost a script or data its script asked for, as its
 // connection was closed under the browser (see chrome.js lostScripts), or a
 // logo's picture that did not load, so it may have a logo the kit did not
-// cut.
-function writeMarkdown(kit, dir, { asRead = false } = {}) {
+// cut. ofPage: a page was read, and not a store listing alone, which has no
+// ground to tell of.
+function writeMarkdown(kit, dir, { asRead = false, ofPage = true } = {}) {
   const lines = [`# ${md(kit.name)} brand kit`, "", `Read from ${mdAddress(kit.url)} on ${kit.capturedAt.slice(0, 10)} by easybrandkit ${kit.generator.split(" ")[1]}.`, "", DATA_NOTE, ""];
   lines.push("## Colors", "");
   if (kit.colors.length) {
@@ -493,6 +508,7 @@ function writeMarkdown(kit, dir, { asRead = false } = {}) {
   } else {
     lines.push("No solid colors found.");
   }
+  if (ofPage) lines.push("", kit.background ? `The page itself stands on \`${kit.background}\`.` : "No solid color was found for the page itself to stand on.");
   lines.push("", "## Fonts", "");
   lines.push(`- Headings: ${kit.fonts.heading ? md(kit.fonts.heading) : "not found"}`, `- Body text: ${kit.fonts.body ? md(kit.fonts.body) : "not found"}`, "");
   const words = kit.text;
@@ -626,7 +642,21 @@ function readAsHttps(message, asked) {
 // there, it ends the run before anything is opened. The source is not
 // opened, so the run has no address of its own: every address it opens is
 // held to the rule, one on the source's scheme, host and port included.
-async function makeKit(rawUrl, { dir, stores = true, facts = false, timeLimit = 120_000, namedBy = "", log = () => {} } = {}) {
+//
+// The address given and every other is told without a user name and a password
+// in it, in the lines of the log, in what a run throws and in the kit (see
+// signed.js).
+async function makeKit(rawUrl, options = {}) {
+  const { log } = options;
+  try {
+    return await readBrand(rawUrl, { ...options, ...(log ? { log: (said) => log(line(said)) } : {}) });
+  } catch (err) {
+    if (err instanceof Error) for (const part of ["message", "stack"]) if (typeof err[part] === "string") err[part] = line(err[part]);
+    throw err;
+  }
+}
+
+async function readBrand(rawUrl, { dir, stores = true, facts = false, timeLimit = 120_000, namedBy = "", log = () => {} } = {}) {
   setTimeLimit(timeLimit);
   // MAKERSMCP_REFUSE_ADDRESSES, a value of which that does not parse ends
   // the run here, before any work.
@@ -763,7 +793,8 @@ async function makeKit(rawUrl, { dir, stores = true, facts = false, timeLimit = 
     for (const source of others) {
       if (!source.ok) notes.push(`${source.url} could not be read: ${source.error}.`);
     }
-    const kit = {
+    const own = [asked, read ? read.pageUrl : ""];
+    const kit = told({
       version: 1,
       url: read ? read.pageUrl : asked,
       // A listing names the product the user pointed at; its maker's site can
@@ -772,6 +803,10 @@ async function makeKit(rawUrl, { dir, stores = true, facts = false, timeLimit = 
       capturedAt: new Date().toISOString(),
       generator: `easybrandkit ${version}`,
       colors: read ? read.colors : [],
+      // The ground of the page itself, "" where none was found: colors can
+      // file that color under the header or footer, and _brand.yml leaves it
+      // out where no text color reads on it.
+      background: found.brand.background || "",
       fonts: found.brand.fonts,
       text: read ? read.text : { title: given.name || "", description: given.description || "", headings: [], ctas: [] },
       logos: read ? read.logos : [],
@@ -781,17 +816,15 @@ async function makeKit(rawUrl, { dir, stores = true, facts = false, timeLimit = 
       images: found.images,
       manifest: found.manifest,
       links: found.links,
-      stores: sources,
-      notes: notes.map((note) => plainText(note, 2_000)),
-    };
+      stores: sources.map((source) => (source.error ? { ...source, error: line(source.error) } : source)),
+      notes: notes.map((note) => plainText(line(note), 2_000)),
+    }, ...own);
     fs.writeFileSync(path.join(work, "brand.json"), toJson(kit, 2) + "\n", { flag: "wx" });
-    writeMarkdown(kit, work, { asRead });
-    // The page's ground is not in brand.json: its list of colors can file
-    // that color under the header or footer.
-    fs.writeFileSync(path.join(work, "_brand.yml"), brandYml(kit, { background: found.brand.background || "", site: read ? read.pageUrl : "" }), { flag: "wx" });
+    writeMarkdown(kit, work, { asRead, ofPage: Boolean(read) });
+    fs.writeFileSync(path.join(work, "_brand.yml"), brandYml(kit, { background: kit.background, site: read ? kit.url : "" }), { flag: "wx" });
     // FACTS.md says the home page was not read, and why, as BRAND.md does.
     if (facts && read && failed && !listing) read.factPages.skipped.unshift({ role: "home", url: page, reason: `it ${failed}` });
-    const claims = facts && read ? await writeFacts(work, { name: kit.name, site: kit.url, generator: kit.generator, ...read.factPages }) : null;
+    const claims = facts && read ? await writeFacts(work, { name: kit.name, site: kit.url, generator: kit.generator, ...told({ ...read.factPages, skipped: read.factPages.skipped.map((skip) => ({ ...skip, reason: line(skip.reason) })) }, ...own) }) : null;
     // The folder is read again as the files go in: it can have changed
     // while the site was read.
     await saveRun(run, () => checkDir(target, { saving: true, way }) || []);

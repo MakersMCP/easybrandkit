@@ -643,7 +643,7 @@ test("a browser killed while the page is read fails the run at once and says so,
   assert.deepEqual(filesOf(dir), before, "a server that never answers");
   // One call's own limit passed, with time to spare: more time would not help.
   const stalled = withStalledTab(t, "Page.navigate");
-  await assert.rejects(stalled(silent.origin, { dir, stores: false }), (err) => err.message === `${silent.origin}/ did not answer in 30 s, so no kit was made. The site may be down or slow: try again later.` && err.earlierKit === dir);
+  await assert.rejects(stalled(silent.origin, { dir, stores: false }), (err) => err.message === `${silent.origin}/ did not answer in 30 s, so no kit was made. The site may be down or slow, or this computer busy: try again later.` && err.earlierKit === dir);
   assert.deepEqual(filesOf(dir), before, "one call's own limit");
 });
 
@@ -859,7 +859,7 @@ async function startedWith(t) {
 // bypass list that sends the host of Chrome's own reports alone past the
 // kit's proxy; and the resolver rules in which every name fails but
 // 127.0.0.1, which is where a request for that host ends.
-test("the browser is started with one --disable-features holding every feature the kit leaves off in its order, one --proxy-bypass-list that sends the host of Chrome's own reports alone past the kit's proxy, one --host-resolver-rules in which every name fails but 127.0.0.1, no background networking, no component updates, Google's accounts at a port Chrome refuses to send to, and no reload by its error pages", { skip: process.platform === "win32" && "a shell script stands in for the browser" }, async (t) => {
+test("the browser is started with one --disable-features holding every feature the kit leaves off in its order, one --proxy-bypass-list that sends the host of Chrome's own reports alone past the kit's proxy, one --host-resolver-rules in which every name fails but 127.0.0.1, no background networking, no component updates, Google's accounts at a port Chrome refuses to send to, no reload by its error pages, and no colored edges on letters", { skip: process.platform === "win32" && "a shell script stands in for the browser" }, async (t) => {
   const { args } = await startedWith(t);
   const given = (start) => args.filter((arg) => arg.startsWith(start));
   assert.deepEqual(given("--disable-features"), ["--disable-features=HttpsUpgrades,HttpsFirstBalancedModeAutoEnable,UseDnsHttpsSvcb,Reporting,WebPayments,MediaRouter,WebRtcHideLocalIpsWithMdns,CertVerificationNetworkTime,NetworkTimeServiceQuerying,AutofillServerCommunication,AimEnabled,SafeBrowsingHashPrefixRealTimeLookups,OptimizationHints"]);
@@ -867,7 +867,7 @@ test("the browser is started with one --disable-features holding every feature t
   assert.deepEqual(given("--host-resolver-rules"), ["--host-resolver-rules=MAP * ^NOTFOUND, EXCLUDE 127.0.0.1"]);
   assert.equal(given("--proxy-server").length, 1, given("--proxy-server").join(" "));
   assert.match(given("--proxy-server")[0], /^--proxy-server=http:\/\/127\.0\.0\.1:\d+$/);
-  for (const arg of ["--disable-background-networking", "--disable-component-update", "--gaia-url=http://127.0.0.1:9/", "--disable-auto-reload"]) assert.deepEqual(given(arg.split("=")[0]), [arg], arg);
+  for (const arg of ["--disable-background-networking", "--disable-component-update", "--gaia-url=http://127.0.0.1:9/", "--disable-auto-reload", "--disable-lcd-text"]) assert.deepEqual(given(arg.split("=")[0]), [arg], arg);
 });
 
 // What the kit writes into the browser's throwaway profile before it starts

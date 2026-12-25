@@ -84,20 +84,20 @@ const SOCKET_ROOM = 1 + 32 + "/SingletonSocket".length;
 //
 // Chrome on Linux takes its temp folder from TMPDIR, makes there the socket
 // that makes it one browser per profile, and ends at once where that
-// socket's path is longer than SOCKET_MAX. Its temp folder is its profile
-// where that leaves the socket room, so all it makes there goes with the
-// profile; else the run's, where that does and nobody else may give what it
-// makes there another name (temp.js); and else its profile as ".", the
-// folder it starts in, which leaves room however long the path is. Until
-// 0.5.0 it was the run's, and a run with a longer one than 66 bytes, as with
-// a TMPDIR of ./tmp in many a project's folder, was refused.
+// socket's path is longer than SOCKET_MAX. Its temp folder there is its
+// profile, never the run's, so all it makes there goes with the profile, also
+// where it is killed in the middle: by its whole path where that leaves the
+// socket room, and else as ".", the folder it starts in, which leaves room
+// however long the path is. Until 0.5.0 it was the run's, and a run with a
+// longer one than 66 bytes, as with a TMPDIR of ./tmp in many a project's
+// folder, was refused; up to 0.5.2 it still was where that had room and the
+// profile did not. On macOS it is the run's, and the profile where others may
+// give what is made in that one another name (temp.js).
 function tempOf(profile, temp) {
   const env = {};
   for (const name of TEMP_SETTINGS) if (process.env[name] && !path.isAbsolute(process.env[name])) env[name] = path.resolve(process.env[name]);
-  const shared = othersRename(temp);
-  if (!STAND_INS) return { ...env, TMPDIR: shared ? profile : temp };
-  const fits = (folder) => bytes(folder) + SOCKET_ROOM <= SOCKET_MAX;
-  return { ...env, TMPDIR: fits(profile) ? profile : fits(temp) && !shared ? temp : "." };
+  if (!STAND_INS) return { ...env, TMPDIR: othersRename(temp) ? profile : temp };
+  return { ...env, TMPDIR: bytes(profile) + SOCKET_ROOM <= SOCKET_MAX ? profile : "." };
 }
 
 // The mode of a file or a folder, as chmod takes it.
@@ -817,6 +817,10 @@ async function launch({ width, height }, { guard = null } = {}) {
         "--disable-sync",
         "--use-mock-keychain",
         "--password-store=basic",
+        // Letters smoothed in shades of their own color alone: a desktop set
+        // to subpixel smoothing gives them red and blue edges, which would
+        // stand in every picture of letters the kit takes.
+        "--disable-lcd-text",
         // No HTTP/3: with it, a site's Alt-Svc answer sends the browser's
         // next requests for an address of the site to another port, or to
         // another host, over UDP, past the address the run's rule judged
@@ -2288,8 +2292,9 @@ function askOf(request) {
 // the address a redirect led the document to, the last one, which the
 // browser tells as the next request of the same document, as the
 // redirect's answer gets no event of its own. Frames inside the page do not
-// count. The bodies of the responses are not wanted, so little of them is
-// kept. Where the browser got a document says nothing of the page: every
+// count. Of the bodies of the responses only its fonts are wanted, each taken
+// as it has come (see fontfaces.js keepFonts), so little of them is kept.
+// Where the browser got a document says nothing of the page: every
 // answer comes through the kit's proxy, which connected only to an address
 // the run's rule took (see proxy.js). And the style sheets and pictures of
 // the tab's pages that did not load (sheetsFailed, picturesFailed), each
@@ -2381,7 +2386,7 @@ async function watchAnswer(cdp) {
     answer.blank = frame.url === "about:blank";
     answer.document = String(frame.loaderId || "");
   });
-  await cdp.send("Network.enable", { maxTotalBufferSize: 1_000_000, maxResourceBufferSize: 100_000 });
+  await cdp.send("Network.enable", { maxTotalBufferSize: 8_000_000, maxResourceBufferSize: 2_000_000 });
   return answer;
 }
 
@@ -2598,7 +2603,7 @@ async function openOnce(cdp, url) {
     const led = cdp.answer.hop ? `led to ${cdp.answer.hop}, which ` : "";
     if (outOfTime()) throw pageFailed(`${url} ${led}did not answer before the run's time ran out, so no kit was made. Try again, or give it more time with --timeout.`, `${led}did not answer`, true);
     const said = `did not answer in ${Math.round(limit / 1_000)} s`;
-    const failed = pageFailed(`${url} ${led}${said}, so no kit was made. The site may be down or slow: try again later.`, `${led}did not answer`);
+    const failed = pageFailed(`${url} ${led}${said}, so no kit was made. The site may be down or slow, or this computer busy: try again later.`, `${led}did not answer`);
     throw led ? failed : Object.assign(failed, { silent: said });
   }
   // A browser that takes signed exchanges, told by the page's own document,

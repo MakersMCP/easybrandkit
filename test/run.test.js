@@ -13,7 +13,7 @@ const path = require("node:path");
 const { spawn, spawnSync } = require("node:child_process");
 const { once } = require("node:events");
 const test = require("node:test");
-const { startRun, discardRun, discardRuns, saveRun, toldPlainly, SaveError, STALE, LOCK, LOCK_STALE } = require("../skills/easybrandkit/scripts/lib/run");
+const { startRun, discardRun, discardRuns, saveRun, toldPlainly, swapping, SaveError, STALE, LOCK, LOCK_STALE } = require("../skills/easybrandkit/scripts/lib/run");
 const { checkDir } = require("../skills/easybrandkit/scripts/lib/folder");
 const { cut } = require("../skills/easybrandkit/scripts/lib/params");
 const { partedTemp } = require("./temp-skip");
@@ -1091,6 +1091,36 @@ test("a lock is live while its process runs or, from another machine, for two mi
     aged(LOCK_STALE + 60_000);
     assert.throws(() => checkDir(dir), /kit is not empty and holds no earlier brand kit/, `${which} lock, older than two minutes`);
   }
+});
+
+test("a run that was killed is over where no process takes it up, though its number still answers: its lock holds nothing, and its part folder goes", { skip: process.platform !== "linux" && "reads /proc", timeout: 60_000 }, async (t) => {
+  // What the shell turns into never asks for the child it started, and
+  // neither does the first process of many a container.
+  const keeper = spawn("/bin/sh", ["-c", "sleep 0 & echo $!; exec sleep 60"], { stdio: ["ignore", "pipe", "ignore"] });
+  t.after(() => keeper.kill("SIGKILL"));
+  const pid = Number(await new Promise((resolve) => keeper.stdout.once("data", resolve)));
+  const state = () => /\) (\S)/.exec(fs.readFileSync(`/proc/${pid}/stat`, "latin1"))[1];
+  for (const began = Date.now(); state() !== "Z"; await new Promise((resolve) => setTimeout(resolve, 5))) assert.ok(Date.now() - began < 40_000, `the child is ${state()}`);
+  process.kill(pid, 0);
+  const parent = tempParent(t);
+  const dir = path.join(parent, "kit");
+  writeFiles(dir, kitOf("earlier", ["logo-01.png"]));
+  for (const [holder, live] of [[keeper.pid, true], [pid, false]]) {
+    fs.writeFileSync(path.join(dir, LOCK), JSON.stringify({ pid: holder, host: os.hostname(), token: FIRST }));
+    assert.equal(swapping(dir), live, live ? "one that runs holds it" : "one that is over does not");
+  }
+  const old = new Date(Date.now() - 2 * STALE);
+  const parts = [pid, keeper.pid].map((of) => path.join(dir, `.easybrandkit-part-${of}-0123abcd`));
+  for (const part of parts) {
+    fs.mkdirSync(path.join(part, WORK), { recursive: true, mode: 0o700 });
+    for (const at of [path.join(part, WORK), part]) fs.utimesSync(at, old, old);
+  }
+  fs.rmSync(path.join(dir, LOCK));
+  const run = startRun(dir, checkDir(dir));
+  writeFiles(run.work, FRESH);
+  await saveRun(run, earlierOf(dir));
+  discardRun(run);
+  assert.deepEqual(parts.map((part) => fs.existsSync(part)), [false, true]);
 });
 
 test("a lock left by a run that has ended that cannot be removed ends the wait at once, and its error names it", { skip: posixOnly || (process.getuid && process.getuid() === 0 && "root may write anywhere") }, async (t) => {

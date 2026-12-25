@@ -11,7 +11,6 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
-const zlib = require("node:zlib");
 const { spawn, spawnSync } = require("node:child_process");
 const { EventEmitter } = require("node:events");
 const { PassThrough } = require("node:stream");
@@ -29,7 +28,7 @@ const { guardFor } = require("../skills/easybrandkit/scripts/lib/address");
 const { partedTemp, roomlessIn, noBrowserHere } = require("./temp-skip");
 const { withoutUndrawnCard, drawingCard } = require("./busy-notes");
 const { endsInTime } = require("./ends-in-time");
-const { CLI, sh, pngOf, serve, svg, filesOf, writeFiles, ownTemp, sharedTemp, deepIn, EARLIER, useAnswerer, ANSWER, brandPage, BOT_CHECK, held, setEnv } = require("./kit-helpers");
+const { CLI, sh, pngOf, serve, svg, filesOf, writeFiles, ownTemp, inProfile, sharedTemp, readPng, deepIn, EARLIER, useAnswerer, ANSWER, brandPage, BOT_CHECK, held, setEnv } = require("./kit-helpers");
 
 // Each test starts with the time a run has by default: a browser is waited
 // for as long as the run has left, and a test before it can have used that
@@ -47,51 +46,6 @@ test.beforeEach(() => {
   }
 });
 const noBrowser = noBrowserHere();
-
-// Minimal PNG reader for 8-bit RGB/RGBA, non-interlaced (what Chrome writes).
-function readPng(file) {
-  const buf = fs.readFileSync(file);
-  let pos = 8;
-  let width = 0;
-  let height = 0;
-  let channels = 0;
-  const idat = [];
-  while (pos < buf.length) {
-    const len = buf.readUInt32BE(pos);
-    const type = buf.toString("ascii", pos + 4, pos + 8);
-    const data = buf.subarray(pos + 8, pos + 8 + len);
-    if (type === "IHDR") {
-      width = data.readUInt32BE(0);
-      height = data.readUInt32BE(4);
-      channels = data[9] === 6 ? 4 : 3;
-    } else if (type === "IDAT") idat.push(data);
-    pos += 12 + len;
-  }
-  const raw = zlib.inflateSync(Buffer.concat(idat));
-  const stride = width * channels;
-  const pixels = Buffer.alloc(height * stride);
-  for (let y = 0; y < height; y++) {
-    const filter = raw[y * (stride + 1)];
-    for (let x = 0; x < stride; x++) {
-      const v = raw[y * (stride + 1) + 1 + x];
-      const a = x >= channels ? pixels[y * stride + x - channels] : 0;
-      const b = y > 0 ? pixels[(y - 1) * stride + x] : 0;
-      const c = x >= channels && y > 0 ? pixels[(y - 1) * stride + x - channels] : 0;
-      let p = v;
-      if (filter === 1) p = v + a;
-      else if (filter === 2) p = v + b;
-      else if (filter === 3) p = v + ((a + b) >> 1);
-      else if (filter === 4) {
-        const pa = Math.abs(b - c);
-        const pb = Math.abs(a - c);
-        const pc = Math.abs(a + b - 2 * c);
-        p = v + (pa <= pb && pa <= pc ? a : pb <= pc ? b : c);
-      }
-      pixels[y * stride + x] = p & 0xff;
-    }
-  }
-  return { width, height, pixel: (x, y) => [...pixels.subarray(y * stride + x * channels, y * stride + x * channels + 3)] };
-}
 
 test("addresses: bare domains get https, sub-pages point to the home page", () => {
   assert.equal(normalizeUrl("acme.com"), "https://acme.com/");
@@ -393,10 +347,10 @@ test("a page's text cannot hold the thread that answers Ctrl-C and the run's own
 test("a page built to keep the read of its snapshot busy holds neither the thread that answers Ctrl-C nor the run's own time limit", () => {
   endsInTime(`${HOSTILE_PAGE}
     const { setTimeLimit } = require(lib + "/time.js");
-    // A label of its own on each image: remembering a value does not help.
+    // A file name of its own on each image: remembering a value does not help.
     const snap = snapshot([
       { name: "META", parent: 1, attrs: { property: "og:site_name", content: fiftyWords } },
-      ...many(40000, (i) => ({ name: "IMG", parent: 2, attrs: { alt: label + i, title: label, "aria-label": label } })),
+      ...many(40000, (i) => ({ name: "IMG", parent: 2, attrs: { src: "/" + label + i + ".png" } })),
     ]);
     setTimeLimit(1500);
     // What holds the main thread between two turns of its loop, waits
@@ -533,6 +487,34 @@ test("what a class says is read as far as a class can reach, and a whole address
       if (repeated.images.map((image) => image.url).join() !== "https://acme.test/same.png,https://acme.test/last.png") throw new Error(JSON.stringify(repeated.images));
     })();
   `);
+});
+
+test("a page of many long names, and one of many boxes pinned over many words, are read in seconds", () => {
+  // Joining the words of a name to every length took 24 s, and as long as the
+  // page has boxes and words to hold against each other the second would take.
+  endsInTime(`${HOSTILE_PAGE}
+    const name = (i) => Array.from({ length: 40 }, (_, k) => "acne" + k + "x".repeat(44)).join("-") + i;
+    const pictures = Array.from({ length: 20000 }, (_, i) => ({ name: "IMG", parent: 3, attrs: { src: "https://acme.test/img/" + name(i) + ".png", alt: "" } }));
+    (async () => {
+      const { marks } = await read([{ name: "HEADER", parent: 2 }, ...pictures]);
+      if (marks.length) throw new Error(JSON.stringify(marks));
+    })();
+  `, 10_000);
+  endsInTime(`${HOSTILE_PAGE}
+    const [seen, pinned] = ["static", "fixed"].map((position) => ["visible", "1", "rgba(0, 0, 0, 0)", "visible", "visible", "rgb(0, 0, 0)", "Arial", position, "auto", "none", "none"]);
+    const words = (count, parent) => Array.from({ length: count }, (_, i) => ({ name: "#text", parent, text: "w" + i, style: seen }));
+    // The words stand at the left, and what each box draws at the right, so that
+    // none lies over any.
+    const boxes = Array.from({ length: 300 }, () => ({ name: "DIV", parent: 2, style: pinned }));
+    const [first, last] = [303, 50303];
+    (async () => {
+      const snap = snapshot([...boxes, ...words(50000, 2), ...boxes.flatMap((_, i) => words(400, 3 + i))]);
+      const { layout } = snap.documents[0];
+      layout.bounds = layout.nodeIndex.map((i) => (i < first ? [0, 0, 1600, 900] : [(i < last ? 0 : 800) + (i % 700), i % 880, 40, 16]));
+      layout.paintOrders = layout.nodeIndex.map((i) => (i >= first && i < last ? i : 100000 + i));
+      await readOf(snap);
+    })();
+  `, 10_000);
 });
 
 test("a logo's alt text and an icon's sizes come in without control characters", () => {
@@ -773,13 +755,16 @@ test("the buttons of a section the page fades in as it is scrolled to and out ag
   assert.ok(skill.includes("\"Words on the page\" leaves out, with no note, the headings and button labels of a section the page fades in as it is scrolled to and out again above it, as AOS does by default: when it holds no heading past the page's first, do not take it for all the page says, and with `--facts`, read the rest in `pages/home.md`."));
 });
 
-// Pages of the kinds the README's Limits name, each with a header logo, an
-// h1 and an orange button on its first screen, an h2 past it and a footer
-// logo: under a dialog that pins the page in place with position:fixed on
-// its <body> (/pinned), an app's shell that scrolls its page inside a box it
-// pins to the screen (/shell), over a background drawn in a box the page
-// pins behind itself (/behind), and with a dialog kept ready at an opacity
-// of 0 (/ready).
+// Pages that pin something to the screen, each with a header logo, an h1 and an
+// orange button on its first screen, an h2 past it and a footer logo: under a
+// dialog that pins the page in place with position:fixed on its <body>
+// (/pinned), as theguardian.com's and mailchimp.com's did on 2026-12-25, or keeps
+// it from scrolling (/held), an app's shell that scrolls its page inside a box
+// it pins to the screen (/shell), over a background drawn in a box the page
+// pins, behind itself by its z-index (/behind) or by its place (/under), with a
+// first screen the rest slides over (/slides), with a dialog kept ready at an
+// opacity of 0, in a box the page pins (/ready) or not (/panel), and with a
+// header that floats below the top edge (/floats).
 const KIND_CONTENT = `<header><a href="/">${svg("rgb(255,0,0)", 120, 30)}</a><nav><a href="/pricing">Pricing</a></nav></header>
   <section class="hero"><h1>Acme for teams</h1><p>Trusted by 12,000 shops in 30 countries.</p><a class="go" href="/start">Start now</a></section>
   <section class="more"><h2>Plans that grow</h2></section>
@@ -801,16 +786,31 @@ const KIND_PAGES = {
     .box a{background:rgb(37,99,235)}`,
     `${KIND_CONTENT}<div class="holder"><div class="box" role="dialog"><h2>Get 20% off</h2><a href="/claim">Claim</a></div></div>`,
   ),
-  "/shell": KIND_PAGE(`#app{position:fixed;inset:0;overflow:auto} .hero{height:900px}`, `<div id="app">${KIND_CONTENT}</div>`),
+  "/held": KIND_PAGE(
+    `html,body{overflow:hidden;height:100%}
+    .holder{position:fixed;inset:0;background:rgba(0,0,0,0.4)}
+    .box{position:fixed;left:600px;top:300px;width:400px;height:300px;background:rgb(255,255,255)}
+    .box a{background:rgb(37,99,235)}`,
+    `${KIND_CONTENT}<div class="holder"></div><div class="box" role="dialog"><h2>Get 20% off</h2><a href="/claim">Claim</a></div>`,
+  ),
+  "/shell": KIND_PAGE(`#app{position:fixed;inset:0;overflow:auto} .hero{height:900px}`, `<div id="app">${KIND_CONTENT}</div><div class="note" style="position:fixed;right:20px;bottom:20px;width:300px;height:80px;background:rgb(200,0,0)">We use cookies</div>`),
   "/behind": KIND_PAGE(`body{background:transparent} .hero{background:transparent} .bg{position:fixed;inset:0;z-index:-1;background:rgb(11,61,145)}`, `<div class="bg"></div>${KIND_CONTENT}`),
+  "/under": KIND_PAGE(`header,.hero,.more,footer{position:relative} .hero{background:transparent} .bg{position:fixed;inset:0;background:rgb(11,61,145)}`, `<div class="bg"></div>${KIND_CONTENT}`),
+  "/slides": KIND_PAGE(`.first{position:fixed;inset:0;background:rgb(11,61,145);color:rgb(255,255,255)} .rest{position:relative;margin-top:900px}`, `<section class="first"><h1>Acme moves</h1><p>One</p><p>Two</p><p>Three</p></section><div class="rest">${KIND_CONTENT}</div>`),
+  "/floats": KIND_PAGE(`header{position:fixed;left:200px;right:200px;top:40px;background:rgb(255,220,0)}`, KIND_CONTENT.replace(/header/g, "div").replace("<div>", '<div class="bar">')).replace("header{position", ".bar{height:60px;padding-left:20px;position"),
   "/ready": KIND_PAGE(
     `.ready{position:fixed;inset:0;opacity:0;display:flex;align-items:center;justify-content:center}
     .ready a{display:inline-block;width:180px;height:44px;background:rgb(124,58,237)}`,
     `${KIND_CONTENT}<div class="ready" role="dialog"><h2>Join our list</h2><a href="/join">Sign up</a><a href="/later">Later</a></div>`,
   ),
+  "/panel": KIND_PAGE(
+    `.panel{position:absolute;left:200px;top:80px;opacity:0}
+    .panel a{display:inline-block;width:180px;height:44px;background:rgb(124,58,237)}`,
+    `${KIND_CONTENT}<div class="panel"><a href="/join">Sign up</a><a href="/later">Later</a></div>`,
+  ),
 };
 
-test("a page pinned in place under a dialog, an app's shell, a page over a background pinned behind it and a page with a dialog kept ready at an opacity of 0 are read as the README's Limits and SKILL.md say", { skip: noBrowser }, async (t) => {
+test("a page is on its first screen and in the kit whatever it pins to the screen, and what lies over it is in neither: a page pinned in place under a dialog, one kept from scrolling, an app's shell, a pinned background, a first screen the rest slides over, a dialog kept ready unseen and a header that floats", { skip: noBrowser }, async (t) => {
   // The home page is the one a run reads.
   let home = "";
   const site = await serve((req, res) => (req.url === "/" ? res.writeHead(200, { "content-type": "text/html" }).end(home) : res.writeHead(404).end()));
@@ -819,51 +819,65 @@ test("a page pinned in place under a dialog, an app's shell, a page over a backg
     site.server.close();
     fs.rmSync(parent, { recursive: true, force: true });
   });
-  const run = (kind, facts) => {
+  const run = async (kind, facts = false) => {
     home = KIND_PAGES[kind];
-    return makeKit(`${site.origin}/`, { dir: path.join(parent, kind.slice(1)), stores: false, facts });
+    const made = await makeKit(`${site.origin}/`, { dir: path.join(parent, kind.slice(1)), stores: false, facts });
+    const png = readPng(path.join(parent, kind.slice(1), "screen-01.png"));
+    // At 2x: beside the logo, in the hero's middle and at its foot.
+    return { ...made, screen: [[1600, 60], [1600, 900], [1600, 1700]].map(([x, y]) => png.pixel(x, y).join()) };
   };
-  const screen = (kind) => readPng(path.join(parent, kind.slice(1), "screen-01.png"));
-  const flat = (png) => new Set([[10, 10], [1600, 120], [1600, 900], [400, 1500], [3190, 1790]].map(([x, y]) => png.pixel(x, y).join())).size === 1;
-  const buttons = (kit) => kit.colors.filter((color) => color.role === "button").map((color) => color.hex);
-  // A dialog that pins the page in place is read with it, the page's words
-  // and logos past its first screen are not, its first screen comes out one
-  // flat color and --facts reads no page.
-  const pinned = await run("/pinned", true);
-  assert.deepEqual(pinned.kit.text.headings.map((heading) => heading.text), ["Acme for teams", "Get 20% off"]);
-  assert.deepEqual(pinned.kit.text.ctas, ["Start now", "Claim"]);
-  assert.deepEqual(buttons(pinned.kit).sort(), ["#2563eb", "#ea580c"]);
-  assert.deepEqual(pinned.kit.logos.map((logo) => logo.where), ["header"]);
-  assert.ok(flat(screen("/pinned")), "the first screen of a page pinned under a dialog");
-  assert.deepEqual([pinned.facts.pages, pinned.facts.skipped.map((page) => page.reason)], [[], ["its text could not be read"]]);
+  const read = ({ kit }) => ({
+    headings: kit.text.headings.map((heading) => heading.text),
+    ctas: kit.text.ctas,
+    buttons: kit.colors.filter((color) => color.role === "button").map((color) => color.hex),
+    logos: kit.logos.map((logo) => logo.where),
+  });
+  const whole = { headings: ["Acme for teams", "Plans that grow"], ctas: ["Start now"], buttons: ["#ea580c"], logos: ["header", "footer"] };
+  const [white, green, blue] = ["255,255,255", "0,128,96", "11,61,145"];
+  // Under a dialog, all of the page and nothing of the dialog, and --facts
+  // reads its text.
+  for (const kind of ["/pinned", "/held"]) {
+    const made = await run(kind, kind === "/pinned");
+    assert.deepEqual(read(made), whole, kind);
+    assert.deepEqual(made.screen, [white, green, green], kind);
+    if (made.facts) assert.deepEqual(made.facts.pages.map((page) => page.role), ["home"], JSON.stringify(made.facts.skipped));
+  }
+  assert.match(fs.readFileSync(path.join(parent, "pinned", "pages", "home.md"), "utf8"), /Trusted by 12,000 shops in 30 countries\./);
   // An app's shell gives words and logos from what its box shows on one
-  // screen, and the box is hidden: one flat color, and no page read.
+  // screen, all of its text with --facts, and its note is hidden.
   const shell = await run("/shell", true);
-  assert.deepEqual(shell.kit.text.headings.map((heading) => heading.text), ["Acme for teams"]);
-  assert.deepEqual(shell.kit.logos.map((logo) => logo.where), ["header"]);
-  assert.ok(flat(screen("/shell")), "the first screen of an app's shell");
-  assert.deepEqual(shell.facts.pages, []);
-  // A background pinned behind the page is hidden in the first screen.
-  await run("/behind", false);
-  assert.deepEqual(screen("/behind").pixel(1600, 900), [255, 255, 255], "the background behind the page");
-  // A dialog kept ready at an opacity of 0 gives the kit its button color.
-  const ready = await run("/ready", false);
-  assert.deepEqual(buttons(ready.kit), ["#7c3aed", "#ea580c"]);
-  assert.match(fs.readFileSync(path.join(parent, "ready", "_brand.yml"), "utf8"), /\n {2}primary: "#7c3aed"\n/);
-  assert.deepEqual(ready.kit.text.headings.map((heading) => heading.text), ["Acme for teams", "Plans that grow"]);
+  assert.deepEqual(read(shell), { ...whole, headings: ["Acme for teams"], logos: ["header"] });
+  assert.deepEqual(shell.screen, [white, green, green], "an app's shell");
+  assert.deepEqual(readPng(path.join(parent, "shell", "screen-01.png")).pixel(3000, 1700), [0, 128, 96], "the note over it");
+  assert.match(fs.readFileSync(path.join(parent, "shell", "pages", "home.md"), "utf8"), /Plans that grow/);
+  // A background, wherever the page puts it, and a first screen that stays.
+  for (const kind of ["/behind", "/under"]) {
+    const made = await run(kind);
+    assert.deepEqual(read(made), whole, kind);
+    assert.deepEqual(made.screen, [blue, blue, blue], kind);
+  }
+  const slides = await run("/slides");
+  assert.deepEqual(slides.screen, [blue, blue, blue], "a first screen the rest slides over");
+  assert.equal(slides.kit.text.headings[0].text, "Acme moves");
+  // A dialog kept ready unseen, in a box the page pins and in one it does not.
+  assert.deepEqual(read(await run("/ready")), whole, "/ready");
+  assert.match(fs.readFileSync(path.join(parent, "ready", "_brand.yml"), "utf8"), /\n {2}primary: "#ea580c"\n/);
+  assert.deepEqual(read(await run("/panel")).buttons, ["#7c3aed", "#ea580c"], "/panel");
+  // The bar that holds the header's logo is no overlay, wherever it floats.
+  const floats = await run("/floats");
+  assert.deepEqual(floats.kit.logos.map((logo) => logo.where), ["header", "footer"]);
+  assert.deepEqual(readPng(path.join(parent, "floats", "screen-01.png")).pixel(1600, 140), [255, 220, 0], "the bar");
   const readme = fs.readFileSync(path.join(__dirname, "..", "README.md"), "utf8").replace(/\s+/g, " ");
   for (const sentence of [
-    "- A dialog or a cookie bar over the page is read with the page, so its words and colors can be among the kit's; where it keeps the page from scrolling or pins it in place, the words and logos past the first screen can be missing from `BRAND.md`, and where it pins it, `screen-01.png` and the first screen on the card can come out one flat color and `--facts` can read no page: look at `card.png` before you use such a kit.",
-    "- A page that scrolls its content inside a box it pins to the screen, as an app's shell does, is read for words and logos only as far as that box shows on one screen, and where the box is hidden with what floats over the page, `screen-01.png` and the first screen on the card can come out one flat color and `--facts` reads none of its text: take the first screen from the site yourself.",
-    "- A background or a scene a page draws in a box it pins behind itself is hidden with what floats over the page, so `screen-01.png` and the first screen on the card show the page without it: take the page's look from the site itself.",
-    "- A dialog a page keeps ready at an opacity of 0 shows nothing, yet the colors of what it holds count among the kit's, so its button can give the kit its first button color and `_brand.yml` its primary: check the colors against the site.",
+    "- What a page pins over itself, as a cookie bar, a dialog or a chat bubble, is hidden on `screen-01.png`, and its words and colors are left out of the kit. The same goes for a small box of the page's own that it pins lower on the screen, as a button at the foot. easybrandkit presses nothing, so what a page shows only once a visitor has agreed is not read.",
+    "- A page that scrolls its content inside a box of its own, as an app's shell does, is read for words and logos only as far as that box shows on one screen. With `--facts` its whole text is in `pages/`.",
+    "- What a page keeps ready at an opacity of 0 in a box it does not pin to the screen, as a menu's panel, shows nothing, yet the colors of what it holds count among the kit's, so its button can give the kit its first button color and `_brand.yml` its primary: check the colors against the site.",
   ]) assert.ok(readme.includes(sentence), sentence);
   const skill = fs.readFileSync(path.join(__dirname, "..", "skills", "easybrandkit", "SKILL.md"), "utf8").replace(/\s+/g, " ");
   for (const sentence of [
-    "- A dialog or a cookie bar over the page is read with the page, and one that pins the page in place can leave `screen-01.png` one flat color and, with `--facts`, no page read: if BRAND.md lists no logo, the colors or the button labels look like a cookie wall, a dialog, a login page or a loading screen, or `screen-01.png` is one flat color, tell the user what you got instead of guessing.",
-    "- A page that scrolls its content inside a box it pins to the screen, as an app's shell does, is read for words and logos only as far as that box shows on one screen, and its `screen-01.png` can come out one flat color and, with `--facts`, its FACTS.md say that no page could be read: tell the user, and do not take the words for all the page says.",
-    "- A background or a scene a page draws in a box it pins behind itself is missing from `screen-01.png` and the card: do not take that first screen for the site's look.",
-    "- A dialog a page keeps ready at an opacity of 0 shows nothing, yet the colors of what it holds count, so the kit's `button` color can be one the site never shows: show the user `card.png` before you build on it.",
+    "- A cookie bar or a dialog the page pins over itself is left out of the kit, but one in a box that is not pinned, or a bar at the top edge whose code does not say what it is, is read with the page:",
+    "- A page that scrolls its content inside a box of its own, as an app's shell does, is read for words and logos only as far as that box shows on one screen: do not take the words for all the page says, and with `--facts`, read the rest in `pages/home.md`.",
+    "- What a page keeps ready at an opacity of 0 in a box it does not pin to the screen, as a menu's panel, shows nothing, yet the colors of what it holds count, so the kit's `button` color can be one the site never shows: show the user `card.png` before you build on it.",
   ]) assert.ok(skill.includes(sentence), sentence);
 });
 
@@ -1242,7 +1256,8 @@ test("a browser that ends takes its helpers with it and leaves nothing of its ow
     const left = fs.readdirSync(temp).filter((name) => !name.startsWith("com.google.Chrome.busy"));
     assert.deepEqual(left, ["com.google.Chrome.chrome_chrome_url_fetcher_.before"], `a browser ${end}`);
   }
-  assert.equal(fs.readdirSync(temp).filter((name) => name.startsWith("com.google.Chrome.busy")).length, 2);
+  // Where its temp folder is its profile, all it makes there goes with that.
+  assert.equal(fs.readdirSync(temp).filter((name) => name.startsWith("com.google.Chrome.busy")).length, inProfile ? 0 : 2);
   assert.equal(fs.readFileSync(path.join(temp, "com.google.Chrome.chrome_chrome_url_fetcher_.before", "download"), "utf8"), "theirs");
 
   // A browser that ends at once and leaves a helper running, which belongs
@@ -1646,7 +1661,7 @@ test("an empty folder of a browser's kind made less than a second ago is left wh
   assert.deepEqual(names(), ["com.google.Chrome.new333"]);
 });
 
-test("a browser that starts as another run's ends keeps the folder it has just made in the temp folder, and one left empty by a browser that ended goes, by close and by a stop", { skip: (process.platform === "win32" && "a shell script stands in for the browser") || partedTemp }, async (t) => {
+test("a browser that starts as another run's ends keeps the folder it has just made in the temp folder, and one left empty by a browser that ended goes, by close and by a stop", { skip: (process.platform === "win32" && "a shell script stands in for the browser") || (inProfile && "the browser makes nothing in the temp folder there, as its own is its profile") }, async (t) => {
   const temp = sharedTemp(t);
   if (!temp) return t.skip("the temp folder is too deep for the browser to make its own folders in it");
   const parent = fs.mkdtempSync(path.join(path.resolve(os.tmpdir()), "easybrandkit-out-"));
@@ -1703,7 +1718,8 @@ test("a browser that quits when asked leaves nothing of its component updater's 
   const browser = await launch({ width: 800, height: 600 });
   // What the component updater leaves when the browser quits in the middle
   // of a download, as Chrome does now and then.
-  writeFiles(temp, { "com.google.Chrome.chrome_chrome_url_fetcher_.k1l2m3/decoded_xz": "x" });
+  const at = inProfile ? path.join(temp, fs.readdirSync(temp).find((name) => name.startsWith("easybrandkit-chrome-"))) : temp;
+  writeFiles(at, { "com.google.Chrome.chrome_chrome_url_fetcher_.k1l2m3/decoded_xz": "x" });
   assert.equal(await browser.alive(), true);
   await browser.close();
   assert.deepEqual(fs.readdirSync(temp), []);
@@ -2307,7 +2323,7 @@ echo x > "$socket" && ln -s "$socket" "$profile/SingletonSocket"
 exec ${ANSWER}
 `;
 
-test("a browser starts from a temp folder of any length, given whole or from the folder the run starts in: it makes its socket in its profile where the temp folder's path is short, there where that alone leaves it room, and in its profile again, by a path of its own there, where it is longer, and leaves nothing behind", { skip: (["darwin", "win32"].includes(process.platform) && "the browser's temp folder is the run's there") || partedTemp }, async (t) => {
+test("a browser starts from a temp folder of any length, given whole or from the folder the run starts in: it makes its socket in its profile, by its whole path where the temp folder's is short and by a path from the profile it starts in where it is longer, and leaves nothing behind", { skip: (["darwin", "win32"].includes(process.platform) && "the browser's temp folder is the run's there") || partedTemp }, async (t) => {
   const parent = fs.mkdtempSync(path.join(path.resolve(os.tmpdir()), "e"));
   const sockets = path.join(parent, "sockets");
   const cwd = process.cwd();
@@ -2340,7 +2356,7 @@ test("a browser starts from a temp folder of any length, given whole or from the
         const profile = path.join(temp, fs.readdirSync(temp).find((name) => name.startsWith("easybrandkit-chrome-")));
         const place = path.dirname(path.dirname(socket));
         const what = `${n} bytes, ${from}, ${end}`;
-        assert.equal(place, n <= 31 ? profile : n <= 58 ? temp : ".", what);
+        assert.equal(place, n <= 31 ? profile : ".", what);
         assert.ok(fs.existsSync(path.join(path.resolve(profile, path.dirname(socket)), "SingletonSocket")), what);
         if (end === "closed") await browser.close();
         else killBrowsers();
@@ -2485,6 +2501,7 @@ test("logos: the site's own marks on their real background, plus colors, fonts, 
       { hex: "#1d243e", role: "footer" },
       { hex: "#f0f0f0", role: "surface" },
     ]);
+    assert.equal(kit.background, "#ffffff");
     assert.deepEqual(kit.fonts, { heading: "Georgia", body: "Verdana" });
     // The words a no-brief film or page starts from: what the colored button
     // says, not the white language switch.
@@ -2549,8 +2566,9 @@ test("a bot check served instead of the page fails with a reason and leaves noth
 test("logos: the mark alone, as it stands once settled: no neighbour cut by the margin, no popup backdrop, its ground kept", { skip: noBrowser }, async () => {
   // A white header logo over a dark hero that lies behind a see-through
   // header (a sibling, not an ancestor: it must stay), a red line 4 px under
-  // it, a popup's half-black backdrop over the page, and a 6 s fade-in on
-  // the logo.
+  // it, a red box that ends where the margin does and reaches a pixel into it,
+  // as the word beside excalidraw.com's mark did, a popup's half-black backdrop
+  // over the page, and a 6 s fade-in on the logo.
   const html = `<!doctype html><html><head><style>
       body{margin:0;background:#fff}
       .hero{position:absolute;left:0;top:0;width:100%;height:420px;background:rgb(10,60,40);z-index:0}
@@ -2558,13 +2576,14 @@ test("logos: the mark alone, as it stands once settled: no neighbour cut by the 
       a.brand{display:block;animation:in 6s linear both}
       @keyframes in{from{opacity:0}to{opacity:1}}
       .tag{position:absolute;left:40px;top:59px;width:120px;height:10px;background:rgb(255,0,0)}
+      .next{position:absolute;left:172px;top:25px;width:60px;height:30px;background:rgb(255,0,0);box-shadow:0 0 0 1px rgb(255,0,0)}
       main{position:relative;z-index:1;height:1400px;padding-top:500px}
       footer{height:200px;background:rgb(29,36,62);display:flex;align-items:center;padding-left:20px}
       .backdrop{position:fixed;inset:0;background:rgba(0,0,0,.5);z-index:100}
       .dialog{position:fixed;left:50%;top:50%;width:300px;height:200px;margin:-100px 0 0 -150px;background:#fff;z-index:101}
     </style></head><body>
     <div class="hero"></div>
-    <header class="top"><a href="/" class="brand">${svg("rgb(255,255,255)", 120, 30)}</a><div class="tag"></div></header>
+    <header class="top"><a href="/" class="brand">${svg("rgb(255,255,255)", 120, 30)}</a><div class="tag"></div><div class="next"></div></header>
     <main><h1>Acme</h1></main>
     <footer><a href="/">${svg("rgb(255,255,255)", 140, 36)}</a></footer>
     <div class="backdrop"></div><div class="dialog">Sale</div>
@@ -2583,7 +2602,7 @@ test("logos: the mark alone, as it stands once settled: no neighbour cut by the 
     for (let y = 0; y < header.height; y += 2) {
       for (let x = 0; x < header.width; x += 2) {
         const [r, g, b] = header.pixel(x, y);
-        assert.ok(!(r > 150 && g < 80 && b < 80), `the red line under the logo at ${x},${y}`);
+        assert.ok(!(r > 150 && g < 80 && b < 80), `a red neighbour of the logo at ${x},${y}`);
       }
     }
   } finally {

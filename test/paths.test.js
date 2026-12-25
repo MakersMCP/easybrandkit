@@ -477,21 +477,21 @@ test("a temp folder past TEMP_MOST bytes, or with a name of more than 255 charac
 
 // The browser starts in its profile, so what it reads its temp folder as
 // there is what counts, not the folder the run was started in.
-test("the browser is given a temp folder that leaves its socket the 107 bytes a socket's path has on Linux, however long the run's is, as the README says, and each setting that names one from the folder the run starts in as a whole path", { skip: process.platform !== "linux" && "a socket's path and the browser's TMPDIR are Linux's here" }, (t) => {
+test("the browser is given its profile as its temp folder on Linux, never the run's, by its whole path where that leaves its socket the 107 bytes a socket's path has there and else as the folder it starts in, however long the run's is, as the README says, and each setting that names one from the folder the run starts in as a whole path", { skip: process.platform !== "linux" && "a socket's path and the browser's TMPDIR are Linux's here" }, (t) => {
   const saved = ["TMPDIR", "TMP", "TEMP"].map((name) => [name, process.env[name]]);
   t.after(() => saved.forEach(([name, value]) => (value === undefined ? delete process.env[name] : (process.env[name] = value))));
   for (const [name] of saved) delete process.env[name];
   // The longest names a browser of the four, and an older one, gives the
   // folder its socket is in.
   const socket = (folder) => bytes(`${folder}/.org.chromium.Chromium.XXXXXX/SingletonSocket`);
-  for (const [n, gives] of [[4, "profile"], [31, "profile"], [32, "temp"], [58, "temp"], [59, "."], [200, "."], [3000, "."], [TEMP_MOST, "."]]) {
+  for (const [n, gives] of [[4, "profile"], [31, "profile"], [32, "."], [58, "."], [59, "."], [200, "."], [3000, "."], [TEMP_MOST, "."]]) {
     const temp = n < 10 ? "/tmp" : exact("/a", n);
     const profile = `${temp}/easybrandkit-chrome-XXXXXX`;
     const given = tempOf(profile, temp);
-    assert.deepEqual(given, { TMPDIR: gives === "profile" ? profile : gives === "temp" ? temp : "." }, `${n} bytes`);
+    assert.deepEqual(given, { TMPDIR: gives === "profile" ? profile : "." }, `${n} bytes`);
     assert.ok(socket(given.TMPDIR) <= 107, `${n} bytes`);
   }
-  assert.match(fs.readFileSync(path.join(__dirname, "..", "README.md"), "utf8"), /whose path may have 107 bytes at most, is made in that profile, or, where the path of `TMPDIR` has 32 to 58 bytes, in `TMPDIR` itself,/);
+  assert.match(fs.readFileSync(path.join(__dirname, "..", "README.md"), "utf8"), /whose path may have 107 bytes at most, is made in that profile, by its whole path or, where that is too long, by a path from the profile the browser starts in,/);
   Object.assign(process.env, { TMPDIR: "./t", TMP: "../tmp", TEMP: "/tmp" });
   assert.deepEqual(tempOf("/tmp/easybrandkit-chrome-XXXXXX", "/tmp"), { TMPDIR: "/tmp/easybrandkit-chrome-XXXXXX", TMP: path.resolve("../tmp") });
 });

@@ -596,10 +596,22 @@ function holdsFiles(at, depth = 2) {
   return entries.some((entry) => !entry.isDirectory() || (depth > 0 && holdsFiles(path.join(at, entry.name), depth - 1)));
 }
 
+// Whether a process has ended and only its number is left, as nobody took it
+// up: the first process of many a container never does, so a run killed there
+// answered for good, and held its lock and its part folder.
+function onlyNumber(pid) {
+  try {
+    const stat = fs.readFileSync(`/proc/${pid}/stat`, "latin1");
+    return "ZX".includes(stat[stat.lastIndexOf(")") + 2]);
+  } catch {
+    return false;
+  }
+}
+
 function running(pid) {
   try {
     process.kill(pid, 0);
-    return true;
+    return !onlyNumber(pid);
   } catch (err) {
     return err.code === "EPERM";
   }

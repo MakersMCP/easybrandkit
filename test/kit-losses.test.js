@@ -1136,6 +1136,8 @@ test("a style sheet, a script or data of the page lost as its connection is clos
   const parent = fs.mkdtempSync(path.join(path.resolve(os.tmpdir()), "easybrandkit-out-"));
   t.after(() => fs.rmSync(parent, { recursive: true, force: true }));
   const logo = `<a href="/">${svg("rgb(255,0,0)", 120, 30)}</a>`;
+  // Another size of it, so that the two are two files (see logos.js savedBefore).
+  const below = `<a href="/">${svg("rgb(255,0,0)", 140, 36)}</a>`;
   // The page's layout is its own; the sheet sets its font and its button's
   // blue.
   const layout = "<style>body{margin:0;background:#fff} header{height:60px;display:flex;align-items:center;padding-left:20px} main{height:1400px} footer{height:200px;display:flex;align-items:center;padding-left:20px}</style>";
@@ -1149,8 +1151,8 @@ test("a style sheet, a script or data of the page lost as its connection is clos
     </script>`;
   const page = (head, header, body = "") => `<!doctype html><html><head><title>Acme</title>${head}</head><body><header id="top">${header}</header><main><h1>Email that sells</h1><a class="cta" href="/start">Start</a></main>${body}</body></html>`;
   const site = await cdnSite(t, parent, {
-    "sheet.test/": page(layout + again(`const l = document.createElement("link"); l.rel = "stylesheet"; l.href = "https://cdn.test/site.css"; l.onerror = failed; document.head.appendChild(l);`), logo, `<footer>${logo}</footer>`),
-    "sheet3.test/": page(layout + again(`const l = document.createElement("link"); l.rel = "stylesheet"; l.href = "https://cdn.test/site3.css"; l.onerror = failed; l.onload = () => { if (n === 2) { const more = document.createElement("link"); more.rel = "stylesheet"; more.href = "https://cdn.test/site3.css"; document.head.appendChild(more); } }; document.head.appendChild(l);`), logo, `<footer>${logo}</footer>`),
+    "sheet.test/": page(layout + again(`const l = document.createElement("link"); l.rel = "stylesheet"; l.href = "https://cdn.test/site.css"; l.onerror = failed; document.head.appendChild(l);`), logo, `<footer>${below}</footer>`),
+    "sheet3.test/": page(layout + again(`const l = document.createElement("link"); l.rel = "stylesheet"; l.href = "https://cdn.test/site3.css"; l.onerror = failed; l.onload = () => { if (n === 2) { const more = document.createElement("link"); more.rel = "stylesheet"; more.href = "https://cdn.test/site3.css"; document.head.appendChild(more); } }; document.head.appendChild(l);`), logo, `<footer>${below}</footer>`),
     "script.test/": page(`${layout}<style>${style}</style>`, "", again(`const s = document.createElement("script"); s.src = "https://cdn.test/app.js"; s.onerror = failed; document.body.appendChild(s);`)),
     "data.test/": page(`${layout}<style>${style}</style>`, "", again(`fetch("https://cdn.test/brand.json").then((res) => res.json()).then((brand) => { document.getElementById("top").innerHTML = brand.logo; }).catch(failed);`)),
   }, {
@@ -1216,6 +1218,8 @@ test("a style sheet of the page lost as its connection is closed under the brows
   const parent = fs.mkdtempSync(path.join(path.resolve(os.tmpdir()), "easybrandkit-out-"));
   t.after(() => fs.rmSync(parent, { recursive: true, force: true }));
   const logo = `<a href="/">${svg("rgb(255,0,0)", 120, 30)}</a>`;
+  // Another size of it, so that the two are two files (see logos.js savedBefore).
+  const below = `<a href="/">${svg("rgb(255,0,0)", 140, 36)}</a>`;
   // The page's layout is its own, so that the walk has a page to go down;
   // the sheet sets its font and its button's blue.
   const layout = "<style>body{margin:0;background:#fff} header{height:60px;display:flex;align-items:center;padding-left:20px} main{height:1400px} footer{height:200px;display:flex;align-items:center;padding-left:20px}</style>";
@@ -1240,7 +1244,7 @@ test("a style sheet of the page lost as its connection is closed under the brows
     add();
     </script>`;
   const page = (at, footer, back) => `<!doctype html><html><head><title>Acme</title>${layout}${loader(at, back)}</head><body><header id="top">${logo}</header><main><h1>Email that sells</h1><a class="cta" href="/start">Start</a></main>${footer}</body></html>`;
-  const site = await cdnSite(t, parent, { "walk.test/": page(2, ""), "walk1.test/": page(1, `<footer>${logo}</footer>`), "top.test/": page(1, `<footer>${logo}</footer>`, 700), "top2.test/": page(2, "", 700) }, { "/site.css": { type: "text/css", body: style } });
+  const site = await cdnSite(t, parent, { "walk.test/": page(2, ""), "walk1.test/": page(1, `<footer>${below}</footer>`), "top.test/": page(1, `<footer>${below}</footer>`, 700), "top2.test/": page(2, "", 700) }, { "/site.css": { type: "text/css", body: style } });
   const read = async (name, cut) => {
     site.cut(cut);
     site.asked.length = 0;
@@ -1275,6 +1279,8 @@ test("a style sheet of the page lost as its connection is closed under the brows
   const parent = fs.mkdtempSync(path.join(path.resolve(os.tmpdir()), "easybrandkit-out-"));
   t.after(() => fs.rmSync(parent, { recursive: true, force: true }));
   const logo = `<a href="/">${svg("rgb(255,0,0)", 120, 30)}</a>`;
+  // Another size of it, so that the two are two files (see logos.js savedBefore).
+  const below = `<a href="/">${svg("rgb(255,0,0)", 140, 36)}</a>`;
   // The page's layout is its own; the sheet sets its font and its button's
   // blue.
   const layout = "<style>body{margin:0;background:#fff} header{height:60px;display:flex;align-items:center;padding-left:20px} main{height:1400px} footer{height:200px;display:flex;align-items:center;padding-left:20px}</style>";
@@ -1288,7 +1294,7 @@ test("a style sheet of the page lost as its connection is closed under the brows
     load(1);
     </script>`;
   const page = (footer) => `<!doctype html><html><head><title>Acme</title>${layout}${loader}</head><body><header id="top">${logo}</header><main><h1>Email that sells</h1><a class="cta" href="/start">Start</a></main>${footer}</body></html>`;
-  const site = await cdnSite(t, parent, { "once.test/": page(`<footer>${logo}</footer>`), "twice.test/": page("") }, { "/site.css": { type: "text/css", body: style } });
+  const site = await cdnSite(t, parent, { "once.test/": page(`<footer>${below}</footer>`), "twice.test/": page("") }, { "/site.css": { type: "text/css", body: style } });
   // Cut, the at-th snapshot of the run is answered late, and the site
   // answers the loader once the relay's log holds that call, which the
   // relay writes as it passes the call on.

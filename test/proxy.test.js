@@ -568,6 +568,10 @@ test("an answer that came whole reaches the browser whole, though its connection
   }
   let sent = 0;
   let upstream;
+  // A wait of its own, with an end.
+  const until = async (done, what) => {
+    for (const began = Date.now(); !done(); await new Promise(setImmediate)) if (Date.now() - began > 60_000) throw new Error(`waited 60 s for ${what}`);
+  };
   const reset = await rawServer(t, async (socket) => {
     let bytes = 0;
     const send = (text) => new Promise((resolve) => socket.write(text, resolve)).then(() => (bytes += text.length));
@@ -578,7 +582,7 @@ test("an answer that came whole reaches the browser whole, though its connection
       await new Promise(setImmediate);
     }
     await send("0\r\n\r\n");
-    while (upstream.bytesRead < bytes) await new Promise(setImmediate);
+    await until(() => upstream.bytesRead >= bytes, "all that was sent to be read");
     socket.resetAndDestroy();
   });
   ports["reset.test:80"] = reset.port;
@@ -597,7 +601,7 @@ test("an answer that came whole reaches the browser whole, though its connection
   browser.on("error", () => {});
   const ended = new Promise((resolve) => browser.on("close", resolve));
   browser.write("GET http://reset.test/ HTTP/1.1\r\nHost: reset.test\r\nConnection: close\r\n\r\n");
-  while (!upstream) await new Promise(setImmediate);
+  await until(() => upstream, "the proxy's connection");
   await new Promise((resolve) => upstream.on("close", resolve));
   browser.resume();
   await ended;
