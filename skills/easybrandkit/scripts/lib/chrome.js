@@ -329,14 +329,27 @@ function startOf(pid) {
   }
 }
 
+// The process Chrome has open files for a helper in its sandbox, by its
+// command line, which names its type alone and no profile.
+const BROKER = /[\0 ]--type=broker[\0 ]*$/;
+
 // The processes that run on Linux, but this one: the parent of each, and,
-// given a tag, those whose command line holds it.
+// given a tag, those whose command line holds it. Among these are the
+// brokers of helpers that have ended, in this process's own group, which a
+// browser joins: such a one serves nobody. It ends by itself then, but not
+// after Ctrl-\, which reaches it too: it waits 5 s for the answer of the
+// crash handler, which has been killed. One whose helper runs, as another
+// browser's, is left alone.
 function scan(tag = "") {
   const parentOf = new Map();
   const named = [];
+  const brokers = [];
+  const helpers = new Set();
   let names = [];
+  let own = "";
   try {
     names = fs.readdirSync("/proc");
+    if (tag) own = groupIn(fs.readFileSync("/proc/self/stat", "utf8"));
   } catch {
     return { parentOf, named };
   }
@@ -348,13 +361,20 @@ function scan(tag = "") {
       const [state, ppid] = stat.slice(stat.lastIndexOf(")") + 2).split(" ");
       if (state === "Z" || state === "X") continue;
       parentOf.set(pid, Number(ppid));
-      if (tag && fs.readFileSync(`/proc/${pid}/cmdline`, "utf8").includes(tag)) named.push(pid);
+      if (!tag) continue;
+      const line = fs.readFileSync(`/proc/${pid}/cmdline`, "utf8");
+      if (line.includes(tag)) named.push(pid);
+      else if (BROKER.test(line) && groupIn(stat) === own) brokers.push(pid);
+      if (line.includes("--type=")) helpers.add(pid);
     } catch {
       // Gone already.
     }
   }
+  named.push(...brokers.filter((pid) => !helpers.has(parentOf.get(pid))));
   return { parentOf, named };
 }
+// The process group in what /proc/<pid>/stat says.
+const groupIn = (stat) => stat.slice(stat.lastIndexOf(")") + 2).split(" ")[2];
 
 // A browser's processes on Linux: the browser and those that descend from
 // it. Other systems give none, and so does a browser that has ended, whose
