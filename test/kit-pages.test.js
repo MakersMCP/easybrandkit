@@ -108,6 +108,25 @@ test("addresses: bare domains get https, sub-pages point to the home page", () =
   assert.equal(brandName("", "Brightmoss | Features", "http://127.0.0.1:8737/"), "Brightmoss");
 });
 
+test("a host names the part of a title that has its letters with accents, and a name made of the host is written with them", () => {
+  const deeper = (title, url) => brandName("", title, url, { deeper: true });
+  assert.equal(deeper("Fiyatlar | Şekerleme Dünyası", "https://sekerlemedunyasi.com/fiyatlar"), "Şekerleme Dünyası");
+  for (const host of ["mueller.de", "muller.de", "müller.de"]) assert.equal(deeper("Müller | Preise", `https://${host}/preise`), "Müller", host);
+  assert.equal(deeper("Mueller | Preise", "https://müller.de/preise"), "Mueller");
+  assert.equal(deeper("Große Straße | Preise", "https://grossestrasse.de/preise"), "Große Straße");
+  assert.equal(deeper("Łódź Ślusarnia | Ceny", "https://lodzslusarnia.pl/ceny"), "Łódź Ślusarnia");
+  assert.equal(deeper("IŞIKLAR İNŞAAT | Işıklar | Đồng Sjø", "https://isiklarinsaat.com/a"), "IŞIKLAR İNŞAAT");
+  assert.equal(deeper("Đồng Sjø | Giá", "https://dongsjo.vn/gia"), "Đồng Sjø");
+  // The marks of other scripts are letters of their own.
+  assert.equal(deeper("की दुकान | मूल्य", "https://कदकन.example/a"), "मूल्य");
+  // A logo's alt text names the part it is written like, as before.
+  assert.equal(brandName("", "Muller Rye Bakery | Rye", "https://acme.com/a", { deeper: true, logo: "Müller Rye Bakery" }), "Rye");
+  assert.equal(brandName("", "", "https://www.şekerleme.com/"), "Şekerleme");
+  assert.equal(brandName("", "", "https://пример.рф/a"), "Пример");
+  // Its first letter is Cyrillic, the others are Latin, so it stays as a browser shows it.
+  assert.equal(brandName("", "", "https://\u0430pple.com/"), "Xn--pple-43d");
+});
+
 test("text a site wrote: control characters out, line breaks kept only where asked, cut to its length", () => {
   const raw = "A\x1b]0;title\x07 \x1b[31mRED\u009b2J\n\tEnd";
   assert.equal(plainText(raw), "A ]0;title [31mRED 2J End");

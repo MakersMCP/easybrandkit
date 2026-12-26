@@ -43,6 +43,7 @@ const { guardFor, refusedAddresses, readUrl, notPublicByForm, interfacesUnread }
 const { moreFiles } = require("./programs");
 const { keepFonts, facesOf } = require("./fontfaces");
 const { line, unsigned, mistyped, told, runWith } = require("./signed");
+const { hostShown } = require("./readurl");
 const { plainText, toJson, md, mdAddress, mdLine, fenceFor } = require("./text");
 const version = require("./version");
 
@@ -159,28 +160,45 @@ function logoName(alt) {
 // words sites give their menus and their home page: no brand is named that.
 const PAGE_KIND = /^(home|home ?page|start|welcome|overview|features?|products?|solutions|pricing|plans|plans (and|&) pricing|prices|about|about us|company|team|careers|jobs|blog|news|press|docs|documentation|guides?|tutorials?|getting started|get started|quick ?start|introduction|downloads?|installation|help|help cent(er|re)|support|faqs?|contact|contact us|customers|case studies|testimonials|security|trust cent(er|re)|integrations|changelog|roadmap|log ?in|sign (in|up)|privacy|privacy policy|terms|terms of (service|use))$/i;
 
+// The ways a name's letters can stand in a host that holds no accents: şekerleme as sekerleme,
+// müller as muller or mueller, straße as strasse.
+const PLAIN_LETTERS = { ı: "i", ł: "l", ø: "o", đ: "d", ß: "ss" };
+const UMLAUTS = { ä: "ae", ö: "oe", ü: "ue" };
+function plainForms(text) {
+  const written = text.normalize("NFC").replace(/\s+/g, "").toLowerCase();
+  const plain = (word) => word.normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/[ıłøđß]/g, (letter) => PLAIN_LETTERS[letter]);
+  return [plain(written), plain(written.replace(/[äöü]/g, (letter) => UMLAUTS[letter]))];
+}
+
+// Whether two names are the same but for their spaces, capitals and accents.
+function sameLetters(one, other) {
+  const forms = plainForms(other);
+  return plainForms(one).some((form) => forms.includes(form));
+}
+
 // The site's name: og:site_name, else the title up to its first separator
 // ("Acme | Payments for teams" is Acme), else the host name. A page past the
 // home page, read as given when the home page could not be read (deeper),
 // can put its own subject first ("Features · Acme") or its brand ("PDF.js -
 // Home", "Jekyll • Simple, blog-aware, static sites"). When its title has
 // more than one part, its name is the part that its logo's alt text (logo)
-// or its host names; else, of the parts that do not just say what kind of
-// page it is, the one of fewest words, as a brand's name is shorter than a
-// tagline next to it, and of two as short, the last, as most such titles
-// put the page first. A title of one part comes after what that alt text
-// names, and is not taken when it only says what kind of page it is.
+// or its host names, a host in plain letters too (see plainForms); else, of
+// the parts that do not just say what kind of page it is, the one of fewest
+// words, as a brand's name is shorter than a tagline next to it, and of two
+// as short, the last, as most such titles put the page first. A title of one
+// part comes after what that alt text names, and is not taken when it only
+// says what kind of page it is.
 function brandName(siteName, title, url, { deeper = false, logo = "" } = {}) {
   const own = plainText(siteName, 200);
   if (own) return own;
-  const label = new URL(url).hostname.replace(/^www\./, "").split(".")[0];
+  const label = hostShown(new URL(url).hostname.replace(/^www\./, "")).split(".")[0];
   // By now one space stands between two words, whatever the page wrote.
   const parts = plainText(title).split(/ [|·•:\u2013\u2014-] /);
   const fits = (part) => Boolean(part) && part.length <= 40 && !(deeper && PAGE_KIND.test(part));
   const mark = deeper ? logoName(logo) : "";
   if (deeper && parts.length > 1) {
     const same = (a, b) => a.replace(/\s+/g, "").toLowerCase() === b.replace(/\s+/g, "").toLowerCase();
-    const named = parts.find((part) => fits(part) && ((mark && same(part, mark)) || same(part, label)));
+    const named = parts.find((part) => fits(part) && ((mark && same(part, mark)) || sameLetters(part, label)));
     if (named) return named;
     const words = (part) => part.split(" ").length;
     const shortest = parts.filter(fits).reduce((best, part) => (!best || words(part) <= words(best) ? part : best), "");
@@ -403,7 +421,7 @@ async function readPage(url, dir, log, { alsoNamed = "", facts = false, deeper =
     log("Drawing the card");
     let cardError = "the browser gave back an empty picture";
     const faces = await facesOf(cdp, takeFonts, found.brand.fonts).catch(() => ({}));
-    const card = await renderCard(chrome, { url: pageUrl, name, colors, fonts: found.brand.fonts, faces, logos, screenshots }, dir).catch((err) => {
+    const card = await renderCard(chrome, { url: pageUrl, name, lang: found.lang, colors, fonts: found.brand.fonts, faces, logos, screenshots }, dir).catch((err) => {
       // A file that cannot be written fails the run: what it has of the file
       // would otherwise go into the kit.
       if (err.syscall) throw err;

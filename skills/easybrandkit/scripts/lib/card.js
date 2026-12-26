@@ -11,6 +11,8 @@ const path = require("path");
 const { browserWait } = require("./chrome");
 const { capture, resetPictureWait } = require("./page");
 const { notPublicByForm } = require("./address");
+const { hostShown } = require("./readurl");
+const { standFor } = require("./stand");
 
 const CARD = { width: 1600, height: 900, scale: 1.5 };
 
@@ -27,7 +29,7 @@ const ROLE_NAMES = { button: "Buttons", logo: "Logo", heading: "Headings", link:
 function cardHtml(kit, dir) {
   const image = (file) => `data:image/png;base64,${fs.readFileSync(path.join(dir, file)).toString("base64")}`;
   const at = new URL(kit.url);
-  const host = notPublicByForm(at) ? "" : at.hostname.replace(/^www\./, "");
+  const host = notPublicByForm(at) ? "" : hostShown(at.hostname.replace(/^www\./, ""));
   const logos = kit.logos.slice(0, 3);
   const colors = kit.colors.slice(0, 6);
   const screen = kit.screenshots[0];
@@ -38,9 +40,11 @@ function cardHtml(kit, dir) {
   const fonts = [kit.fonts.heading && `Headings: ${named("heading")}`, kit.fonts.body && `Body: ${named("body")}`].filter(Boolean);
   const own = Object.entries(faces).flatMap(([role, files]) => files.map(({ font, weight }) => `@font-face{font-family:own-${role};font-weight:${weight};src:url(data:font/ttf;base64,${font})}`));
   if (own.length) own.push(".own{display:inline-block;max-width:100%;height:33px;line-height:33px;overflow:hidden;white-space:nowrap;vertical-align:bottom}");
+  // Every word of the card that comes from the site.
+  const words = [kit.name, host, kit.fonts.heading, kit.fonts.body].join(" ");
   return `<!doctype html><html><head><meta charset="utf-8"><style>
   *{box-sizing:border-box;margin:0}
-  html,body{width:${CARD.width}px;height:${CARD.height}px;background:#f4f3ef;color:#111;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif}
+  html,body{width:${CARD.width}px;height:${CARD.height}px;background:#f4f3ef;color:#111;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,${standFor(words, kit.lang)}}
   .card{display:flex;flex-direction:column;height:100%;padding:56px 64px 44px}
   .top{display:flex;align-items:baseline;gap:20px}
   h1{font-size:56px;line-height:1;letter-spacing:-0.02em;font-weight:700}

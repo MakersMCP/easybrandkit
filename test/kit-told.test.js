@@ -25,6 +25,7 @@ const { withoutBusyNotes } = require("./busy-notes");
 const { CLI, serve, svg, pngOf, readPng } = require("./kit-helpers");
 const { storeAnswers } = require("./store-answers");
 const { blockFont } = require("./fixtures/font");
+const { JAPANESE, lacking } = require("./computers");
 
 const noBrowser = noBrowserHere();
 test.beforeEach(() => setTimeLimit(120_000));
@@ -61,6 +62,20 @@ const page = ({ style = "", header = "", footer = "" }) => `<!doctype html><html
     body{margin:0} header{height:80px;display:flex;align-items:center;padding-left:20px}
     main{height:1400px} h1{margin:0} footer{height:200px;display:flex;align-items:center;gap:60px;padding-left:20px} ${style}
   </style></head><body><header><a href="/">${header}</a></header><main><h1>Acme</h1></main><footer>${footer && `<a href="/">${footer}</a>`}</footer></body></html>`;
+
+// Japanese and Chinese draw both signs of the name in different ways. The page's own words are plain,
+// so that its picture on the card is the same in each language.
+test("a name in signs alone stands on the card as the page's language draws them", { skip: noBrowser || lacking(JAPANESE, "Noto Sans CJK SC") }, async (t) => {
+  const shop = await site(t, {});
+  const cards = [];
+  for (const lang of ["ja", "zh-CN", "ja"]) {
+    const { kit, dir } = await shop.kit(page({ header: svg("rgb(200,30,40)", 120, 30) }).replace("<html>", `<html lang="${lang}">`).replace('content="Acme"', 'content="直骨"'));
+    assert.equal(kit.name, "直骨");
+    cards.push(fs.readFileSync(path.join(dir, "card.png")));
+  }
+  assert.ok(cards[0].equals(cards[2]), "one language, one card");
+  assert.ok(!cards[0].equals(cards[1]), "each language in its own shapes");
+});
 
 test("the ground of the page stands in brand.json right behind its colors, in BRAND.md in its part on them, and is told as it is where no text color reads on it and _brand.yml leaves it out; a page that gives no color for it has an empty one", { skip: noBrowser }, async (t) => {
   const shop = await site(t, {});

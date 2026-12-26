@@ -316,7 +316,7 @@ async function findLogos(cdp, pageUrl, pageWidth, pageHeight, alsoNamed = "", sc
 // What a snapshot holds, on findLogos's thread: it only reads what it is given.
 function readSnapshot({ snap, pageUrl, pageWidth, pageHeight, alsoNamed, screenHeight }) {
   const doc = (snap.documents || [])[0];
-  const empty = { marks: [], icons: [], images: [], manifest: "", links: [], siteName: "", title: "", description: "", challenge: "", brand: { colors: [], fonts: {} }, wordTargets: [] };
+  const empty = { marks: [], icons: [], images: [], manifest: "", links: [], siteName: "", title: "", lang: "", description: "", challenge: "", brand: { colors: [], fonts: {} }, wordTargets: [] };
   if (!doc || !doc.nodes || !doc.layout) return empty;
   const strings = snap.strings || [];
   const str = (index) => (typeof index === "number" && index >= 0 ? strings[index] || "" : "");
@@ -940,6 +940,7 @@ function readSnapshot({ snap, pageUrl, pageWidth, pageHeight, alsoNamed, screenH
     links,
     siteName,
     title,
+    lang: language,
     description: description || ogDescription,
     challenge,
     brand: brandLook(names, parents, roleOf, boxOf, styleOf, paintOf, over, pageWidth, pageHeight),
