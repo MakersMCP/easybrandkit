@@ -2306,7 +2306,7 @@ test("SKILL.md has the assistant run the kit only with --params-once and a param
   assert.ok(readme.includes("npx easybrandkit --params - | --params-once <file> | --params <file>"));
 });
 
-test("the kit's code starts no shell: of child_process it takes spawn alone, and gives it no shell", () => {
+test("of child_process the kit's code takes spawn for Chrome and spawnSync for its own way out (test/no-shell.test.js), and gives neither a shell", () => {
   const scripts = path.join(SKILL, "scripts");
   const files = fs.readdirSync(scripts, { recursive: true }).filter((name) => name.endsWith(".js")).map((name) => path.join(scripts, name));
   assert.ok(files.length > 10, files.join(", "));
@@ -2318,10 +2318,10 @@ test("the kit's code starts no shell: of child_process it takes spawn alone, and
     const ways = text.match(/require\(["'](?:node:)?child_process["']\)/g) || [];
     const named = [...text.matchAll(/const \{([^}]*)\} = require\(["'](?:node:)?child_process["']\);/g)];
     assert.equal(named.length, ways.length, name);
-    for (const [, list] of named) taken.push(...list.split(",").map((one) => one.trim()).filter(Boolean));
+    for (const [, list] of named) taken.push(...list.split(",").map((one) => one.trim()).filter(Boolean).map((one) => `${path.basename(name)} ${one}`));
     assert.doesNotMatch(text, /\bshell\s*:\s*(true|["'`])/, name);
   }
-  assert.deepEqual(taken, ["spawn"]);
+  assert.deepEqual(taken.sort(), ["address.js spawnSync", "chrome.js spawn"]);
 });
 
 test("the parameters reach the kit on stdin through npx, as launch-film's npx default starts it: npm runs the bin with stdin as it got it", { skip: process.platform === "win32" && "npx is a .cmd file there" }, (t) => {

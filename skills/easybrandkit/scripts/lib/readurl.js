@@ -38,18 +38,25 @@ function readUrl(raw) {
 // Whether a label of a host stays coded, as a browser leaves it, because its name can be read as
 // another site's: it has a sign that is no letter, digit or hyphen, such as one like a slash (the
 // dot of Japanese names and the one in the Catalan l·l belong to words), or a letter of phonetic
-// writing that no alphabet has; it mixes Latin letters with those of another alphabet, where the
-// signs of Chinese, Japanese and Korean may stand beside them; or it is wholly of Cyrillic letters
-// that look like Latin ones, and the host does not end as one in Cyrillic can. Browsers know a few
-// more such names.
+// writing that no alphabet has; its letters are of scripts that do not stand together (TOGETHER);
+// or it is wholly of Cyrillic letters that look like Latin ones, and the host does not end as one
+// in Cyrillic can. Browsers know a few more such names.
 const WORD = /^(?:[\p{L}\p{M}\p{N}\u30fb-]|(?<=l)\u00b7(?=l))+$/u;
 const PHONETIC = /(?![ɓɔɖɗəɛɣɩɲʋʒ])[\u0250-\u02ff\u1d00-\u1dbf]/;
-const OTHER_ALPHABET = /(?![\p{Script=Latin}\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}\p{Script=Bopomofo}\p{Script=Common}])\p{L}/u;
+// The letters one name may hold, as Chrome has it: those of one script of the ones in everyday use,
+// or Chinese signs with kana or with Hangul, with the letters a to z or without. The digits, marks
+// and signs that several scripts share stand with each of them.
+const lettersOf = (scripts) => scripts.split(" ").map((script) => `\\p{Script_Extensions=${script}}`).join("");
+const TOGETHER = [
+  ..."Arabic Armenian Bengali Cyrillic Devanagari Ethiopic Georgian Greek Gujarati Gurmukhi Hebrew Kannada Khmer Lao Latin Malayalam Myanmar Oriya Sinhala Tamil Telugu Thaana Thai Tibetan".split(" ").map(lettersOf),
+  `a-z${lettersOf("Han Hiragana Katakana")}`,
+  `a-z${lettersOf("Han Hangul")}`,
+].map((letters) => new RegExp(`^[${letters}${lettersOf("Common Inherited")}]+$`, "u"));
 const LIKE_LATIN = /^[\u0430\u044b\u0441\u0501\u0435\u050d\u04bb\u0456\u044e\u0458\u04cf\u043e\u0440\u0517\u051b\u0455\u051d\u0445\u0443\u044a\u044c\u04bd\u043f\u0433\u0475\u0461\d-]+$/;
 const CYRILLIC_ENDING = /\.(?:bg|by|kz|ru|su|ua|uz|[^.]*\p{Script=Cyrillic}[^.]*)$/u;
 function staysCoded(name, host) {
   if (!WORD.test(name) || PHONETIC.test(name)) return true;
-  if (/\p{Script=Latin}/u.test(name)) return OTHER_ALPHABET.test(name);
+  if (!TOGETHER.some((scripts) => scripts.test(name))) return true;
   return LIKE_LATIN.test(name) && !CYRILLIC_ENDING.test(host);
 }
 

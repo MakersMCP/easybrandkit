@@ -75,3 +75,18 @@ test("the card shows a host as a browser does, and keeps one coded that mixes La
   for (const name of ["acme.com\u2044login.example", "\u0280esmi.com", "\u{1f4a9}.la", "\uab8bello.com", "\u0430\u0440\u0440\u04cf\u0435.com"]) assert.equal(host(`https://${name}/`), new URL(`https://${name}/`).hostname, name);
   for (const name of ["сухо.ru", "дом.com", "ひだ・まり.jp", "東京shop.jp", "col·legi.cat"]) assert.equal(host(`https://${name}/`), name);
 });
+
+// What Chrome 159 shows of these names, told by its own page for a host that is not found.
+test("the card shows a host in one script or in scripts that Chrome lets stand together, and keeps a name coded in any other mix", () => {
+  const host = (url) => cardHtml(kitOf("Acme", { url }), os.tmpdir()).match(/<div class="host">(.*?)<\/div>/)[1];
+  // One script, then Chinese signs with kana and with Hangul, each with the letters a to z too.
+  for (const name of [
+    "şekerleme", "đường-phố", "ελλάδα", "хлеб", "ջուր", "წყალი", "ውሃ", "חנות12", "خبز", "ދިވެހި", "जल", "জল", "ਪਾਣੀ", "પાણી", "ପାଣି", "நீர்", "నీరు", "ನೀರು", "വെള്ളം", "ජලය", "ทอง12", "བོད", "ရေ", "ទឹក",
+    "金色茶", "人々", "パン", "カフェー", "금빛", "山のパン", "ひカ", "大山한글", "acme金色", "acmeパン山", "acme한글",
+  ]) assert.equal(host(`https://${name}.com/`), `${name}.com`, name);
+  for (const name of [
+    "αб", "金б", "金α", "山のб", "한글б", "पानीтест", "ทองтест", "वारьα", "acmeб", "acmeα", "acmeทอง", "カフェ한글", "ㄅ金色", "café金色", "şekerパン", "naïve한글",
+    // Scripts that few write today.
+    "ㄅㄆ", "ᏣᎳᎩ", "ܫܠܡܐ", "ⴰⵣⵓⵍ",
+  ]) assert.equal(host(`https://${name}.com/`), new URL(`https://${name}.com/`).hostname, name);
+});

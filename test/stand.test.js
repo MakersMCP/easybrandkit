@@ -10,13 +10,22 @@ const STAND = path.join(__dirname, "..", "skills", require("../package.json").na
 const { standFor, monoFor } = require(STAND);
 
 const LATIN = '"Noto Sans","DejaVu Sans","Liberation Sans"';
-const LATIN_MONO = '"DejaVu Sans Mono","Liberation Mono","Noto Sans Mono","Consolas","Courier New"';
+const LATIN_MONO = '"DejaVu Sans Mono","Noto Sans Mono","Liberation Mono","Consolas","Courier New"';
 
 test("letters with accents, Greek and Cyrillic have the families with every accent before the computer's own font", () => {
   for (const words of ["İnci Doğuş", "Żółta", "Černý", "Πώς", "Щёлк", "Z\u0307uk", "ı"]) {
     assert.equal(standFor(words), `${LATIN},sans-serif`, words);
     assert.equal(monoFor(words), `${LATIN_MONO},${LATIN},monospace`, words);
   }
+});
+
+test("an address with letters of two accents does not name the font that sets the second one beside the letter", () => {
+  for (const words of ["/Ph\u1ed1-Hu\u1ebf", "/Phố-Huế".normalize("NFD")]) {
+    assert.equal(monoFor(words), `${LATIN_MONO.replace('"DejaVu Sans Mono",', "")},${LATIN},monospace`, words);
+    // An emoji in it, which gets its color another way, changes nothing.
+    assert.equal(monoFor(`${words}-\u2615`), monoFor(words), words);
+  }
+  assert.equal(monoFor("/パン-\u26bd"), monoFor("/パン"));
 });
 
 test("words that need no family are left to the computer's own font, as they were", () => {
@@ -80,10 +89,11 @@ test("a Node.js without the tables of Chinese encodings names both families", (t
 test("each family is named once, and one that would draw an emoji of the words without its colors is not named", () => {
   const families = standFor("مخبز כוכב চা चाय").split(",");
   assert.deepEqual(families, [...new Set(families)]);
-  for (const emoji of "\u{1f600}\u{1f631}\u{1f637}\u{1f63b}\u{1f640}\u{1f643}\u{1f0cf}\u25fd\u25fe\u2615") {
+  // Each run of them in the two fonts by its first and its last one, and what stands alone.
+  for (const emoji of "\u25fd\u25fe\u2614\u2615\u2648\u2653\u267f\u2693\u26a1\u26aa\u26ab\u{1f0cf}\u{1f311}\u{1f318}\u{1f42d}\u{1f42e}\u{1f431}\u{1f435}\u{1f600}\u{1f640}\u{1f643}") {
     assert.equal(standFor(`Şeker ${emoji}`), '"Noto Sans","Liberation Sans",sans-serif', emoji);
   }
-  for (const emoji of "\u26bd\u26be\u{1f195}\u{1f201}\u{1f251}") {
+  for (const emoji of "\u26bd\u26be\u{1f18e}\u{1f191}\u{1f19a}\u{1f201}\u{1f21a}\u{1f22f}\u{1f232}\u{1f236}\u{1f238}\u{1f23a}\u{1f250}\u{1f251}") {
     assert.equal(standFor(`パン ${emoji}`), "sans-serif", emoji);
     assert.equal(standFor(`Şeker ${emoji}`), `${LATIN},sans-serif`, emoji);
   }

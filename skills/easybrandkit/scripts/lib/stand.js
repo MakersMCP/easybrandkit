@@ -11,7 +11,7 @@
 // letters are all as wide, for an address. Where no letter needs them they are not named, and the
 // words come in the computer's own font.
 const LATIN = ['"Noto Sans"', '"DejaVu Sans"', '"Liberation Sans"'];
-const LATIN_MONO = ['"DejaVu Sans Mono"', '"Liberation Mono"', '"Noto Sans Mono"', '"Consolas"', '"Courier New"'];
+const LATIN_MONO = ['"DejaVu Sans Mono"', '"Noto Sans Mono"', '"Liberation Mono"', '"Consolas"', '"Courier New"'];
 const ACCENTED = /(?![A-Za-z])[\p{Script=Latin}\p{Script=Greek}\p{Script=Cyrillic}\u0300-\u036f]/u;
 
 // Emoji that DejaVu Sans and Noto's fonts for Chinese, Japanese and Korean have too, without their
@@ -103,11 +103,19 @@ const listOf = (families) => [...new Set(families)].join(",");
 // to go behind the fonts it wants first.
 const standFor = (text, lang = "") => listOf(behind(text, lang, "sans-serif"));
 
+// Letters of Vietnamese and others with two accents: DejaVu Sans Mono lacks a third of them and
+// sets the second accent beside the letter, where DejaVu Sans has it in its place.
+const TWO_ACCENTS = /[\u1e00-\u1eff]/;
+
 // The same for an address in a font whose letters are all as wide. The other families stand
-// behind those for a computer whose only such font is one made for Japanese.
+// behind those for a computer whose only such font is one made for Japanese. An emoji counts for
+// nothing here: `font-variant-emoji:unicode`, which stands beside the list, gives it its color
+// also where a family of the list has it without, as DejaVu Sans Mono does.
 function monoFor(text, lang = "") {
-  const families = behind(text, lang, "monospace");
-  return listOf(families.length > 1 ? [...LATIN_MONO, ...families] : families);
+  const families = behind(text.replace(/\p{Emoji_Presentation}/gu, ""), lang, "monospace");
+  if (families.length === 1) return listOf(families);
+  const twice = TWO_ACCENTS.test(text.normalize("NFC"));
+  return listOf([...LATIN_MONO.filter((family) => family !== '"DejaVu Sans Mono"' || !twice), ...families]);
 }
 
 module.exports = { standFor, monoFor };

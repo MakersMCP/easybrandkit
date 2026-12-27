@@ -24,7 +24,7 @@ const { defaultFolder, folderRefused } = require("./lib/folder");
 const { killBrowsers, tempRefused } = require("./lib/chrome");
 const { browserRefused } = require("./lib/programs");
 const { PATH_MOST, NAME_MOST, wholeOf } = require("./lib/paths");
-const { refusedAddresses } = require("./lib/address");
+const { refusedAddresses, endPastLookups } = require("./lib/address");
 const { noControls, oneLine, toJson } = require("./lib/text");
 const { spellingAt, paramsForm, takeParams, removedWords, writeAll, endInTime, cut, cutJson } = require("./lib/params");
 const version = require("./lib/version");
@@ -386,12 +386,16 @@ function summary({ dir: made, kit, facts }, given = false) {
   return lines.join("\n");
 }
 
-// Ctrl-C, Ctrl-\, a kill or a closed terminal ends the process as it would
-// have ended it, once the run's part folder and its browser are gone, so the
-// kit's folder is left as it was. A second signal, like the copy makersmcp's
-// supervisor passes on a moment after the one its process group got, finds
-// the listener still there and changes nothing.
-const SIGNALS = ["SIGINT", "SIGTERM", "SIGHUP", ...(process.platform === "win32" ? ["SIGBREAK"] : ["SIGQUIT"])];
+// Ctrl-C, Ctrl-\, a kill, a closed terminal, a timer or a limit on processor
+// time ends the process as it would have ended it, once the run's part folder
+// and its browser are gone, so the kit's folder is left as it was. A second
+// signal, like the copy makersmcp's supervisor passes on a moment after the
+// one its process group got, finds the listener still there and changes
+// nothing.
+const SIGNALS = ["SIGINT", "SIGTERM", "SIGHUP", ...(process.platform === "win32" ? ["SIGBREAK"] : ["SIGQUIT", "SIGUSR2", "SIGALRM", "SIGXCPU"])];
+// Raised again, these would write the whole process to a core file: the run
+// ends with their code, 128 and the signal's number, instead.
+const CORE = new Set(["SIGQUIT", "SIGXCPU"]);
 let stopping = false;
 
 // Written whole at once, as a signal ends the process next: a pipe a
@@ -435,14 +439,20 @@ function stopOnSignals(json, form) {
       killBrowsers();
       for (const name of SIGNALS) process.removeAllListeners(name);
       const code = 128 + (os.constants.signals[signal] || 0);
+      const end = () => {
+        endPastLookups(code);
+        process.exit(code);
+      };
+      if (CORE.has(signal)) end();
       try {
         process.kill(process.pid, signal);
       } catch {
         // Windows cannot raise every signal.
         process.exit(code);
       }
-      // Only reached where that signal does not end a process.
-      setTimeout(() => process.exit(code), 100);
+      // Only reached where that signal does not end a process, as the first
+      // one of a container.
+      setTimeout(end, 100);
     });
   }
   // Any other way out, like an error nothing caught, cleans up the same way.

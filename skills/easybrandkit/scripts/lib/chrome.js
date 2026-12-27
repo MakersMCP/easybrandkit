@@ -871,10 +871,11 @@ async function launch({ width, height }, { guard = null } = {}) {
         // Cloudflare does, and then a site of this machine or of a private
         // network by such a name was refused the same way. A site that wants
         // https sends its visitors there itself, and a name the browser
-        // takes only over https (HSTS), as every .dev and .app name, is
-        // still asked for over https (see address.js guardFor). Without the
-        // HTTPS record, the browser gives up only Encrypted Client Hello and
-        // the record's ALPN, and HTTP/3 is off already.
+        // takes only over https (HSTS), as every .dev, .app and .page name in
+        // the ten weeks after it was built, is still asked for over https (see
+        // address.js guardFor). Without the HTTPS record, the browser gives up
+        // only Encrypted Client Hello and the record's ALPN, and HTTP/3 is off
+        // already.
         //
         // No Reporting API and no Web Payments either: the browser itself
         // sent a page's reports (Reporting-Endpoints with a policy's

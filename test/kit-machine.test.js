@@ -60,7 +60,7 @@ function processesIn(group) {
   return found;
 }
 
-test("a run stopped by SIGINT, SIGQUIT, SIGTERM or SIGHUP leaves the earlier kit as it was, says so, and leaves no browser running and nothing in the temp folder", { skip: noBrowser || (process.platform === "win32" && "no POSIX signals") }, async (t) => {
+test("a run stopped by a signal that ends a process and can be caught leaves the earlier kit as it was, says so, and leaves no browser running and nothing in the temp folder", { skip: noBrowser || (process.platform === "win32" && "no POSIX signals") }, async (t) => {
   const site = await serve((req, res) => res.writeHead(200, { "content-type": "text/html" }).end(brandPage("rgb(255,0,0)", "rgb(255,255,255)")));
   const parent = fs.mkdtempSync(path.join(path.resolve(os.tmpdir()), "easybrandkit-out-"));
   const dir = path.join(parent, "kit");
@@ -87,11 +87,13 @@ test("a run stopped by SIGINT, SIGQUIT, SIGTERM or SIGHUP leaves the earlier kit
   // says nothing as it works, so the signal comes once its part folder holds
   // a logo. The last run's output has nobody reading it any more, as when
   // the program that started it has gone: the stop still ends it by its
-  // signal.
-  const stops = [["SIGINT", true, false, false], ["SIGQUIT", true, false, false], ["SIGTERM", false, false, false], ["SIGTERM", true, true, false], ["SIGHUP", false, false, false], ["SIGTERM", false, true, true]];
+  // signal. SIGQUIT and SIGXCPU, which write a core file where they end a
+  // process, end the run with their code instead.
+  const stops = [["SIGINT", true, false, false], ["SIGQUIT", true, false, false], ["SIGTERM", false, false, false], ["SIGTERM", true, true, false], ["SIGHUP", false, false, false], ["SIGTERM", false, true, true], ["SIGUSR2", false, false, false], ["SIGALRM", false, false, false], ["SIGXCPU", false, false, false]];
+  const core = { SIGQUIT: 131, SIGXCPU: 128 + os.constants.signals.SIGXCPU };
   for (const [signal, group, json, gone] of stops) {
     // A group of its own, as a terminal gives a command, which the browser
-    // joins. SIGQUIT ends a process with a core dump where the system writes
+    // joins. SIGQUIT ends the browser with a core dump where the system writes
     // them, into the folder it runs in: the test's own.
     const child = spawn(process.execPath, [CLI, site.origin, "--out", dir, "--no-stores", ...(json ? ["--json"] : [])], { env, cwd: parent, detached: true, stdio: ["ignore", "pipe", "pipe"] });
     const closed = once(child, "close");
@@ -106,7 +108,7 @@ test("a run stopped by SIGINT, SIGQUIT, SIGTERM or SIGHUP leaves the earlier kit
     assert.ok(working(), `the run got as far as the logos: ${said}`);
     process.kill(group ? -child.pid : child.pid, signal);
     const [code, ended] = await closed;
-    assert.equal(ended, signal, `exit ${code}`);
+    assert.deepEqual([code, ended], core[signal] ? [core[signal], null] : [null, signal]);
     assert.deepEqual(filesOf(dir), good, signal);
     const message = `stopped by ${signal}. The kit already in ${dir} is as it was.`;
     assert.equal(said.trim().split("\n").pop(), `easybrandkit: ${message}`);
@@ -137,6 +139,41 @@ test("a run stopped by SIGINT, SIGQUIT, SIGTERM or SIGHUP leaves the earlier kit
   assert.deepEqual(now.map((line) => line.split(" ")[0]), good.map((line) => line.split(" ")[0]));
   assert.notEqual(now.find((line) => line.startsWith("brand.json ")), good.find((line) => line.startsWith("brand.json ")), "the new kit");
   assert.deepEqual(tempLeft(), [], "nothing left in the temp folder after a late stop");
+});
+
+// Its DNS gives no answer: here the lookup holds one of Node.js's threads as the system's does,
+// at a pipe nobody opens, so that only a run that waits for no thread ends. AS_FIRST stands
+// for the first process of a container, which a signal raised again does not end.
+const HELD = `const fs = require("node:fs");
+require("node:dns").promises.lookup = () => new Promise(() => {
+  fs.open(process.env.HELD_PIPE, "r", () => {});
+  fs.writeSync(2, "looking\\n");
+});
+if (process.env.AS_FIRST) process.kill = () => true;
+`;
+test("a run stopped by a signal that ends it by its exit code ends while the system still looks up a name", { skip: process.platform === "win32" ? "no POSIX signals" : typeof process.execve !== "function" && "Node.js before 22.15 has no execve()", timeout: 60_000 }, async (t) => {
+  const room = fs.mkdtempSync(path.join(path.resolve(os.tmpdir()), "easybrandkit-held-"));
+  t.after(() => fs.rmSync(room, { recursive: true, force: true }));
+  const preload = path.join(room, "held.js");
+  fs.writeFileSync(preload, HELD);
+  const pipe = path.join(room, "pipe");
+  assert.equal(spawnSync("mkfifo", [pipe]).status, 0);
+  // The run looks for a browser before it looks up a name, and never starts it.
+  const browser = path.join(room, "browser");
+  fs.writeFileSync(browser, "#!/bin/sh\n", { mode: 0o755 });
+  for (const [signal, AS_FIRST] of [["SIGQUIT", ""], ["SIGXCPU", ""], ["SIGTERM", "1"]]) {
+    const child = spawn(process.execPath, ["--require", preload, CLI, "https://dead.example/", "--out", path.join(room, "kit")], { env: { ...process.env, HELD_PIPE: pipe, AS_FIRST, CHROME_PATH: browser }, cwd: room, stdio: ["ignore", "ignore", "pipe"] });
+    const late = setTimeout(() => child.kill("SIGKILL"), 15_000);
+    let said = "";
+    child.stderr.on("data", (chunk) => {
+      if (!said.includes("looking") && `${said}${chunk}`.includes("looking")) child.kill(signal);
+      said += chunk;
+    });
+    const ended = await once(child, "close");
+    clearTimeout(late);
+    assert.deepEqual(ended, [128 + os.constants.signals[signal], null], said);
+    assert.equal(said.trim().split("\n").pop(), `easybrandkit: stopped by ${signal}. No kit was saved.`);
+  }
 });
 
 const namespaces =
