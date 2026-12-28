@@ -98,7 +98,9 @@ function sideSite(hostname) {
 // is fine). A blog, a help centre or a sub-page can wear another theme, with
 // other colours and another logo: read from a blog post, a blue product came
 // out orange. For such an address this gives the home page to read instead,
-// and null when the address is a home page already.
+// and null when the address is a home page already. A user name and a password
+// in the address stay in that of a home page on the same host, which asks for
+// them as the page given does, and not in that of another host.
 function homePageOf(raw) {
   let page;
   try {
@@ -112,7 +114,7 @@ function homePageOf(raw) {
     .filter(Boolean)
     .every((part, i) => i < 2 && /^([a-z]{2}([-_][a-z]{2,4})?|home|index\.(html?|php))$/i.test(part));
   if (home && !side) return null;
-  return `${page.protocol}//${side ? page.host.replace(/^[^.]+\./, "") : page.host}/`;
+  return side ? `${page.protocol}//${page.host.replace(/^[^.]+\./, "")}/` : new URL("/", page).href;
 }
 
 // The kit's folder made ready for a kit written straight into it, as runs
@@ -259,7 +261,9 @@ function refuseOtherPage(cdp, url, pageUrl, challenge) {
     throw pageFailed(`${pageUrl} answered with a bot check ("${challenge}") instead of its page, so no kit was made. Get the logo and colors from the site in a normal browser.`, `answered with a bot check ("${challenge}")`);
   }
   const { status, url: at, unreachable, blank } = cdp.answer;
-  const led = at && at.split("#")[0] !== url.split("#")[0];
+  // cdp.page: url as the browser was told to open it, without the user name
+  // and the password it can hold (see chrome.js navigate).
+  const led = at && at.split("#")[0] !== cdp.page.split("#")[0];
   const what = status >= 400 ? `${led ? `led to ${at}, which ` : ""}answered ${status}` : unreachable ? `led to ${unreachable}, which could not be opened` : blank ? "moved on to a blank page" : "";
   if (what) throw pageFailed(`${url} ${what}, so no kit was made.`, what);
 }

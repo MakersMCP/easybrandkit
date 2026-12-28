@@ -277,22 +277,25 @@ test("an address is told without the user name and the password in it: as an add
 
 test("a site that asks for a user name and a password is read with those in the address given, and no file, no line and no picture's words of the kit hold either", { skip: noBrowser }, async (t) => {
   const mark = svg("rgb(200,30,40)", 120, 30).replace("<rect", '<defs><linearGradient id="g"><stop stop-color="rgb(200,30,40)"/></linearGradient></defs><rect style="fill:url(#g)"');
-  const home = `<!doctype html><html><head><title>Acme</title><meta property="og:site_name" content="Acme"><meta property="og:image" content="/og.png">
+  // Its own address with the two in it, as the site's server writes it into a
+  // page: the page's scripts do not see them (see kit-signin.test.js).
+  let own = "";
+  const home = () => `<!doctype html><html><head><title>Acme</title><meta property="og:site_name" content="Acme"><meta property="og:image" content="/og.png">
       <link rel="icon" href="/favicon.png"><link rel="manifest" href="/site.webmanifest"><link rel="stylesheet" href="/lost.css"></head>
     <body style="margin:0"><header style="height:80px"><a href="/">${mark}</a></header>
     <main style="height:900px"><h1>Acme</h1><p id="at"></p><p>Trusted by 1,200 teams.</p><a href="/pricing">Pricing</a> <a href="/about">About</a> <a href="https://bob:pw@www.instagram.com/acme">Instagram</a></main>
     <footer style="height:200px;background:rgb(20,20,30)"><a href="/"><img src="/acme-logo.svg" alt="Acme"></a></footer>
-    <script>document.getElementById("at").textContent = "Read at " + document.URL;</script></body></html>`;
+    <script>document.getElementById("at").textContent = "Read at ${own}/";</script></body></html>`;
   const pages = {
     "/": home,
-    "/pricing": `<!doctype html><title>Pricing</title><header><a href="/">${mark}</a></header><h1>Pricing</h1><p>$12 a month for each person.</p><script>document.title = document.URL</script>`,
-    "/acme-logo.svg": svg("rgb(255,255,255)", 140, 36),
+    "/pricing": () => `<!doctype html><title>Pricing</title><header><a href="/">${mark}</a></header><h1>Pricing</h1><p>$12 a month for each person.</p><script>document.title = "${own}/pricing"</script>`,
+    "/acme-logo.svg": () => svg("rgb(255,255,255)", 140, 36),
   };
   const known = `Basic ${Buffer.from("ann:s3 cr@t").toString("base64")}`;
   const served = await serve((req, res) => {
     if (req.url === "/robots.txt") return res.writeHead(404).end();
     if (req.headers.authorization !== known) return res.writeHead(401, { "www-authenticate": 'Basic realm="Acme"' }).end("no");
-    const body = pages[req.url];
+    const body = pages[req.url] && pages[req.url]();
     if (body === undefined) return res.writeHead(404, { "content-type": "text/html" }).end("<h1>None</h1>");
     res.writeHead(200, { "content-type": req.url.endsWith(".svg") ? "image/svg+xml" : "text/html; charset=utf-8" }).end(body);
   });
@@ -302,6 +305,7 @@ test("a site that asks for a user name and a password is read with those in the 
     fs.rmSync(parent, { recursive: true, force: true });
   });
   const host = served.origin.slice("http://".length);
+  own = `http://ann:s3%20cr%40t@${host}`;
   const dir = path.join(parent, "kit");
   const lines = [];
   const holds = /ann(:|%3a)|s3( |%20|\+)?cr|bob:|pw@/i;
@@ -327,14 +331,23 @@ test("a site that asks for a user name and a password is read with those in the 
   assert.ok(lines.includes(`Opening ${served.origin}/`), lines.join("\n"));
 
   // A refusal and a page that fails, and a page past the home page, told in the notes.
-  await assert.rejects(makeKit(`http://ann:s3%20cr%40t@${host}/none`, { dir: path.join(parent, "none"), stores: false }), (err) => {
-    assert.match(err.message, new RegExp(`^${served.origin}/none answered 404`));
+  await assert.rejects(makeKit(`http://ann:s3%20cr%40t@${host}/en`, { dir: path.join(parent, "none"), stores: false }), (err) => {
+    assert.match(err.message, new RegExp(`^${served.origin}/en answered 404`));
     assert.doesNotMatch(err.message + err.stack, holds);
     return true;
   });
-  const deep = await makeKit(`http://ann:s3%20cr%40t@${host}/pricing`, { dir: path.join(parent, "deep"), stores: false });
-  assert.doesNotMatch(JSON.stringify(deep.kit), holds);
-  assert.ok(deep.kit.notes.some((note) => note.includes(`${served.origin}/pricing`)), deep.kit.notes.join("\n"));
+  // The home page is read in its place, or the page itself, in a browser of
+  // its own, where the home page fails.
+  for (const [name, at, note] of [
+    ["deep", `${served.origin}/`, `${served.origin}/pricing is not the home page, so ${served.origin}/ was read instead`],
+    ["given", `${served.origin}/pricing`, `The home page, ${served.origin}/, could not be read: it answered 404. ${served.origin}/pricing was read as given`],
+  ]) {
+    const { kit: deep } = await makeKit(`http://ann:s3%20cr%40t@${host}/pricing`, { dir: path.join(parent, name), stores: false });
+    assert.doesNotMatch(JSON.stringify(deep), holds);
+    assert.equal(deep.url, at);
+    assert.ok(deep.notes.some((one) => one.startsWith(note)), deep.notes.join("\n"));
+    delete pages["/"];
+  }
 });
 
 test("an address that shares another one is read, told and opened again as it was given, and a user name and a password with letters that end one there are told nowhere, however the page hands them on", { skip: noBrowser }, async (t) => {
@@ -346,7 +359,9 @@ test("an address that shares another one is read, told and opened again as it wa
     if (req.url.startsWith("/lost.css")) return res.destroy();
     res.writeHead(200, { "content-type": "text/html; charset=utf-8" }).end(`<!doctype html><html><head><title>Acme</title></head><body><h1>Acme</h1><p>Body text of the page.</p>
       <script>
-        const own = document.URL;
+        // The site's server writes it into the page: a script that asks the
+        // browser for the page's address gets it without the two.
+        const own = ${JSON.stringify(new URL(req.url, signed).href)};
         document.title = "Acme at " + own;
         const form = new URLSearchParams({ of: own }).toString();
         for (const of of ["of=" + encodeURIComponent(own), form, "of=" + encodeURIComponent(encodeURIComponent(own))]) document.head.append(Object.assign(document.createElement("link"), { rel: "stylesheet", href: "/lost.css?" + of }));
@@ -382,9 +397,13 @@ test("an address that shares another one is read, told and opened again as it wa
 
 test("a page that gives its own address as its name, or hands it on in another address, percent coded, is told without the user name and the password there too, on the card as well, and so is one the site itself led to with two of its own, and one a note or a reason names", { skip: noBrowser }, async (t) => {
   const mark = svg("rgb(200,30,40)", 120, 30);
-  const home = `<!doctype html><html><head><title>Acme</title></head><body style="margin:0"><header style="height:80px"><a href="/">${mark}</a></header><main style="height:900px"><h1>Acme</h1><p id="at"></p><a href="/pricing">Pricing</a><iframe src="ftp://eve:key@files.example/"></iframe></main>
+  // The page's address with the two of the address given, which its server
+  // writes into it, or as the browser has it: with two of its own, where the
+  // site led to itself by an address with them.
+  let own = "";
+  const home = () => `<!doctype html><html><head><title>Acme</title></head><body style="margin:0"><header style="height:80px"><a href="/">${mark}</a></header><main style="height:900px"><h1>Acme</h1><p id="at"></p><a href="/pricing">Pricing</a><iframe src="ftp://eve:key@files.example/"></iframe></main>
     <script>
-      const own = document.baseURI;
+      const own = ${JSON.stringify(own)} || document.baseURI;
       document.title = own;
       document.getElementById("at").textContent = "Read at " + encodeURIComponent(own) + " and " + own.replace("http:", "");
       document.head.append(Object.assign(document.createElement("link"), { rel: "icon", href: "/icon.png?of=" + encodeURIComponent(own) }), Object.assign(document.createElement("link"), { rel: "stylesheet", href: "/lost.css?of=" + encodeURIComponent(own) }));
@@ -396,7 +415,7 @@ test("a page that gives its own address as its name, or hands it on in another a
     if (req.url === "/pricing") return res.writeHead(302, { location: "http://eve:key@10.255.0.1/" }).end();
     // The page leads to itself once, by an address with two of its own.
     if (req.url === "/" && leads && !(leads = false)) return res.writeHead(302, { location: `${origin.replace("//", "//bob:pw@")}/` }).end();
-    res.writeHead(req.url === "/" ? 200 : 404, { "content-type": "text/html; charset=utf-8" }).end(req.url === "/" ? home : "");
+    res.writeHead(req.url === "/" ? 200 : 404, { "content-type": "text/html; charset=utf-8" }).end(req.url === "/" ? home() : "");
   });
   origin = served.origin;
   const parent = fs.mkdtempSync(path.join(path.resolve(os.tmpdir()), "easybrandkit-out-"));
@@ -408,6 +427,7 @@ test("a page that gives its own address as its name, or hands it on in another a
   for (const [name, address] of [["none", `${origin}/`], ["given", `${origin.replace("//", "//ann:s3%20cr%40t@")}/`], ["led", `${origin}/`]]) {
     const dir = path.join(parent, name);
     leads = name === "led";
+    own = name === "given" ? address : "";
     const { kit } = await makeKit(address, { dir, stores: false, facts: true });
     assert.equal(kit.name, `${origin}/`, name);
     assert.ok(kit.icons[0].href.endsWith(`?of=${encodeURIComponent(`${origin}/`)}`), kit.icons[0].href);

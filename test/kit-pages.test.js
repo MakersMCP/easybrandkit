@@ -57,6 +57,10 @@ test("addresses: bare domains get https, sub-pages point to the home page", () =
   assert.equal(homePageOf("https://acme.com/en-us/"), null);
   assert.equal(homePageOf("https://acme.com/pricing"), "https://acme.com/");
   assert.equal(homePageOf("https://blog.acme.com/"), "https://acme.com/");
+  // The user name and the password of a site stay on its host.
+  assert.equal(homePageOf("https://ann:p%40w@staging.acme.com:8443/pricing?a=b#top"), "https://ann:p%40w@staging.acme.com:8443/");
+  assert.equal(homePageOf("https://ann:pw@blog.acme.com/a"), "https://acme.com/");
+  assert.equal(homePageOf("https://ann:pw@staging.acme.com/"), null);
   // Such a first label makes a side site only when a site is left after it.
   assert.equal(homePageOf("https://docs.python.org/3/"), "https://python.org/");
   assert.equal(homePageOf("https://news.bbc.co.uk/"), "https://bbc.co.uk/");

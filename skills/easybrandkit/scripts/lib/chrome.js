@@ -29,6 +29,7 @@ const { startProxy, keyOf, OWN_NAME } = require("./proxy");
 const { UNRESOLVED, REPORTS_HOST } = require("./address");
 const { ofFile } = require("./given");
 const { othersRename, makeTemp, isMade, isOurs, forgetTemp } = require("./temp");
+const { signIns } = require("./signin");
 
 // The browser this run would start, or "" when none is found or what is
 // found cannot be started (browserPlace in programs.js says why).
@@ -1227,8 +1228,9 @@ async function launch({ width, height }, { guard = null } = {}) {
     // sandbox the stand-ins and the bus may not be the ones it finds. tabs:
     // the tabs the kit reads pages in, by their ids (see openPage). proxy:
     // the one its requests go through, with what it refused (see
-    // proxyNotes).
-    return { close, alive, newTab, closeTab, attach: (targetId, ms) => pipe.attach(targetId, ms), sandboxed: ownSandbox(place.file), tabs, proxy };
+    // proxyNotes). openAs: the address to open in place of one with a user
+    // name and a password in it (see signInsOf).
+    return { openAs: signInsOf(pipe), close, alive, newTab, closeTab, attach: (targetId, ms) => pipe.attach(targetId, ms), sandboxed: ownSandbox(place.file), tabs, proxy };
   }
   // A browser's pipe closes as it ends, and can close a moment before the
   // system tells that it has ended: one whose pipe has closed is given a
@@ -1786,8 +1788,14 @@ const LONG_ADDRESS = 300;
 // the browser's own, as file: or chrome:, which the browser refuses itself.
 // What a service worker of the site answers with is not held here, so a
 // redirect it hands on is followed.
+//
+// What is held of a page beside its documents, all that is asked of a site
+// the kit has a user name and a password for (see signInsOf), goes on at
+// once: it is held for the browser's question alone, and the proxy judges it
+// as every other request.
 async function holdDocuments(pipe, tabs, judge, ms) {
   pipe.on("Fetch.requestPaused", async (paused) => {
+    if (paused.resourceType && paused.resourceType !== "Document") return void pipe.send("Fetch.continueRequest", { requestId: paused.requestId }, HELD_ANSWER).catch(() => {});
     const url = String((paused.request && paused.request.url) || "");
     const page = tabs.get(paused.frameId);
     const tab = page || [...tabs.values()].pop();
@@ -1815,8 +1823,45 @@ async function holdDocuments(pipe, tabs, judge, ms) {
     if (tab) keepRefused(tab, { page: tab.page || "", url: url.slice(0, LONG_ADDRESS), why, main: Boolean(page) });
     fail();
   });
-  const documents = (requestStage) => ({ urlPattern: "*", resourceType: "Document", requestStage });
-  await pipe.send("Fetch.enable", { patterns: [documents("Request"), documents("Response")] }, ms);
+  await pipe.send("Fetch.enable", { patterns: HELD_DOCUMENTS }, ms);
+}
+const HELD_DOCUMENTS = ["Request", "Response"].map((requestStage) => ({ urlPattern: "*", resourceType: "Document", requestStage }));
+
+// The user names and the passwords of the addresses one browser opens, which
+// it gets as the answer to its own question for them and not in the address,
+// where the page would have them too (see signin.js): openAs(address) gives
+// the address to open. Before the first one of a site with the two in it, the
+// browser is told to ask for them, for the documents it holds for the kit and
+// for all that is asked of the site, as a page can be open to all while its
+// style sheets and data are not; the documents are named again, as a second
+// Fetch.enable takes the place of the first. One that opens no such address
+// is told nothing, and a site that asks it for a sign-in is answered by the
+// browser itself, as before. An answer the browser does not take, as for a
+// page that has gone, is passed over.
+function signInsOf(pipe) {
+  const given = signIns();
+  pipe.on("Fetch.authRequired", (question) => void pipe.send("Fetch.continueWithAuth", { requestId: question.requestId, authChallengeResponse: given.answer(question) }, HELD_ANSWER).catch(() => {}));
+  let told = 0;
+  return async (address) => {
+    const at = given.openAs(address);
+    const { patterns } = given;
+    if (patterns.length > told) {
+      await tellToAsk(pipe, patterns, browserWait());
+      told = patterns.length;
+    }
+    return at;
+  };
+}
+
+async function tellToAsk(pipe, patterns, ms) {
+  const asking = "request to ask for the user name and the password of the address";
+  try {
+    await pipe.send("Fetch.enable", { patterns: [...HELD_DOCUMENTS, ...patterns], handleAuthRequests: true }, ms);
+  } catch (err) {
+    if (err.timedOut) throw noAnswer(`The browser did not answer the kit's ${asking}`, ms);
+    if (err.closed) throw err;
+    throw browserSaid(`The browser refused the kit's ${asking}`);
+  }
 }
 
 // Where a document's answer, held before the browser reads it, redirects to:
@@ -1945,6 +1990,8 @@ async function openPage(chrome, { width, height }) {
   // The proxy the browser's requests go through, which is told the page
   // the tab reads (see navigate).
   cdp.proxy = chrome.proxy || null;
+  // What gives the address to open (see navigate), one for the browser.
+  cdp.openAs = chrome.openAs || null;
   if (chrome.tabs) chrome.tabs.set(targetId, cdp);
   await noPreloading(cdp);
   // A dialog a page opens with alert(), confirm() or prompt(), as it loads
@@ -2721,6 +2768,9 @@ async function navigate(cdp, url) {
     // Not an address at all.
   }
   if (!web) throw pageFailed(`${url} is not a web address, so no kit was made.`, "is not a web address");
+  // From here on without a user name and a password in it, as the browser
+  // names it too: the browser gives them to the site (see signInsOf).
+  if (cdp.openAs) url = await cdp.openAs(url);
   // What the guard cancelled in the page the tab leaves now.
   if (cdp.page) await triedSoFar(cdp);
   cdp.page = url;
@@ -2852,4 +2902,4 @@ async function inOwnWorld(cdp, use) {
   }
 }
 
-module.exports = { TEMP_ROOM, TEMP_MOST, tempRefused, tempOf, socketFolder, findChrome, launch, killBrowsers, removeTemps, crashHandlerOf, pipeOf, browserWait, openPage, navigate, triedSoFar, triedNotes, refusedNotes, proxyNotes, lostSheets, sheetLostUnder, lostSheetNotes, sheetLostFailure, lostPictures, pictureLostUnder, lostPictureNotes, pictureLostFailure, lostScripts, lostScriptNotes, lostForFacts, markRead, keptOut, takeMove, holdDocuments, inOwnWorld, pageFailed, noKit, busPath, HANDLERS, STAND_INS };
+module.exports = { TEMP_ROOM, TEMP_MOST, tempRefused, tempOf, socketFolder, findChrome, launch, killBrowsers, removeTemps, crashHandlerOf, pipeOf, browserWait, openPage, signInsOf, navigate, triedSoFar, triedNotes, refusedNotes, proxyNotes, lostSheets, sheetLostUnder, lostSheetNotes, sheetLostFailure, lostPictures, pictureLostUnder, lostPictureNotes, pictureLostFailure, lostScripts, lostScriptNotes, lostForFacts, markRead, keptOut, takeMove, holdDocuments, inOwnWorld, pageFailed, noKit, busPath, HANDLERS, STAND_INS };
