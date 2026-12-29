@@ -158,7 +158,7 @@ test("a page's escapes, C1 controls, DEL, NEL and U+202E in every field easybran
   assert.deepEqual(problems, []);
   // The kits were read with those fields: the reports, the facts and the
   // page texts, a logo drawn as SVG, and the folder given.
-  for (const file of ["kit/BRAND.md", "kit/brand.json", "kit/_brand.yml", "kit/logo-01.svg", "kit/FACTS.md", "kit/facts.json", "kit/pages/home.md", "json/brand.json", `${NAMED}/BRAND.md`]) assert.ok(written.includes(file), `${file} among ${written.join(", ")}`);
+  for (const file of ["kit/BRAND.md", "kit/brand.json", "kit/_brand.yml", "kit/logo-01.svg", "kit/FACTS.md", "kit/facts.json", "kit/pages/home.md", "json/brand.json", `${NAMED}/BRAND.md`]) assert.ok(written.includes(path.normalize(file)), `${file} among ${written.join(", ")}`);
   // The SVG is still the logo, as XML takes it.
   const svg = fs.readFileSync(path.join(parent, "kit", "logo-01.svg"), "utf8");
   assert.match(svg, /^<svg[^>]*>[\s\S]*<title>Acme \[31m\[2J\]52;c;cHduZWQ=\]0;zqtitle&#x9b;31m&#x9d;zq&#x9c;&#x7f;&#x85;&#x202e;<\/title>/);

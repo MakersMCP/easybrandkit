@@ -1467,7 +1467,8 @@ function killedRun(parent, dir, files, { stage, count, earlier = null }) {
     ].join("\n"),
   );
   const killed = spawnSync(process.execPath, [script, dir, JSON.stringify(files), stage, String(count), JSON.stringify(earlier)], { encoding: "utf8" });
-  assert.equal(killed.signal, "SIGKILL", killed.stderr);
+  // Windows ends it at once too, but as an exit with 1.
+  assert.deepEqual([killed.signal || killed.status, killed.stderr], [process.platform === "win32" ? 1 : "SIGKILL", ""]);
 }
 
 // What the next run says of a folder such a run left: refused before the
