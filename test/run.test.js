@@ -94,8 +94,9 @@ const kitOf = (tag, logos) => ({
   ...Object.fromEntries(logos.map((file) => [file, tag])),
 });
 
+// By its real path, as macOS has its temp folder behind a link.
 const tempParent = (t) => {
-  const parent = fs.mkdtempSync(path.join(path.resolve(os.tmpdir()), "easybrandkit-run-"));
+  const parent = fs.mkdtempSync(path.join(fs.realpathSync.native(os.tmpdir()), "easybrandkit-run-"));
   t.after(() => fs.rmSync(parent, { recursive: true, force: true }));
   return parent;
 };
@@ -564,11 +565,19 @@ test("a folder three levels deep in an empty one is made, the first of them by a
   writeFiles(saved.work, FRESH);
   await saveRun(saved, earlierOf(dir));
   assert.ok(fs.existsSync(path.join(dir, "brand.json")));
-  const mkdir = fs.mkdirSync;
+  const [mkdir, lstat] = [fs.mkdirSync, fs.lstatSync];
   const other = path.join(parent, "other");
+  let looks = 0;
   t.mock.method(fs, "mkdirSync", function (at, options) {
     if (at === other && !options) mkdir(at);
-    return mkdir.call(this, at, options);
+    // As Windows gives the first folder it made: with \\?\ in front. Up to
+    // 0.6.5 the run looked for that name above the kit's folder without end.
+    const made = mkdir.call(this, at, options);
+    return made && `\\\\?\\${made}`;
+  });
+  t.mock.method(fs, "lstatSync", function (at, options) {
+    assert.ok(++looks < 1_000, "the run comes to an end");
+    return lstat.call(this, at, options);
   });
   const late = startRun(path.join(other, "b", "kit"), null);
   t.mock.restoreAll();
@@ -1825,8 +1834,9 @@ test("a folder this user may not write in is told plainly, without the part fold
     const kit = cli(dir);
     assert.equal(kit.status, 1);
     assert.equal(kit.stderr, `easybrandkit: This user may not write in ${cut(dir)} (EACCES). Pick a folder you can write in with --out. The kit already in ${dir} is as it was.\n`);
-    // A folder that is not to be written in has a long path itself, too.
-    const deep = path.join(shut, ...Array(8).fill("d".repeat(199)));
+    // A folder that is not to be written in has a long path itself, too, but
+    // not one of the 1024 bytes macOS does not take.
+    const deep = path.join(shut, ...Array(3).fill("d".repeat(199)));
     fs.chmodSync(shut, 0o755);
     fs.mkdirSync(deep, { recursive: true });
     for (const at of [deep, shut]) {

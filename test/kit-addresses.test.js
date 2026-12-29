@@ -843,7 +843,7 @@ test("a page that gives no answer in its time, or to which the browser makes no 
 // it to has the tab taken back to its about:blank first, where that is the
 // entry before. And the second try goes within a second of the first
 // answer, whatever the tab does not answer in that time.
-test("a page whose first answer is one of the four errors of a connection the browser closed under it is asked for once more, and the page that comes then is told as one that came at once", { timeout: 30_000 }, async () => {
+test("a page whose first answer is one of the five errors of a connection closed under the browser is asked for once more, and the page that comes then is told as one that came at once", { timeout: 30_000 }, async () => {
   const address = "https://acme.example/";
   const once = (await openingTab(address)).open();
   await once.reply();
@@ -1087,6 +1087,7 @@ test("a page asked for once more that fails again is told in the words a first f
   const address = "https://acme.example/";
   for (const [first, second, silent] of [
     ["net::ERR_CONNECTION_CLOSED", "net::ERR_CONNECTION_CLOSED", true],
+    ["net::ERR_CONNECTION_ABORTED", "net::ERR_CONNECTION_ABORTED", true],
     ["net::ERR_SOCKET_NOT_CONNECTED", "net::ERR_CERT_VERIFIER_CHANGED", false],
     ["net::ERR_CERT_VERIFIER_CHANGED", "net::ERR_NETWORK_CHANGED", false],
     ["net::ERR_NETWORK_CHANGED", "net::ERR_SOCKET_NOT_CONNECTED", false],
@@ -1259,7 +1260,6 @@ test("a page is not asked for once more where the run's rule refused it or a hop
     ["net::ERR_TUNNEL_CONNECTION_FAILED", "net::ERR_CONNECTION_REFUSED"],
     ["net::ERR_CONNECTION_RESET", "net::ERR_CONNECTION_RESET"],
     ["net::ERR_CONNECTION_REFUSED", "net::ERR_CONNECTION_REFUSED"],
-    ["net::ERR_CONNECTION_ABORTED", "net::ERR_CONNECTION_ABORTED"],
     ["net::ERR_NAME_NOT_RESOLVED", "net::ERR_NAME_NOT_RESOLVED"],
     ["net::ERR_CERT_AUTHORITY_INVALID", "net::ERR_CERT_AUTHORITY_INVALID"],
     ["net::ERR_TIMED_OUT", "net::ERR_TIMED_OUT"],

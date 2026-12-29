@@ -1,14 +1,14 @@
 "use strict";
 
 // What the paths a run takes may be: the folder it saves in, the temp folder
-// and CHROME_PATH. By their form alone, on every system alike, each is judged
-// before any work and with no look at the disk, and held so that the longest
-// path the kit then makes inside it stays within PATH_MOST: the room for that
-// is counted where those paths are named (run.js OUT_ROOM, chrome.js
-// TEMP_ROOM). What else the system or a disk does not take it is asked for
-// itself, as the run starts (pastDisk()). A path past its bound had failed
-// once the work was under way, in Node's own words, or had made files no
-// program could open.
+// and CHROME_PATH. By their form alone, on every system alike but for what
+// Windows takes in no name (oddIn()), each is judged before any work and with
+// no look at the disk, and held so that the longest path the kit then makes
+// inside it stays within PATH_MOST: the room for that is counted where those
+// paths are named (run.js OUT_ROOM, chrome.js TEMP_ROOM). What else the system
+// or a disk does not take it is asked for itself, as the run starts
+// (pastDisk()). A path past its bound had failed once the work was under way,
+// in Node's own words, or had made files no program could open.
 
 const fs = require("fs");
 const path = require("path");
@@ -30,6 +30,16 @@ const bytes = (text) => Buffer.byteLength(String(text));
 // characters, or undefined. The folder the run was started in, whose names a
 // disk took, is not looked at.
 const longName = (given) => String(given).split(process.platform === "win32" ? /[\\/]/ : "/").find((name) => name.length > NAME_MOST);
+
+// The first character in the names of a path, as it is given, that Windows
+// takes in no name, or undefined, as on every other system, which takes them.
+// A look at such a name finds nothing there, and only the making of it fails.
+// What the path starts with there, as C:\ and \\?\C:\ do, is no name.
+function oddIn(given) {
+  if (process.platform !== "win32") return undefined;
+  const names = String(given).slice(path.win32.parse(String(given)).root.length);
+  return /[<>:"|?*\u0000-\u001f]/.exec(names)?.[0];
+}
 
 // The refusal of a run whose own start folder the system does not name, or
 // null: it was removed since, as by another shell, its path is longer than
@@ -97,4 +107,4 @@ function pastDisk(target, room = 0) {
   return name === undefined ? null : { name, at };
 }
 
-module.exports = { PATH_MOST, NAME_MOST, PID_MOST, bytes, longName, wholeOf, pastDisk };
+module.exports = { PATH_MOST, NAME_MOST, PID_MOST, bytes, longName, oddIn, wholeOf, pastDisk };

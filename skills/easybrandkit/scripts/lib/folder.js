@@ -13,7 +13,7 @@ const { FACT_FILES } = require("./facts");
 const { listingOf } = require("./stores");
 const { readSmall } = require("./out");
 const { OUT_ROOM, OUT_MOST, OWN_ROOM, PART, KEPT, COMING, isRunName, workOf, swapping, wayTo, mayWrite, shownFrom } = require("./run");
-const { PATH_MOST, NAME_MOST, bytes, longName, pastDisk } = require("./paths");
+const { PATH_MOST, NAME_MOST, bytes, longName, oddIn, pastDisk } = require("./paths");
 const { cut } = require("./params");
 
 // The names a kit gives the files its brand.json lists: logo-01.png and its
@@ -168,27 +168,37 @@ function defaultFolder(address) {
   return `easybrandkit-${new URL(address).hostname.toLowerCase().replace(/^www\./, "").replace(/[^a-z0-9.-]/g, "-")}`;
 }
 
-// The refusal of a folder to save in by its path's form alone, or null: a
-// path past OUT_MOST bytes, which leaves no room for the longest one a run
-// makes in it (run.js), or a name in it of more than NAME_MOST characters
-// (paths.js). dir: the folder as given, or, byDefault, the one
-// defaultFolder() names; whole: its whole path, which build() does not give,
-// as it looks at no folder, that the run was started in among them. Until
-// 0.5.0 a folder of 4077 bytes or more that was there, or any of 4096, ended
-// the run in Node's words, "ENAMETOOLONG: name too long, lstat '...'", and
-// into a new one of 4071 to 4095 the run saved files that no program could
-// open.
+// The start of a folder written as a share's address with a user name and a
+// password in it, //ann:pw@files.acme.com/kits, with smb: before it or none:
+// not where a port or a slash follows the colon, as in //C:/kits/@acme.
+const SIGNED = /^(?:[a-z][a-z0-9+.-]*:)?[/\\]{2}[^/\\:]*:(?!\d{0,5}[/\\])[^@]*@/i;
+
+// The refusal of a folder to save in by its path's form alone, or null: one
+// with a user name and a password in it, which no folder has and no line shows,
+// a path past OUT_MOST bytes, which leaves no room for the longest one a run
+// makes in it (run.js), or a name in it of more than NAME_MOST characters or,
+// on Windows, with one that Windows takes in none (paths.js). dir: the folder
+// as given, or, byDefault, the one defaultFolder() names; whole: its whole
+// path, which build() does not give, as it looks at no folder, that the run was
+// started in among them. Until 0.5.0 a folder of 4077 bytes or more that was
+// there, or any of 4096, ended the run in Node's words, "ENAMETOOLONG: name too
+// long, lstat '...'", and into a new one of 4071 to 4095 the run saved files
+// that no program could open.
 function folderRefused(dir, { byDefault = false, whole = null } = {}) {
   const long = bytes(whole === null ? dir : whole);
   const which = byDefault ? "The folder by default," : "--out";
   const comma = byDefault ? "," : "";
   let said = "";
-  if (long > OUT_MOST) {
+  if (SIGNED.test(String(dir).slice(0, PATH_MOST))) {
+    said = "--out holds a user name and a password, as a share's address can, and easybrandkit signs in to no share. Connect this computer to the share first, then give its folder with --out, without the two.";
+  } else if (long > OUT_MOST) {
     said = `${which} ${cut(dir)}${comma} is ${long} bytes${whole === null ? "" : " as a whole path"}, and easybrandkit takes a folder of at most ${OUT_MOST}, as it makes paths up to ${OUT_ROOM} bytes longer in it and Linux takes none past ${PATH_MOST}. Pick a folder with a shorter path${byDefault ? " with --out" : ""}.`;
   } else {
     const name = longName(dir);
-    if (name === undefined) return null;
-    said = `${byDefault ? `${which} ${cut(dir)}, would have a name of ${name.length} characters` : `--out holds a name of ${name.length} characters, ${cut(name)}`}, longer than the ${NAME_MOST} a disk takes in one name. Pick ${byDefault ? "a" : "another"} folder with --out.`;
+    const odd = oddIn(dir);
+    if (name !== undefined) said = `${byDefault ? `${which} ${cut(dir)}, would have a name of ${name.length} characters` : `--out holds a name of ${name.length} characters, ${cut(name)}`}, longer than the ${NAME_MOST} a disk takes in one name. Pick ${byDefault ? "a" : "another"} folder with --out.`;
+    else if (odd !== undefined) said = `--out holds a name with ${odd < " " ? "a control character" : `a ${odd}`} in it, which Windows takes in no name. Pick another folder with --out.`;
+    else return null;
   }
   // A folder given is an argument, whose refusal exits with 2 as any other's
   // does; the one by default comes of the address, refused with 1 as an
@@ -206,6 +216,8 @@ function look(at, dir) {
     // one on its way up the path. A path or a name too long: checkDir asks
     // which, once it is at a folder that is there (hasRoom()).
     if (["ENOTDIR", "ELOOP", "ENAMETOOLONG"].includes(err.code)) return undefined;
+    // What Windows answers on a share it does not reach, by no name of its own.
+    if (err.code === "UNKNOWN") throw new Error(`Cannot write to ${cut(dir)}: the drive or share is not there. Pick another folder with --out.`);
     if (err.code !== "EACCES" && err.code !== "EPERM") throw err;
     let shut = path.dirname(at);
     for (;;) {

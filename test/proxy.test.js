@@ -556,7 +556,10 @@ test("an answer the browser reads though Node's strict reading does not is passe
 // that reset its connection took with it what the proxy still held for a
 // browser that reads slower, 88 KB and more of it. The site sends 10 KB at a
 // time until the proxy holds some that the browser's system would not take,
-// then eight more and the end, which the proxy has read as it resets.
+// then eight more and the end, which the proxy has read as it resets. On
+// Windows, as on GitHub's machine, the end can be lost with the connection:
+// the proxy then cuts the answer for the browser too, which takes it for no
+// whole one.
 test("an answer that came whole reaches the browser whole, though its connection fails after it: with bytes past the length it gave, or reset while the browser still reads", { timeout: 60_000 }, async (t) => {
   let held = null;
   const make = http.createServer;
@@ -605,8 +608,9 @@ test("an answer that came whole reaches the browser whole, though its connection
   await new Promise((resolve) => upstream.on("close", resolve));
   browser.resume();
   await ended;
-  assert.equal(read.split("x").length - 1, sent);
-  assert.ok(read.endsWith("\r\n0\r\n\r\n"), "the answer's end came too");
+  const end = read.endsWith("\r\n0\r\n\r\n");
+  if (process.platform === "win32" && !end) assert.ok(held.destroyed && !held.writableEnded, "the answer is cut for the browser too");
+  else assert.deepEqual([read.split("x").length - 1, end], [sent, true], "all of the answer, and its end");
   assert.deepEqual(proxy.failed, []);
 });
 
@@ -692,7 +696,7 @@ test("requests with no body to one host and port go on one connection the proxy 
   assert.equal(await settled(0), 0);
 });
 
-test("what a program of another user asks of the proxy and is refused is not kept for the notes, and where the owner cannot be told it is", async (t) => {
+test("what a program of another user asks of the proxy and is refused is not kept for the notes, and where the owner cannot be told it is", { skip: !process.getuid && "Windows has no number for a user" }, async (t) => {
   const dials = dialHere(t);
   const proxy = await startProxy(ruleOf(() => null));
   t.after(() => proxy.close());

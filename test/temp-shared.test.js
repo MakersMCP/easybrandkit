@@ -314,3 +314,52 @@ test("a stop removes what a helper that ends late makes anew under the profile's
     }
   }
 });
+
+// The same on macOS and Windows, where the kit lists no processes. There the
+// profile came back 0.2 s after it was removed, with Crash Reports in it, and
+// up to 0.6.5 it stayed, after a run that ended well too.
+test("off Linux a close and a stop go on for half a second removing what a helper that ends late makes anew under the profile's name, but not what others put there; on Linux a close removes the profile once", posix, async (t) => {
+  const at = place(t, `exec ${ANSWER}`);
+  const remove = fs.rmSync;
+  const on = Object.getOwnPropertyDescriptor(process, "platform");
+  t.after(() => Object.defineProperty(process, "platform", on));
+  for (const [mode, what] of KINDS) {
+    for (const theirs of mode === 0o777 ? [false, true] : [false]) {
+      for (const how of ["close", "stop"]) {
+        const had = at.fresh(mode);
+        const browser = await launch(SIZE);
+        const [profile] = at.seen();
+        let first = 0;
+        let came = false;
+        const come = () => {
+          if (came) return;
+          came = true;
+          if (theirs) swap(profile, at);
+          else fs.mkdirSync(path.join(profile, "Crash Reports"), { recursive: true });
+        };
+        const mock = t.mock.method(fs, "rmSync", function (file, ...rest) {
+          remove.call(this, file, ...rest);
+          if (String(file) !== profile) return;
+          first ||= Date.now();
+          if (Date.now() - first >= 150) come();
+        });
+        Object.defineProperty(process, "platform", { ...on, value: "darwin" });
+        if (how === "close") await browser.close();
+        else killBrowsers();
+        Object.defineProperty(process, "platform", on);
+        mock.mock.restore();
+        // Later than the run has looked.
+        come();
+        if (theirs) at.whole(profile, had, `${what}, ${how}`);
+        else assert.equal(fs.existsSync(profile), false, `${what}, ${how}`);
+      }
+    }
+  }
+  if (process.platform !== "linux") return;
+  at.fresh(0o700);
+  const browser = await launch(SIZE);
+  const [profile] = at.seen();
+  const { mock } = t.mock.method(fs, "rmSync");
+  await browser.close();
+  assert.equal(mock.calls.filter((call) => call.arguments[0] === profile).length, 1);
+});

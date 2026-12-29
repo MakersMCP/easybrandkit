@@ -356,7 +356,9 @@ function held() {
 // 127.0.0.1, on the port at gives for its name and port, the port asked by
 // default, as a browser with --host-resolver-rules=MAP *.test 127.0.0.1
 // went; "close" for a server that takes the connection and closes it with
-// no answer, as a site down on that port, and 9 where nothing listens.
+// no answer once it was asked something, as a site down on that port (macOS
+// tells a connection closed before it is read as reset), and 9 where nothing
+// listens.
 // This machine's own names, as localhost, and an IP address are connected
 // to at the address the attempt is for; any other name the proxy is asked
 // for goes to port 9, so that none reaches a server of the test's. dials
@@ -364,7 +366,7 @@ function held() {
 // host that is an IP address.
 async function dialHere(t, at = () => null, names = /(^|\.)test$/) {
   const net = require("node:net");
-  const closing = net.createServer((socket) => socket.destroy());
+  const closing = net.createServer((socket) => socket.on("error", () => {}).once("data", () => socket.destroy()));
   closing.listen(0, "127.0.0.1");
   await once(closing, "listening");
   t.after(() => closing.close());
@@ -396,9 +398,10 @@ const openssl = spawnSync("openssl", ["version"], { encoding: "utf8" }).status =
 
 // What the browser answers for an address whose connection was closed under
 // it before anything came, by the browser itself: as it builds its
-// certificate verifier anew, or as an address of the machine changes (see
+// certificate verifier anew, or as an address of the machine changes; or by
+// the site in its handshake, which on Windows is the last of them (see
 // CLOSED_UNDER in chrome.js).
-const CLOSED_UNDER = ["net::ERR_CONNECTION_CLOSED", "net::ERR_SOCKET_NOT_CONNECTED", "net::ERR_CERT_VERIFIER_CHANGED", "net::ERR_NETWORK_CHANGED"];
+const CLOSED_UNDER = ["net::ERR_CONNECTION_CLOSED", "net::ERR_SOCKET_NOT_CONNECTED", "net::ERR_CERT_VERIFIER_CHANGED", "net::ERR_NETWORK_CHANGED", "net::ERR_CONNECTION_ABORTED"];
 
 // A turn of the event loop, in which navigate goes on with what it was
 // answered or told.

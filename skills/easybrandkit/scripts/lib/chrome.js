@@ -1096,7 +1096,17 @@ async function launch({ width, height }, { guard = null } = {}) {
     endAll(processes, profile);
     open.delete(entry);
     removeSingleton(profile, entry.singleton);
-    for (const folder of [profile, elsewhere]) if (folder) dropTemp(folder);
+    if (elsewhere) dropTemp(elsewhere);
+    // Off Linux endAll() sees no helpers, and one that ends late makes the
+    // profile anew, as Chrome's crash reporter did on macOS 0.2 s after it was
+    // removed: looked for half a second more there (see killBrowsers).
+    const own = isMade(profile);
+    removed(profile, undefined, () => isMade(profile));
+    for (let round = 0; own && process.platform !== "linux" && round < 5; round++) {
+      await sleep(100);
+      removed(profile, 0, () => isOurs(profile));
+    }
+    forgetTemp(profile);
     const wait = removeTemps(entry);
     if (!wait) return;
     await sleep(wait);
@@ -1270,9 +1280,9 @@ const plainWords = (text) => String(text || "").replace(/[\u0000-\u001f\u007f-\u
 // ended with the fourth. With such an answer the navigation the kit asked
 // for is over, whatever Chrome tried by itself before it answered. An
 // address whose own server ends the connection during its handshake gets
-// the first too. The start check (throughProxy) and navigate ask once more
-// on these.
-const CLOSED_UNDER = new Set(["net::ERR_CONNECTION_CLOSED", "net::ERR_SOCKET_NOT_CONNECTED", "net::ERR_CERT_VERIFIER_CHANGED", "net::ERR_NETWORK_CHANGED"]);
+// the first too, and on Windows the fifth. The start check (throughProxy)
+// and navigate ask once more on these.
+const CLOSED_UNDER = new Set(["net::ERR_CONNECTION_CLOSED", "net::ERR_SOCKET_NOT_CONNECTED", "net::ERR_CERT_VERIFIER_CHANGED", "net::ERR_NETWORK_CHANGED", "net::ERR_CONNECTION_ABORTED"]);
 
 // The browser sends its requests through the kit's proxy, as it is started
 // to (see launch): asked before any page is opened, in a tab of its own,
@@ -1542,13 +1552,15 @@ function killBrowsers() {
   // they cannot be told, helpers can still write into it for a moment as
   // they end: it is removed until it stays gone, half a second more at most,
   // also where one of them made it anew, but only in the folder it was in and
-  // only where nobody else could have put one there (isOurs()).
+  // only where nobody else could have put one there (isOurs()). Off Linux,
+  // where it came back once it had gone (see close in launch), it is looked
+  // for that long each time.
   const own = ending.filter(({ profile }) => isMade(profile));
   for (let round = 0; round < 5; round++) {
     for (const { profile } of own) removed(profile, round ? 0 : undefined, () => isOurs(profile));
     if (ending.every(({ processes }) => processes.length && allGone(processes))) break;
     pause(100);
-    if (!own.some(({ profile }) => fs.existsSync(profile))) break;
+    if (process.platform === "linux" && !own.some(({ profile }) => fs.existsSync(profile))) break;
   }
   for (const { profile } of ending) forgetTemp(profile);
   const wait = Math.max(0, ...ending.map((entry) => removeTemps(entry)));

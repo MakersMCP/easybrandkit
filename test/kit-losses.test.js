@@ -191,7 +191,7 @@ test("a logo's picture the browser lost as its connection was closed under it st
 // and where it was led, since the browser tells the redirect as the next
 // request of the same one. Each address is kept once a document, with the
 // first error told for it, unless a later loss of it came with one of the
-// four errors of a connection closed under the browser and the first did
+// five errors of a connection closed under the browser and the first did
 // not: then with that one, in the same place, as a loss so stops the run.
 // That is what a page whose header and footer give one logo picture, the
 // footer's lazy, meets when the header's request is taken and ended and the
@@ -201,7 +201,7 @@ test("a logo's picture the browser lost as its connection was closed under it st
 // every connection after its page's, where the kit kept only the last 50
 // that did not load; past what it keeps, those of a page the tab left go
 // first.
-test("the kit keeps a picture that did not load by the address the page gave it, also after a redirect, each address once a page, with one of the four errors when a loss of it came with one, and a logo's picture lost before many more pictures is still told, but a style sheet the page then got on a later ask before the kit read the page is not, on a page the tab opened after the one marked as read too, and one got only once the read began is told for that read by its first loss, also when the page loses it again", { timeout: 30_000 }, async () => {
+test("the kit keeps a picture that did not load by the address the page gave it, also after a redirect, each address once a page, with one of the five errors when a loss of it came with one, and a logo's picture lost before many more pictures is still told, but a style sheet the page then got on a later ask before the kit read the page is not, on a page the tab opened after the one marked as read too, and one got only once the read began is told for that read by its first loss, also when the page loses it again", { timeout: 30_000 }, async () => {
   const { lostPictures, pictureLostUnder, lostSheets, sheetLostUnder } = require("../skills/easybrandkit/scripts/lib/chrome");
   const address = "https://acme.example/";
   const tab = await openingTab(address);
@@ -231,10 +231,10 @@ test("the kit keeps a picture that did not load by the address the page gave it,
   assert.deepEqual(lostPictures(tab.answer, [logo]), [told]);
   assert.equal(tab.answer.picturesFailed.filter((one) => one.picture === `${address}spinner.gif`).length, 1);
   // A picture that fails in another way and then, asked for again, with one
-  // of the four errors is kept once, with that error, which stops the run;
-  // the same for a style sheet. One of the four after another of them
+  // of the five errors is kept once, with that error, which stops the run;
+  // the same for a style sheet. One of the five after another of them
   // leaves the first.
-  ["net::ERR_CONNECTION_CLOSED", "net::ERR_SOCKET_NOT_CONNECTED", "net::ERR_CERT_VERIFIER_CHANGED", "net::ERR_NETWORK_CHANGED"].forEach((error, i) => {
+  CLOSED_UNDER.forEach((error, i) => {
     const mark = `${address}mark/${i}.svg`;
     lose("Image", mark, { error: "net::ERR_EMPTY_RESPONSE" });
     lose("Image", mark, { error });
@@ -242,7 +242,7 @@ test("the kit keeps a picture that did not load by the address the page gave it,
     assert.deepEqual(pictureLostUnder(lostPictures(tab.answer, [mark])), { picture: mark, error }, error);
   });
   lose("Image", logo, { error: "net::ERR_NETWORK_CHANGED" });
-  assert.deepEqual(lostPictures(tab.answer, [logo]), [told], "the first of the four errors stays");
+  assert.deepEqual(lostPictures(tab.answer, [logo]), [told], "the first of the five errors stays");
   lose("Stylesheet", `${address}a/site.css`, { error: "net::ERR_EMPTY_RESPONSE" });
   lose("Stylesheet", `${address}a/site.css`, { error: "net::ERR_CONNECTION_CLOSED" });
   assert.deepEqual(sheetLostUnder(lostSheets(tab.answer)), { sheet: `${address}a/site.css`, error: "net::ERR_CONNECTION_CLOSED" });
@@ -256,20 +256,20 @@ test("the kit keeps a picture that did not load by the address the page gave it,
     ["Stylesheet", "sheet", (at) => lostSheets(tab.answer).filter((one) => one.sheet === at), sheetLostUnder],
   ]) {
     const at = (name) => `${address}docs/${name}.${key === "picture" ? "svg" : "css"}`;
-    // The page loses it in another way, then a frame with one of the four.
+    // The page loses it in another way, then a frame with one of the five.
     lose(type, at("page-first"), { error: "net::ERR_EMPTY_RESPONSE" });
     lose(type, at("page-first"), { loaderId: "frame" });
     assert.deepEqual(lost(at("page-first")), [{ [key]: at("page-first"), error: "net::ERR_EMPTY_RESPONSE" }], `${type}: the page's loss keeps its error after the frame's`);
     assert.equal(under(lost(at("page-first"))), null, `${type}: the frame's loss stops nothing`);
-    // A frame loses it in another way, then the page with one of the four.
+    // A frame loses it in another way, then the page with one of the five.
     lose(type, at("frame-first"), { error: "net::ERR_EMPTY_RESPONSE", loaderId: "frame" });
     lose(type, at("frame-first"));
     assert.deepEqual(under(lost(at("frame-first"))), { [key]: at("frame-first"), error: "net::ERR_CONNECTION_CLOSED" }, `${type}: the page's loss after the frame's stops the run`);
-    // A frame loses it with one of the four, then the page in another way.
+    // A frame loses it with one of the five, then the page in another way.
     lose(type, at("frame-four"), { loaderId: "frame" });
     lose(type, at("frame-four"), { error: "net::ERR_EMPTY_RESPONSE" });
     assert.deepEqual(lost(at("frame-four")), [{ [key]: at("frame-four"), error: "net::ERR_EMPTY_RESPONSE" }], `${type}: the page's loss is told with its own error`);
-    assert.equal(under(lost(at("frame-four"))), null, `${type}: the frame's loss of the four stops nothing`);
+    assert.equal(under(lost(at("frame-four"))), null, `${type}: the frame's loss of the five stops nothing`);
     const list = key === "picture" ? tab.answer.picturesFailed : tab.answer.sheetsFailed;
     assert.deepEqual(list.filter((one) => one[key].startsWith(`${address}docs/`)).map((one) => [one[key].slice(address.length), one.document]), ["page-first", "frame-first", "frame-four"].flatMap((name) => {
       const file = at(name).slice(address.length);
@@ -281,7 +281,7 @@ test("the kit keeps a picture that did not load by the address the page gave it,
   assert.deepEqual(pictureLostUnder(lostPictures(tab.answer, [logo])), told, "the logo's picture lost before 10,000 more");
   assert.equal(tab.answer.picturesFailed.length, 2_000, "what the tab keeps has its bound");
   // With the list full of the page's own, the picture asked for again and
-  // again takes one of the four errors in its own place, and nothing is
+  // again takes one of the five errors in its own place, and nothing is
   // added or dropped.
   const spinner = tab.answer.picturesFailed.findIndex((one) => one.picture === `${address}spinner.gif`);
   const kept = tab.answer.picturesFailed.slice();
@@ -350,7 +350,7 @@ test("the kit keeps a picture that did not load by the address the page gave it,
   lose("Stylesheet", late("lost-after"));
   markRead(tab.answer);
   assert.deepEqual(lateLost(), [{ sheet: late("lost-after"), error: "net::ERR_CONNECTION_CLOSED" }], "a loss after it came is kept, with its error");
-  // Lost with one of the four, got once the page is read and then lost
+  // Lost with one of the five, got once the page is read and then lost
   // again: the read under way, made without it, is still told its first
   // loss, by the rule for an address lost again, and stops the run; the
   // next read, which began after it came, is told the losses after it came

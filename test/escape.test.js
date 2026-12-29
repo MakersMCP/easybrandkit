@@ -66,6 +66,8 @@ function png(width, height, rgb) {
 
 const attr = (text) => text.replace(/&/g, "&amp;").replace(/"/g, "&quot;");
 const H = HOSTILE;
+// Windows takes no control character below a space in a name.
+const NAMED = `kit ${process.platform === "win32" ? H.replace(/[\u0000-\u001f]/g, "") : H}`;
 const PAGE = `<!doctype html><html><head><title>Acme ${H}</title>
 <meta name="description" content="${attr(`The board ${H} for teams`)}">
 <meta property="og:site_name" content="${attr(`Acme ${H}`)}">
@@ -131,7 +133,7 @@ test("a page's escapes, C1 controls, DEL, NEL and U+202E in every field easybran
     ["the summary", { url: site, out: path.join(parent, "kit"), facts: true, "no-stores": true }, 0],
     ["brand.json printed", { url: site, out: path.join(parent, "json"), facts: true, "no-stores": true, json: true }, 0],
     // A folder given whose name holds them, which the summary names.
-    ["a folder's name", { url: site, out: path.join(parent, `kit ${H}`), "no-stores": true }, 0],
+    ["a folder's name", { url: site, out: path.join(parent, NAMED), "no-stores": true }, 0],
     // The bot check's title, which the last line quotes.
     ["a bot check", { url: bot, out: path.join(parent, "bot"), "no-stores": true }, 1],
     ["a bot check as JSON", { url: bot, out: path.join(parent, "bot-json"), "no-stores": true, json: true }, 1],
@@ -156,7 +158,7 @@ test("a page's escapes, C1 controls, DEL, NEL and U+202E in every field easybran
   assert.deepEqual(problems, []);
   // The kits were read with those fields: the reports, the facts and the
   // page texts, a logo drawn as SVG, and the folder given.
-  for (const file of ["kit/BRAND.md", "kit/brand.json", "kit/_brand.yml", "kit/logo-01.svg", "kit/FACTS.md", "kit/facts.json", "kit/pages/home.md", "json/brand.json", `kit ${H}/BRAND.md`]) assert.ok(written.includes(file), `${file} among ${written.join(", ")}`);
+  for (const file of ["kit/BRAND.md", "kit/brand.json", "kit/_brand.yml", "kit/logo-01.svg", "kit/FACTS.md", "kit/facts.json", "kit/pages/home.md", "json/brand.json", `${NAMED}/BRAND.md`]) assert.ok(written.includes(file), `${file} among ${written.join(", ")}`);
   // The SVG is still the logo, as XML takes it.
   const svg = fs.readFileSync(path.join(parent, "kit", "logo-01.svg"), "utf8");
   assert.match(svg, /^<svg[^>]*>[\s\S]*<title>Acme \[31m\[2J\]52;c;cHduZWQ=\]0;zqtitle&#x9b;31m&#x9d;zq&#x9c;&#x7f;&#x85;&#x202e;<\/title>/);

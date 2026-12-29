@@ -364,21 +364,24 @@ function firstThere(at) {
 // where nothing can be made, as in /proc, the system refuses it at once,
 // while Node.js's mkdirSync with recursive goes on trying it and the folder
 // below it without end. One that came there meanwhile, or that is a link to nothing,
-// is left to the call for the rest.
+// is left to the call for the rest, whose own word for the first it made is not
+// taken: on Windows it has \\?\ in front, so madeFrom() would never come to it.
 function makeFolder(at) {
-  const above = firstThere(at);
-  let first;
-  if (above !== at) {
-    const next = path.join(above, path.relative(above, at).split(path.sep)[0]);
+  const missing = () => {
+    const above = firstThere(at);
+    return above === at ? undefined : path.join(above, path.relative(above, at).split(path.sep)[0]);
+  };
+  let first = missing();
+  if (first) {
     try {
-      fs.mkdirSync(next);
-      first = next;
+      fs.mkdirSync(first);
     } catch (err) {
       if (err.code !== "EEXIST") throw err;
+      first = missing();
     }
   }
-  const made = fs.mkdirSync(at, { recursive: true });
-  return first || made;
+  fs.mkdirSync(at, { recursive: true });
+  return first;
 }
 
 // Why a folder for the new kit could not be made, told with the folder it

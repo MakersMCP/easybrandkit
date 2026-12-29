@@ -15,6 +15,7 @@ const fs = require("node:fs");
 const http = require("node:http");
 const os = require("node:os");
 const path = require("node:path");
+const util = require("node:util");
 const vm = require("node:vm");
 const { spawn, spawnSync } = require("node:child_process");
 const { once } = require("node:events");
@@ -46,6 +47,9 @@ test.beforeEach(() => {
   }
 });
 const noBrowser = noBrowserHere();
+
+// The number this system has for an error, less its sign.
+const numberOf = (code) => -[...util.getSystemErrorMap()].find(([, [name]]) => name === code)[0];
 
 // The browser's resolver rules as the kit gives them (see chrome.js launch).
 // Chrome reads only the last --host-resolver-rules it is given, so a relay
@@ -824,9 +828,9 @@ test("a run whose system does not let it read this machine's network interfaces 
   setEnv(t, { CHROME_PATH: chrome, MAKERSMCP_REFUSE_ADDRESSES: undefined });
   const said = (words, advice) => `This machine's network interfaces could not be read: ${words}. Without them easybrandkit cannot tell this machine's own addresses from those on the public internet, so no kit was made. ${advice}`;
   const cases = [
-    [97, said("address family not supported (EAFNOSUPPORT)", "Run it where the system lets a program read them: on Linux, a service needs AF_NETLINK among its RestrictAddressFamilies.")],
-    [24, said("too many open files (EMFILE)", "This process has as many files open as it may: raise that limit, as ulimit -n does, and run it again.")],
-    [23, said("file table overflow (ENFILE)", "The system has as many files open as it may: close some programs and run it again.")],
+    [numberOf("EAFNOSUPPORT"), said("address family not supported (EAFNOSUPPORT)", "Run it where the system lets a program read them: on Linux, a service needs AF_NETLINK among its RestrictAddressFamilies.")],
+    [numberOf("EMFILE"), said("too many open files (EMFILE)", "This process has as many files open as it may: raise that limit, as ulimit -n does, and run it again.")],
+    [numberOf("ENFILE"), said("file table overflow (ENFILE)", "The system has as many files open as it may: close some programs and run it again.")],
   ];
   // Each stand-in is taken back before the next is put in place, so the
   // function this test found is there again for the tests after it: two in
@@ -847,7 +851,7 @@ test("a run whose system does not let it read this machine's network interfaces 
   assert.equal(fs.existsSync(started), false, "the browser was not started");
   // The command line ends with it, with exit code 1, and so does --json.
   const preload = path.join(parent, "refuse-interfaces.js");
-  fs.writeFileSync(preload, `require("os").networkInterfaces = () => { throw Object.assign(new Error("A system error occurred: uv_interface_addresses returned Unknown system error 97 (Unknown system error 97)"), { code: "ERR_SYSTEM_ERROR", errno: 97, syscall: "uv_interface_addresses" }); };\n`);
+  fs.writeFileSync(preload, `require("os").networkInterfaces = () => { throw Object.assign(new Error("A system error occurred: uv_interface_addresses returned Unknown system error ${cases[0][0]} (Unknown system error ${cases[0][0]})"), { code: "ERR_SYSTEM_ERROR", errno: ${cases[0][0]}, syscall: "uv_interface_addresses" }); };\n`);
   for (const json of [false, true]) {
     const cli = spawnSync(process.execPath, ["--require", preload, CLI, "https://acme.com/", "--out", dir, ...(json ? ["--json"] : [])], { encoding: "utf8", timeout: 60_000 });
     assert.equal(cli.status, 1, cli.stderr);
@@ -1633,6 +1637,20 @@ test("an address given with no scheme is read as https, and when that fails as a
   await assert.rejects(makeKit(read, { dir: path.join(parent, "kit"), stores: false }), (err) => err.message === `Could not open ${read}: net::ERR_SSL_PROTOCOL_ERROR`);
   const { kit } = await makeKit(`http://localhost:${port}`, { dir: path.join(parent, "kit"), stores: false });
   assert.deepEqual(kit.logos.map((logo) => logo.file), ["logo-01.png"]);
+  // What the browser says where the site closes the connection in its
+  // handshake: the second on Windows.
+  const chrome = require("../skills/easybrandkit/scripts/lib/chrome");
+  const { openPage } = chrome;
+  let errorText;
+  t.mock.method(chrome, "openPage", async (...args) => {
+    const cdp = await openPage(...args);
+    const { send } = cdp;
+    cdp.send = (name, ...rest) => (name === "Page.navigate" ? Promise.resolve({ errorText }) : send(name, ...rest));
+    return cdp;
+  });
+  for (errorText of ["net::ERR_CONNECTION_CLOSED", "net::ERR_CONNECTION_ABORTED"]) {
+    await assert.rejects(reloadedKit().makeKit(`localhost:${port}`, { dir: path.join(parent, "closed"), stores: false }), (err) => err.message === `Could not open ${read}: ${errorText}. It was given with no http:// or https://, so it was read as https://: if the site speaks plain http, as a server under development often does, give it as http://localhost:${port}/.`, errorText);
+  }
 });
 
 test("the name of the address given is looked up by the kit's proxy, as every name: one not found is told as the browser tells it, and a site that takes no connection on either scheme as well", { skip: noBrowser }, async (t) => {
@@ -1719,7 +1737,9 @@ test("a proxy that HTTPS_PROXY or another such setting names is not used, and a 
     return [{ address: "93.184.216.34", family: 4 }];
   });
   await dialHere(t, () => 9);
-  const said = (name) => `easybrandkit does not use the proxy ${name} names: its browser and its own requests connect to each site themselves, so on a network that reaches the web only through that proxy, no site can be read.`;
+  // Windows has one setting for the two spellings of its name, which the kit
+  // finds by the first.
+  const said = (name) => `easybrandkit does not use the proxy ${process.platform === "win32" ? name.toLowerCase() : name} names: its browser and its own requests connect to each site themselves, so on a network that reaches the web only through that proxy, no site can be read.`;
   // With no such setting, the last line is as it was.
   await assert.rejects(makeKit("https://gone.test/", { dir: path.join(parent, "kit"), stores: false }), (err) => err.message === "Could not open https://gone.test/: net::ERR_NAME_NOT_RESOLVED");
   process.env.HTTPS_PROXY = `http://user:secret@127.0.0.1:${named.address().port}`;
@@ -1809,8 +1829,8 @@ test("a browser that does not send every request through the kit's proxy, as one
 // The kit's check that the browser sends its requests through the kit's
 // proxy (see chrome.js throughProxy), with a stand-in for the browser that
 // answers each of the check's asks as a case says (see ANSWERER). An
-// address the browser answers with one of the four errors of a connection
-// it closed under it, and that the proxy did not see, is asked once more,
+// address the browser answers with one of the five errors of a connection
+// closed under it, and that the proxy did not see, is asked once more,
 // and only what the proxy sees passes. An address the proxy saw passes
 // however the browser answered it. A request that came to the proxy's port
 // as an address of its own, which Chrome 155 answered with
@@ -1852,7 +1872,7 @@ test("the kit's check that the browser sends its requests through the kit's prox
   const notThrough = `The browser does not send its requests through easybrandkit's proxy, ${policy}, ${risk}`;
   const ownPast = `The browser sends its requests for this machine's own addresses past easybrandkit's proxy, ${policy}, ${risk}`;
   const noProxy = /^The browser could not connect to the proxy its requests go through \(net::ERR_PROXY_CONNECTION_FAILED\), so no kit was made\. easybrandkit gives it a proxy of its own at 127\.0\.0\.1:\d+: /;
-  // Each of the four at the first ask of each address: that address is
+  // Each of the five at the first ask of each address: that address is
   // asked once more, the proxy sees it, and the browser is used.
   for (const errorText of CLOSED_UNDER) {
     for (let n = 1; n <= 4; n++) {
@@ -1860,7 +1880,7 @@ test("the kit's check that the browser sends its requests through the kit's prox
       assert.deepEqual(told, { ended: "used", asks: [1, 2, 3, 4].flatMap((one) => (one === n ? [one, one] : [one])) }, `${errorText} at the first ask of address ${n}`);
     }
   }
-  // A second failure with one of the four ends the run, as the proxy saw
+  // A second failure with one of the five ends the run, as the proxy saw
   // nothing, in words that say the browser closed that connection itself
   // twice, not that a policy or a program sends its requests elsewhere,
   // which no browser that went past the proxy was seen to answer so. One
@@ -1936,8 +1956,8 @@ test("a run where the kit cannot listen for UDP on 127.0.0.1, which it checks th
     return this;
   });
   for (const [err, said] of [
-    [Object.assign(new Error("bind EMFILE 127.0.0.1"), { code: "EMFILE", errno: -24, syscall: "bind" }), "easybrandkit could not check that the browser's WebRTC sends no UDP past its proxy, as it could not listen for UDP on 127.0.0.1: too many open files (EMFILE), so no kit was made. This process has as many files open as it may: raise that limit, as ulimit -n does, and run it again."],
-    [Object.assign(new Error("bind EPERM 127.0.0.1"), { code: "EPERM", errno: -1, syscall: "bind" }), "easybrandkit could not check that the browser's WebRTC sends no UDP past its proxy, as it could not listen for UDP on 127.0.0.1: operation not permitted (EPERM), so no kit was made. Try again."],
+    [Object.assign(new Error("bind EMFILE 127.0.0.1"), { code: "EMFILE", errno: -numberOf("EMFILE"), syscall: "bind" }), "easybrandkit could not check that the browser's WebRTC sends no UDP past its proxy, as it could not listen for UDP on 127.0.0.1: too many open files (EMFILE), so no kit was made. This process has as many files open as it may: raise that limit, as ulimit -n does, and run it again."],
+    [Object.assign(new Error("bind EPERM 127.0.0.1"), { code: "EPERM", errno: -numberOf("EPERM"), syscall: "bind" }), "easybrandkit could not check that the browser's WebRTC sends no UDP past its proxy, as it could not listen for UDP on 127.0.0.1: operation not permitted (EPERM), so no kit was made. Try again."],
   ]) {
     failing = err;
     await assert.rejects(makeKit(site.origin, { dir, stores: false }), (got) => got.message === said && got.earlierKit === dir, err.code);

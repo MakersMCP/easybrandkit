@@ -25,9 +25,12 @@ const { cut } = require("../skills/easybrandkit/scripts/lib/params");
 const CLI = path.resolve(__dirname, "../skills/easybrandkit/scripts/easybrandkit.js");
 const NTFS = path.join(__dirname, "fixtures", "ntfs-names.js");
 const MAC = path.join(__dirname, "fixtures", "mac-paths.js");
+const PLATFORM = path.join(__dirname, "fixtures", "platform.js");
 const posixOnly = process.platform === "win32" && "a path's bytes and its folders are Linux's and macOS's here";
+const linuxOnly = process.platform !== "linux" && "folders with paths as long as Linux takes them are made here";
 
-const root = fs.mkdtempSync(path.join(path.resolve(os.tmpdir()), "ebk-paths-"));
+// By its real path, as macOS has its temp folder behind a link.
+const root = fs.mkdtempSync(path.join(fs.realpathSync.native(os.tmpdir()), "ebk-paths-"));
 test.after(() => fs.rmSync(root, { recursive: true, force: true }));
 let made = 0;
 const folder = () => {
@@ -163,6 +166,7 @@ test("the room a run keeps in the kit's folder is that of its part folder with a
     assert.equal(r.stdout, "3790 4041\n", `${platform}: ${r.stderr.slice(0, 500)}`);
   }
   const flat = USAGE.replace(/\s+/g, " ");
+  assert.ok(flat.includes('refused too, and so is, on Windows, one with < > : " | ? * or a control character in a name.'), flat);
   assert.ok(flat.includes(`whose whole path is longer than ${OUT_MOST} bytes, as easybrandkit makes paths up to ${OUT_ROOM} bytes longer in it and Linux takes none past ${PATH_MOST}, or that holds a name of more than 255 characters.`), flat);
   const read = (name) => fs.readFileSync(path.join(__dirname, "..", name), "utf8");
   for (const words of [
@@ -179,6 +183,8 @@ test("the room a run keeps in the kit's folder is that of its part folder with a
     ["The folder by default, ..., would have a name of 256 characters", folderRefused(long, { byDefault: true })],
     ["The name ..., of 300 bytes, is longer than the disk that holds brand takes in one name", null],
     ["The temp folder, ..., is 4100 bytes as a whole path", null],
+    ["--out holds a name with a : in it, which Windows takes in no name", null],
+    ["--out holds a user name and a password", folderRefused("//ada:password@files.acme.com/kits")],
   ]) {
     assert.ok(skill.includes(`"${quote}"`), quote);
     if (said) assert.ok(said.message.replace(/\ba{100}\.\.\.|\bbrand\b/, "...").startsWith(quote), said.message);
@@ -239,7 +245,46 @@ test("build() refuses a name of more than 255 characters of UTF-16, in --out, it
   }
 });
 
-test("a folder whose whole path is past OUT_MOST bytes is refused as the run takes its parameters, a --params-once file left as it was: one given whole, one given from the folder the run starts in and the one by default there; one at the bound goes on to the browser, and neither leaves anything", { skip: posixOnly, timeout: 600_000 }, () => {
+const READERS = [(out) => readObject({ url: "acme.com", out }), (out) => readArgv(["acme.com", "--out", out])];
+
+// Windows says of such a folder that it is not there, and refuses it as it is
+// made: the run read the whole site, and failed as its kit moved in.
+test("a name with a character Windows takes in none is refused there, in --out, its last or one on the way, as the run takes its parameters, with exit code 2; not what a drive or a share starts with, nor a name such as CON or one that ends in a dot; Linux and macOS take each", (t) => {
+  const said = (odd) => `--out holds a name with ${odd} in it, which Windows takes in no name. Pick another folder with --out.`;
+  const on = Object.getOwnPropertyDescriptor(process, "platform");
+  t.after(() => Object.defineProperty(process, "platform", on));
+  const plain = ["brand", "C:\\Users\\me\\brand", "C:/brand", "C:brand", "\\\\?\\C:\\brand", "\\\\files\\work\\brand", "//files/work/brand", "..\\brand", "CON", "aux.txt", "brand.", "brand kit ", "br\u007fand"];
+  const odd = [["<", "a <"], [">", "a >"], [":", "a :"], ['"', 'a "'], ["|", "a |"], ["?", "a ?"], ["*", "a *"], ["\u0001", "a control character"], ["\n", "a control character"], ["\u001f", "a control character"]];
+  for (const platform of ["win32", "linux", "darwin"]) {
+    Object.defineProperty(process, "platform", { ...on, value: platform });
+    for (const read of READERS) {
+      for (const out of plain) assert.equal(judged(() => read(out)).taken?.out, out, `${platform}: ${out}`);
+      for (const [sign, words] of odd) {
+        for (const out of [`br${sign}and`, `brand/${sign}`, `C:\\br${sign}and\\acme`, `\\\\files\\work\\br${sign}and`]) {
+          if (platform === "win32") assert.deepEqual(judged(() => read(out)), { refused: said(words), exitCode: 2 }, out);
+          else assert.equal(judged(() => read(out)).taken?.out, out, `${platform}: ${out}`);
+        }
+      }
+    }
+  }
+  Object.defineProperty(process, "platform", on);
+  refusedAsTaken({ url: URL_GIVEN, out: "kits/br?and" }, said("a ?"), 2, { preload: [PLATFORM], env: { PLAY_PLATFORM: "win32" } });
+});
+
+// No folder has one, and the last line of the run named it as it was typed.
+test("a folder written as a share's address with a user name and a password in it is refused as the run takes its parameters, with exit code 2 and what to do, in words that hold neither; one with a user name alone or a port is a folder as any other", () => {
+  const said = "--out holds a user name and a password, as a share's address can, and easybrandkit signs in to no share. Connect this computer to the share first, then give its folder with --out, without the two.";
+  const share = "//ada:PLANTED@files.example";
+  for (const out of [share, `${share}/x`, "\\\\ada:PLANTED@files.example\\x", "smb://ada:PLANTED@files.example/x", "//ada:PLAN/TED@files.example/x", `//ada:${"p".repeat(120)}@files.example/x`, `${share}/${"n".repeat(256)}`, exact(share, OUT_MOST + 1)]) {
+    for (const read of READERS) assert.deepEqual(judged(() => read(out)), { refused: said, exitCode: 2 }, out.slice(0, 60));
+  }
+  for (const out of ["//files.example/x", "//ada@files.example/x", "\\\\files.example@8080\\x", "//C:/kits/@ada", "https://acme.com:8080/@ada", "/srv/ada:b@c", "kits/ada:b@c"]) {
+    for (const read of READERS) assert.notEqual(judged(() => read(out)).refused, said, out);
+  }
+  refusedAsTaken({ url: URL_GIVEN, out: `${share}/x` }, said, 2);
+});
+
+test("a folder whose whole path is past OUT_MOST bytes is refused as the run takes its parameters, a --params-once file left as it was: one given whole, one given from the folder the run starts in and the one by default there; one at the bound goes on to the browser, and neither leaves anything", { skip: linuxOnly, timeout: 600_000 }, () => {
   for (const fill of FILLS) {
     // Given whole.
     const dir = folder();
@@ -392,6 +437,22 @@ test("a link that leads to a name its disk does not take is told as one to a fol
   assert.deepEqual(fs.readdirSync(dir).sort(), ["further", "kit", "link"]);
 });
 
+// Windows answers a look at anything on a share it does not reach with an error
+// that has no name, where it says of a drive it has not that nothing is there.
+test("a folder on a share or a drive the system does not reach is told as that, before the browser is looked for, where the run ended in Node's own words, UNKNOWN: unknown error, lstat '...'", async (t) => {
+  const share = `${path.sep}${path.sep}no-such-host${path.sep}work${path.sep}acme`;
+  for (const [holder, look] of [[fs, "lstatSync"], [fs, "statSync"], [fs.realpathSync, "native"]]) {
+    const real = holder[look];
+    t.mock.method(holder, look, (at, ...rest) => {
+      if (!/^[/\\]+no-such-host/.test(at)) return real.call(holder, at, ...rest);
+      throw Object.assign(new Error(`UNKNOWN: unknown error, ${look.replace("Sync", "")} '${at}'`), { errno: -4094, code: "UNKNOWN", syscall: look.replace("Sync", ""), path: at });
+    });
+  }
+  const told = { message: `Cannot write to ${share}: the drive or share is not there. Pick another folder with --out.` };
+  assert.throws(() => checkDir(share), told);
+  await assert.rejects(makeKit(URL_GIVEN, { dir: share }), told);
+});
+
 test("makeKit() refuses a folder by its path's form in the same words, for code that calls it, before it opens anything", { skip: posixOnly }, async () => {
   const dir = folder();
   const over = exact(dir, OUT_MOST + 1);
@@ -412,7 +473,7 @@ const put = (dir, files) => {
   }
 };
 
-test("a kit goes whole into a folder of OUT_MOST bytes over an earlier kit, nothing left beside it and the user's files as they were, one of a name of 255 bytes that its brand.json lists among them, and the longest path the run makes there is within the room it needs", { skip: posixOnly }, async (t) => {
+test("a kit goes whole into a folder of OUT_MOST bytes over an earlier kit, nothing left beside it and the user's files as they were, one of a name of 255 bytes that its brand.json lists among them, and the longest path the run makes there is within the room it needs", { skip: linuxOnly }, async (t) => {
   const above = folder();
   const at = exact(above, OUT_MOST);
   // The part folder's name with a process's id of the most digits, as one
@@ -445,7 +506,7 @@ test("a kit goes whole into a folder of OUT_MOST bytes over an earlier kit, noth
   assert.equal(fs.readFileSync(path.join(at, "pages", "integrations.md"), "utf8"), "new");
 });
 
-test("a temp folder past TEMP_MOST bytes, or with a name of more than 255 characters, is refused as the run takes its parameters, one given from the folder the run starts in by its whole path, and one at the bound goes on; --help is given whatever it is", { skip: posixOnly, timeout: 600_000 }, () => {
+test("a temp folder past TEMP_MOST bytes, or with a name of more than 255 characters, is refused as the run takes its parameters, one given from the folder the run starts in by its whole path, and one at the bound goes on; --help is given whatever it is", { skip: linuxOnly, timeout: 600_000 }, () => {
   const tempWords = (temp, n) => `The temp folder, ${cut(temp)}, is ${n} bytes as a whole path, and easybrandkit takes one of at most ${TEMP_MOST}, as the browser's profile it makes there takes paths up to ${TEMP_ROOM} bytes longer and Linux takes none past ${PATH_MOST}. Set TMPDIR to a folder with a shorter path.`;
   for (const fill of FILLS) {
     const dir = folder();
@@ -565,7 +626,7 @@ test("a CHROME_PATH longer than Linux takes, or with a name in it of more than 2
     const over = exact(dir, PATH_MOST + 1, fill);
     refusedAsTaken(object, `${lead} ${cut(over)}, a path of ${PATH_MOST + 1} bytes, longer than the ${PATH_MOST} Linux takes. ${set}`, 1, { env: { CHROME_PATH: over } });
     const fits = exact(dir, PATH_MOST, fill);
-    takenThen(object, `${lead} ${fits}, and there is nothing there. ${set}`, { env: { CHROME_PATH: fits } });
+    if (!linuxOnly) takenThen(object, `${lead} ${fits}, and there is nothing there. ${set}`, { env: { CHROME_PATH: fits } });
   }
   const name = path.join(dir, "c".repeat(256));
   refusedAsTaken(object, `${lead} ${cut(name)}, a path that holds a name of 256 characters, longer than the 255 a disk takes in one name. ${set}`, 1, { env: { CHROME_PATH: name } });

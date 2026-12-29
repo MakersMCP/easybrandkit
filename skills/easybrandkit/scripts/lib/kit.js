@@ -648,7 +648,7 @@ function notThroughProxy(message, unreached) {
 // site speaks plain http, as a server under development on a port of its
 // own does: Chrome reads its http answer to the browser's TLS hello as a
 // TLS error, and some servers close the connection.
-const NOT_TLS = /^could not be opened \(net::ERR_(SSL_PROTOCOL_ERROR|SSL_VERSION_OR_CIPHER_MISMATCH|CONNECTION_REFUSED|CONNECTION_RESET|CONNECTION_CLOSED|EMPTY_RESPONSE)\)$/;
+const NOT_TLS = /^could not be opened \(net::ERR_(SSL_PROTOCOL_ERROR|SSL_VERSION_OR_CIPHER_MISMATCH|CONNECTION_REFUSED|CONNECTION_RESET|CONNECTION_CLOSED|CONNECTION_ABORTED|EMPTY_RESPONSE)\)$/;
 
 // A last line about the address given that was written with no scheme,
 // which was read as https://, with the word to give it as http:// when the
