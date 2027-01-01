@@ -97,11 +97,21 @@ const SCALE = '<div id="scale" class="pin" style="left:520px;bottom:30px;width:1
 // An app drawn in the frame of a phone, whose menu and tabs are pinned to it where its style moves or scales it.
 const phone = (style, more = "") => `<div id="phone" style="width:360px;height:600px;border:10px solid #111;border-radius:30px;overflow:hidden;background:#fff;${style}"><div id="menu" style="position:fixed;left:0;right:0;top:0;height:56px;background:#7c3aed;color:#fff">Inbox</div><p style="margin-top:80px">Two letters came in today.</p><div id="tabs" style="position:fixed;left:0;right:0;bottom:0;height:60px;background:#111;color:#fff">Home Search Me</div>${more}</div>`;
 
+// What a page draws over all of itself and lets through: a grain, and a frame on a canvas.
+const GRAIN = (style) => `<div id="grain" style="position:fixed;inset:0;z-index:9;pointer-events:none;background-image:url(data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7);${style}"></div>`;
+const FRAME = (inner = "") => `<div id="frame" style="position:fixed;inset:0;z-index:9;pointer-events:none"><canvas width="1600" height="900" style="position:absolute;inset:0"></canvas>${inner}</div>`;
+
 // Each row: what is pinned, the page, and the ids of what is hidden for the
 // first screen. All else that has an id stays.
 const PINNED = {
   "what lies over the page": [
     ["a wall over a header the page pins, a heading and one button", `${PAGE}<div id="wall" class="all" style="background:rgba(0,0,0,.5)"></div>`, "wall"],
+    ["nothing of a grain over all of the page", `${PAGE}${GRAIN("opacity:.12")}`, ""],
+    ["nothing of a frame drawn over all of the page", `${PAGE}${FRAME()}`, ""],
+    ["nothing of confetti on a canvas pinned itself", `${PAGE}<canvas id="confetti" width="1600" height="900" style="position:fixed;inset:0;z-index:9;pointer-events:none"></canvas>`, ""],
+    ["a dimming that lets the pointer through", `${PAGE}<div id="wall" class="all" style="pointer-events:none;background:rgba(0,0,0,.4)"></div>`, "wall"],
+    ["a frame with a notice in it", `${PAGE}${FRAME('<div style="position:absolute;left:300px;top:200px;width:800px;height:500px;background:#fff">We use cookies <button>OK</button></div>')}`, "frame"],
+    ["a drawing over all of the page that takes the pointer", `${PAGE}<canvas id="intro" width="1600" height="900" style="position:fixed;inset:0;z-index:9"></canvas>`, "intro"],
     ["a wall one can see through over a heading alone", `<h1>Acme</h1><div id="wall" class="all" style="background:rgba(0,0,0,.5)"><p>Hello</p></div>`, "wall"],
     ["a solid one over a heading and a line", `<h1>Acme</h1><p>For teams</p><div id="wall" class="all" style="background:#fff"><p>Hello</p></div>`, "wall"],
     ["a solid one over a header and a heading", `${PAGE}<div id="wall" class="all" style="background:#fff"><p>Choose your country</p></div>`, "wall"],

@@ -734,7 +734,9 @@ function pinnedOf(doc, strings, styleOf, screen) {
         const solid = drawn ? 1 : solidity(styleOf(i, 3), styleOf(i, 4), styleOf(i, 5)) * Number(styleOf(i, 2) || 1);
         // The lines an app draws over all of its map, in the box of its panels.
         const lines = DRAWINGS.has(names[node]) && !pinned.has(node);
-        if (solid && hasSize(seen)) of.pieces.push({ at: seen, paint: paints[i] || 0, solid, glass: !drawn && isGlass(styleOf(i, 5)), lines });
+        const drawing = DRAWINGS.has(names[node]);
+        const tint = drawn ? 0 : solidity(styleOf(i, 3), "", "") * Number(styleOf(i, 2) || 1);
+        if (solid && hasSize(seen)) of.pieces.push({ at: seen, paint: paints[i] || 0, solid, glass: !drawn && isGlass(styleOf(i, 5)), lines, drawing, tint });
       }
     }
     // A fixed box of no size still shows what overflows it: a shop's cookie
@@ -850,9 +852,22 @@ function overlaysOf(doc, strings, styleOf, viewportWidth, viewportHeight, share 
   let looks = 0;
   let walled = false;
   const takes = (node) => styleOf(read.placeOf.get(node), 9) !== "none";
+  // What is drawn over all of the page and lets the pointer and the eye through to it, with
+  // nothing on it to read or to press, is the page's own: the frame round a game's board, a
+  // grain, confetti. One color over all of it is a dialog's dimming.
+  const decorates = (node, { large, pieces }) =>
+    large &&
+    !takes(node) &&
+    pieces.length <= PIECES_MOST &&
+    pieces.every(({ at, solid, glass, drawing, tint }) => isLarge(at, screen) && (drawing || (solid < 0.5 && tint < 0.1 && !glass))) &&
+    !controlsOf(node, read).controls.length;
   for (const [node, box] of told.slice(0, MANY_OVERLAYS)) {
     const { seen, drawn, pieces, ground, large } = box;
     if (overlayAbove(node) || (walled && !large && seen[3] > viewportHeight * TOP_PART)) continue;
+    if (decorates(node, box)) {
+      overlays.delete(node);
+      continue;
+    }
     // A wall put up over the drawing has a ground, and what stands on it comes after it.
     const panel = !walled && !(large && ground) && (onStage() || keys.has(node) || (ends && !large && asked++ < BARS_MOST && isKeypad(node, read)));
     if (panel ? (large ? isToast(attributesOf(node)) : visits(node)) : box.low) continue;
