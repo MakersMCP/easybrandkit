@@ -13,7 +13,7 @@ const test = require("node:test");
 const { makeKit } = require("../skills/easybrandkit/scripts/lib/kit");
 const { launch, openPage, navigate, killBrowsers } = require("../skills/easybrandkit/scripts/lib/chrome");
 const { findLogos } = require("../skills/easybrandkit/scripts/lib/logos");
-const { metrics, hideOverlays, freeScroll } = require("../skills/easybrandkit/scripts/lib/page");
+const { metrics, walk, hideOverlays, freeScroll } = require("../skills/easybrandkit/scripts/lib/page");
 const { guardFor } = require("../skills/easybrandkit/scripts/lib/address");
 const { setTimeLimit } = require("../skills/easybrandkit/scripts/lib/time");
 const { noBrowserHere } = require("./temp-skip");
@@ -66,10 +66,19 @@ const LINES = lines("Some words that stand on the page");
 const BLUR = '<div id="wall" style="position:fixed;inset:0;backdrop-filter:blur(8px)"></div>';
 // Two drawn shapes, each far smaller than the screen.
 const SHAPES = `<div style="position:absolute;left:160px;top:90px">${picture(480, 390)}</div><div style="position:absolute;left:960px;top:390px">${picture(480, 390)}</div>`;
+// A map of the whole screen drawn in two layers, with pins on it, lines one sees it through, and what its app pins over it.
+const MAP = `<div id="map" style="position:fixed;inset:0"><canvas width="1600" height="900" style="position:absolute;background:#dfe8d8"></canvas><canvas width="1600" height="900" style="position:absolute"></canvas>${[60, 200, 800, 1400].map((x) => `<div style="position:absolute;left:${x}px;top:${x / 2}px">${picture(24, 24)}</div>`).join("")}</div>`;
+const ROADS = '<svg width="1600" height="900" style="position:absolute;left:0;top:0"><path d="M0 450 L1600 500" stroke="#c33" fill="none"/></svg>';
+const PANEL = '<div id="panel" class="pin" style="left:20px;top:200px;width:300px;height:500px;background:#fff"><h2>Roads</h2><button>Mix</button></div>';
+const DIAL = '<div id="dial" class="pin" style="right:24px;bottom:20px;width:218px;height:90px">0 km/h</div>';
 const popup = (place, inner = "Join our newsletter <button>x</button>") => `<div id="popup" style="position:fixed;background:#c00;${place}">${inner}</div>`;
 const NEAR_TOP = "left:50%;margin-left:-220px;top:60px;width:440px;height:360px";
 const GLASS = "background:rgba(255,255,255,.6);backdrop-filter:blur(9px)";
 const CALL = '<a id="call" class="pin" href="/start" style="right:24px;top:24px;width:160px;height:40px;background:#f50">Start a project</a>';
+
+// A bar at the screen's foot, and round buttons each pinned by itself near it.
+const footBar = (inner) => `<div id="bar" class="pin" style="left:0;right:0;bottom:0;height:80px;background:#111">${inner}</div>`;
+const keys = (names) => names.map((name, i) => `<button id="${name}" class="pin" style="left:${1100 + i * 90}px;bottom:20px;width:74px;height:74px;background:#222;color:#fff">${name}</button>`).join("");
 
 // Each row: what is pinned, the page, and the ids of what is hidden for the
 // first screen. All else that has an id stays.
@@ -86,11 +95,24 @@ const PINNED = {
     ["a <dialog> the page pins", `<h1>Acme</h1><dialog id="wall" class="all" open>Choose</dialog>`, "wall"],
     ["a cookie bar in a <footer>", `${PAGE}<footer id="bar" class="pin cookie-consent" style="left:0;right:0;bottom:0;height:120px;background:#111">We use cookies</footer>`, "bar"],
     ["a cookie bar at the top", `${TOP}${MORE}<div id="bar" class="pin cookie-bar" style="left:0;right:0;top:0;height:60px;background:#111">We use cookies</div>`, "bar"],
+    ["a first screen of a drawing and a button, over the page", `${PAGE}<div id="splash" class="all"><canvas width="1600" height="900"></canvas><a href="#in" style="position:absolute;left:760px;top:430px">Enter</a></div>`, "splash"],
+    ["a welcome over a map, its card in a box of its own, and not the map's panels", `${MAP}${PANEL}${DIAL}<div id="wall" style="position:fixed;inset:0;background:rgba(0,0,0,.4)"></div><div id="card" style="position:fixed;inset:0;display:grid;place-items:center"><div style="width:500px;height:500px;background:#fff"><h2>Welcome</h2><p>Move the pin</p><button>Go</button></div></div><div id="close" class="pin" style="left:1100px;top:600px;width:200px;height:200px">Later</div>`, "wall, card, close"],
+    ["a loading screen over a game with a dial", `${MAP}${DIAL}<div id="load" style="position:fixed;inset:0;background:#9bd">Planning roads</div>`, "load"],
+    ["a bar that asks about cookies, low over a map", `${MAP}${DIAL}<div id="bar" class="pin" style="left:20px;bottom:20px;width:400px;height:120px;background:#fff">We use cookies. <button>OK</button></div>`, "bar"],
+    ["a promo low on a page with a small drawing in it", `<h1>Acme</h1>${picture(900, 500)}<div id="promo" class="pin" style="right:20px;bottom:20px;width:300px;height:120px;background:#fc0">20% off</div>`, "promo"],
+    ["the same on a page that scrolls behind a drawing", `<canvas width="1600" height="900" style="position:absolute;left:0;top:0"></canvas>${MORE}${MORE}<div id="promo" class="pin" style="right:20px;bottom:20px;width:300px;height:120px;background:#fc0">20% off</div>`, "promo"],
     ["a chat bubble", `${PAGE}<div id="chat" class="pin" style="right:20px;bottom:20px;width:60px;height:60px;background:#0a0">Chat</div>`, "chat"],
     ["a box at the top, over the heading", `${HEAD}<h1 style="margin:90px 40px">Acme for teams</h1>${MORE}<div id="offer" class="pin" style="left:20px;top:70px;width:500px;height:200px;background:#fc0">20% off</div>`, "offer"],
     ["a menu of the whole screen moved off the page", `${PAGE}<div id="menu" class="all" style="background:#73e;transform:translateX(100%)"><a href="/a">Pricing</a></div>`, "menu"],
     ["one kept ready unseen", `${PAGE}<div id="ready" class="all" style="opacity:0"><p>Join our list</p></div>`, "ready"],
     ["a wall over slides, called as they are", `<div class="all slide" style="background:#a00"><h2>One</h2></div><div class="all slide" style="background:#0a0"><h2>Two</h2><p>Two</p></div><div id="wall" class="all" style="background:rgba(0,0,0,.5)"></div>`, "wall"],
+    ["a bar at the foot with words beside its button", `${PAGE}${footBar('20% off your first order <button>Shop now</button>')}`, "bar"],
+    ["one that offers the app, with a cross", `${PAGE}${footBar('<a href="/app">Open in the app</a><button aria-label="Close">×</button>')}`, "bar"],
+    ["one whose way out is a word", `${PAGE}${footBar('<a href="/list">Join our list</a><button>No thanks</button>')}`, "bar"],
+    ["one of buttons alone that asks about cookies", `${PAGE}${footBar("<button>Accept cookies</button><button>Settings</button>")}`, "bar"],
+    ["one whose button says a whole sentence", `${PAGE}${footBar("<button>Get 20% off your first order when you join our list today</button>")}`, "bar"],
+    ["three round buttons at the corner of a page that scrolls", `${PAGE}${keys(["one", "two", "three"])}`, "one, two, three"],
+    ["two buttons alone on a page that ends with the screen", `<h1>Acme</h1><p>For teams</p>${keys(["one", "two"])}`, "one, two"],
     ["a note over an app's own box", `<div id="app" class="all" style="overflow:auto">${TOP}${MORE}</div><div id="note" class="pin" style="right:20px;bottom:20px;width:300px;height:80px;background:#c00">We use cookies</div>`, "note"],
     ["a popup near the top, whose middle is over no line's middle, and a wall behind it that only blurs", `${LINES}${BLUR}${popup(NEAR_TOP)}`, "wall, popup"],
     ["the same in a component, over German", `${lines("Wir bauen Häuser für Familien")}${component(BLUR + popup("left:300px;top:60px;width:440px;height:360px", "Newsletter abonnieren <button>OK</button>"))}`, "wall, popup"],
@@ -134,6 +156,10 @@ const PINNED = {
     ["an app's box of glass over a wallpaper", `${picture(1600, 900)}<div id="app" class="all" style="overflow:auto;backdrop-filter:blur(20px)">${LINES}</div>`, ""],
     ["a side of a split screen beside pictures that are cut off", `<div id="side" class="pin" style="left:0;top:0;bottom:0;width:38%;background:#0b3d91"><h1>We build houses</h1></div><main style="margin-left:38%;overflow:hidden"><div style="width:3000px;transform:translateX(-900px);display:flex">${picture(500, 400).repeat(6)}</div></main>`, ""],
     ["a panel over a map of the whole screen", `${picture(1600, 900)}<div id="panel" class="pin" style="left:16px;top:16px;width:380px;height:600px;background:#fff">Search a place</div>`, ""],
+    ["a dial and a panel low over a game", `${MAP}${PANEL}${DIAL}`, ""],
+    ["a map's own notes and a scale at its foot, the map no box of its own", `<canvas width="1600" height="900" style="display:block"></canvas><div id="notes" class="pin" style="right:0;bottom:0;width:300px;height:30px">© The map's makers</div><div id="scale" class="pin" style="left:20px;bottom:30px;width:160px;height:24px">0 200 m</div>`, ""],
+    ["a panel beside a drawing with words on it", `<h1>Nets</h1>${picture(1600, 760)}<p style="position:absolute;left:800px;top:400px">14</p><div id="side" class="pin" style="left:12px;bottom:60px;width:170px;height:240px"><button>Mix</button><p>Faces: 14</p></div>`, ""],
+    ["panels in one layer over a map drawn in two, lines drawn over all of it, and pins on it", `${MAP}<div id="layer" style="position:fixed;inset:0;pointer-events:none">${ROADS}<div style="position:absolute;left:16px;top:16px;width:380px;height:300px;background:#fff"><h1>Trams now</h1></div><div style="position:absolute;right:16px;bottom:16px;width:300px;height:120px;background:#fff">234 on the road</div></div>`, ""],
     ["a button beside the menu, over a banner", `${picture(1600, 400)}${CALL}${MORE}`, ""],
     ["a button beside the menu, over the blank upper edge of large letters", `<h1 style="margin:44px 0 0;font:300px/1 sans-serif;white-space:nowrap">ACMEACME</h1>${CALL}${MORE}`, ""],
     ["a button beside the menu, over a search kept hidden", `<div style="position:absolute;left:0;top:20px;width:1600px;visibility:hidden">${"What are you looking for ".repeat(9)}</div>${CALL}${TOP}${MORE}`, ""],
@@ -150,6 +176,10 @@ const PINNED = {
     ["one in Japanese", foot("footer", "", '<a href="/p">プライバシー</a>・<a href="/c">Cookieの設定</a>・<a href="/t">利用規約</a> <button>上へ</button>'), ""],
     ["one that sets no cookies and has no button", foot("footer", "", 'We set no cookies. <a href="/a">Shop</a>'), ""],
     ["one of many links that speaks of cookies", foot("footer", "", `${["Shop", "Work", "Team", "Terms", "Help"].map((word) => `<a href="/x">${word}</a>`).join(" ")} We set no cookies. <button>Subscribe</button>`), ""],
+    ["the keys of a game, each pinned by itself", `<h1>The last page</h1><p>Jump from line to line</p>${keys(["left", "right", "jump", "run"])}`, ""],
+    ["the same keys in a component", `<h1>The last page</h1><p>Jump from line to line</p>${component(keys(["left", "right", "jump", "run"]))}`, ""],
+    ["a bar at the foot with the page's main button", `${PAGE}${footBar("<button>Cast off</button>")}`, ""],
+    ["one with the tabs of an app in a <div>, each a picture and a word", `${PAGE}${footBar(["Home", "Search", "You"].map((word) => `<a href="/x">${picture(20, 20)}${word}</a>`).join(" "))}`, ""],
     ["a tab bar in a <nav> called has-cookiebar", foot("nav", "has-cookiebar", '<a href="/a">Home</a> <button>Search</button>'), ""],
   ],
 };
@@ -199,6 +229,47 @@ test("a page kept from scrolling is let go under a wall, a dialog of the browser
     }
     assert.deepEqual(wrong, []);
   });
+});
+
+// A turn of the wheel goes to what stands under the pointer: on a page that is a
+// map it zooms, in a scene it moves along, and over a table in a box of its own it
+// scrolls that table, which the first screen then shows from its middle.
+test("the walk turns the wheel over no drawing, frame or list, and not at all on a page that ends with the screen, and still goes down a page they fill", { skip: noBrowser }, async (t) => {
+  const count = '<script>window.turns = 0; window.deepest = 0; for (const el of document.querySelectorAll("canvas, #list")) el.addEventListener("wheel", () => turns++); addEventListener("scroll", () => { deepest = Math.max(deepest, scrollY); });</script>';
+  const table = (width) => `<div id="list" style="margin:0 auto;width:${width}px;height:800px;overflow:auto;background:#eee">${"<p>Row</p>".repeat(200)}</div>`;
+  await withTab(t, async ({ cdp, ask, show }) => {
+    for (const [what, body, goesTo] of [
+      ["a map that is the whole page", '<canvas style="display:block;width:100vw;height:100vh"></canvas>', 0],
+      ["a map that fills each screen of a long page", '<canvas style="display:block;width:100%;height:4000px"></canvas>', 3100],
+      ["a table in the middle of a long page", `${table(900)}${TOP}${MORE}`, 2500],
+      ["one as wide as the page", `${table(1600)}${TOP}${MORE}`, 2500],
+    ]) {
+      await show(page(`${body}${count}`));
+      await walk(cdp);
+      const { scrollY, height } = await metrics(cdp);
+      assert.deepEqual([await ask("turns"), await ask('(document.querySelector("#list") || {}).scrollTop || 0'), scrollY], [0, 0, 0], what);
+      assert.ok((await ask("deepest")) >= Math.min(goesTo, height - 900) - 2, `${what}: down to ${await ask("deepest")} of ${height}`);
+    }
+  });
+});
+
+// A map or a figure in 3D comes last of all, for seconds where the machine has no
+// graphics chip: its words and its data are there, and the screen is still empty.
+test("the first screen of a page that is a scene has it once it is drawn, with the panels its app pins over it", { skip: noBrowser }, async (t) => {
+  const html = page(`<canvas id="scene" width="1600" height="900" style="display:block;width:100vw;height:100vh;background:#dfe8d8"></canvas><header style="position:absolute;left:0;top:0">${LOGO}</header>
+    <div id="panel" class="pin" style="left:20px;top:200px;width:300px;height:500px;background:rgb(124,58,237);color:#fff"><h2>Roads</h2><button>Mix</button></div>
+    <script>setTimeout(() => { const on = document.querySelector("#scene").getContext("2d"); for (let i = 0; i < 16; i++) { on.fillStyle = i % 2 ? "rgb(200,0,0)" : "rgb(0,0,200)"; on.fillRect(i * 100, 0, 100, 900); } }, 12000)</script>`);
+  const { server, origin } = await serve((req, res) => (req.url === "/" ? res.writeHead(200, { "content-type": "text/html; charset=utf-8" }).end(html) : res.writeHead(404).end()));
+  const parent = fs.mkdtempSync(path.join(path.resolve(os.tmpdir()), "easybrandkit-out-"));
+  t.after(() => {
+    server.close();
+    fs.rmSync(parent, { recursive: true, force: true });
+  });
+  const { kit } = await makeKit(`${origin}/`, { dir: path.join(parent, "kit"), stores: false });
+  const screen = readPng(path.join(parent, "kit", "screen-01.png"));
+  // At 2x: two strips of the scene, and the panel over it.
+  assert.deepEqual([[1700, 1200], [1900, 1200], [100, 1200]].map(([x, y]) => screen.pixel(x, y).join()), ["0,0,200", "200,0,0", "124,58,237"]);
+  assert.ok(kit.text.headings.some((heading) => heading.text === "Roads"), JSON.stringify(kit.text.headings));
 });
 
 test("a page of one screen under a wall of another color has its own ground and colors", { skip: noBrowser }, async (t) => {

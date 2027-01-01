@@ -1731,6 +1731,27 @@ function decodePng(png) {
   return { width, height, pixel: (x, y) => pixels.subarray(y * stride + x * channels, y * stride + x * channels + 3) };
 }
 
+// How much of a picture, from 0 to 1, is the color most of it has: 1 for one that
+// cannot be read.
+function oneColor(png) {
+  let image;
+  try {
+    image = decodePng(png);
+  } catch {
+    return 1;
+  }
+  if (!image) return 1;
+  const counts = new Map();
+  for (let y = 0; y < image.height; y++) {
+    for (let x = 0; x < image.width; x++) {
+      const [r, g, b] = image.pixel(x, y);
+      const color = ((r >> 3) << 10) | ((g >> 3) << 5) | (b >> 3);
+      counts.set(color, (counts.get(color) || 0) + 1);
+    }
+  }
+  return Math.max(...counts.values()) / (image.width * image.height);
+}
+
 // Whether a cut shows nothing but its ground, a color or one that runs into
 // another: what stood there had faded out for the next of a row, or is as white
 // as the page. A drawing of any kind has edges, where the color a few pixels on
@@ -1828,4 +1849,4 @@ function groundOf(png, band, sides = { top: true, right: true, bottom: true, lef
   return { hex: "#" + middle.map((v) => v.toString(16).padStart(2, "0")).join(""), solid: near >= samples.length * 0.9 };
 }
 
-module.exports = { STYLES, findLogos, readSnapshot, noteHeader, headerAway, putHeaderBack, captureLogos, saveVector, readWords, brandLink, brandTokens, tagPng, logoInk, isBlank, groundOf, CHALLENGE_TITLE, LOADED };
+module.exports = { STYLES, findLogos, readSnapshot, noteHeader, headerAway, putHeaderBack, captureLogos, saveVector, readWords, brandLink, brandTokens, tagPng, logoInk, isBlank, oneColor, groundOf, CHALLENGE_TITLE, LOADED };

@@ -49,44 +49,84 @@ function wheel(cdp, x, y, deltaY) {
   return cdp.send("Input.dispatchMouseEvent", { type: "mouseWheel", x, y, deltaX: 0, deltaY });
 }
 
-// Back to the top in one turn of the wheel, from the left edge and, where the
-// page is not there then, from its middle: an app's list at the left edge has a
-// scroller of its own, which took the turn, and the page stood at its end while
-// its logo and its first words were looked for. A page that neither turn
-// brings there is sent there.
+// The places across the screen, of its left edge, its middle and its right edge,
+// at which a turn of the wheel goes to the page itself. Not where a thing stands
+// that takes it: a map or a scene zooms by it, and a list, a table in a box of its
+// own or a page within the page scrolls. Turned over them as the page was walked,
+// a globe came out as a blur of one sea, and a table without its first rows.
+const WHEEL_PLACES = `(() => {
+  const y = innerHeight / 2;
+  const free = (x) => {
+    let el = document.elementFromPoint(x, y);
+    for (let inner = el; inner && inner.shadowRoot; ) {
+      inner = inner.shadowRoot.elementFromPoint(x, y);
+      if (!inner || inner === el) break;
+      el = inner;
+    }
+    for (; el && el !== document.body && el !== document.documentElement; el = el.parentElement || el.getRootNode().host) {
+      if (/^(?:canvas|iframe|object|embed|frame)$/i.test(el.tagName)) return false;
+      const style = getComputedStyle(el);
+      if (style.touchAction === "none" || (el.scrollHeight > el.clientHeight + 1 && /^(?:auto|scroll)$/.test(style.overflowY))) return false;
+    }
+    return true;
+  };
+  return [8, Math.floor(innerWidth / 2), document.documentElement.clientWidth - 9].filter(free);
+})()`;
+async function wheelPlaces(cdp, width) {
+  const { result } = await inOwnWorld(cdp, (contextId) => cdp.send("Runtime.evaluate", { contextId, expression: WHEEL_PLACES, returnByValue: true }, 5_000)).catch(() => ({}));
+  const found = result && Array.isArray(result.value) ? result.value : [];
+  return found.slice(0, 3).filter((x) => typeof x === "number" && x >= 0 && x < width);
+}
+
+function scrollTo(cdp, top) {
+  return cdp.send("Runtime.evaluate", { expression: `window.scrollTo({ top: ${Math.round(top)}, left: 0, behavior: 'instant' })` }).catch(() => {});
+}
+
+// Back to the top in one turn of the wheel, from the left edge where it can be
+// and, where the page is not there then, from the next such place: an app's list
+// at the left edge has a scroller of its own, which took the turn, and the page
+// stood at its end while its logo and its first words were looked for. A page
+// that neither turn brings there is sent there.
 async function toTop(cdp, { width, height, viewportHeight }) {
-  for (const x of [8, Math.floor(width / 2)]) {
+  for (const x of (await wheelPlaces(cdp, width)).slice(0, 2)) {
     await wheel(cdp, x, Math.floor(viewportHeight / 2), -(height + viewportHeight));
     await sleep(600);
     if ((await metrics(cdp)).scrollY <= 0) return;
   }
-  await cdp.send("Runtime.evaluate", { expression: "window.scrollTo({ top: 0, left: 0, behavior: 'instant' })" }).catch(() => {});
+  await scrollTo(cdp, 0);
   await sleep(600);
 }
 
 // Wheel down a screen at a time until the bottom, re-reading the height so
-// lazily loaded content extends the walk. If the page does not move (the
-// pointer sits on an inner scroller), retry once from the left edge. Then
-// back to the top.
+// lazily loaded content extends the walk. Where no place on the screen takes
+// the turn to the page (see WHEEL_PLACES), or the page does not move by it, a
+// script scrolls it. Then back to the top. A page that ends with the screen gets
+// no turn at all, only the same time: the one back to its top zoomed into the
+// map or the scene such a page is.
 async function walk(cdp) {
   let m = await metrics(cdp);
   const step = Math.max(200, Math.floor(m.viewportHeight * 0.8));
   const midY = Math.floor(m.viewportHeight / 2);
+  let walked = m.scrollY > 0;
   for (let i = 0; i < 80 && timeLeft() > 20_000; i++) {
     if (m.scrollY + m.viewportHeight >= m.height - 2) break;
+    walked = true;
     const before = m.scrollY;
-    await wheel(cdp, Math.floor(m.width / 2), midY, step);
-    await sleep(STEP_PAUSE_MS);
-    m = await metrics(cdp);
-    if (m.scrollY === before) {
-      await wheel(cdp, 8, midY, step);
+    const [x] = await wheelPlaces(cdp, m.width);
+    if (x !== undefined) {
+      await wheel(cdp, x, midY, step);
       await sleep(STEP_PAUSE_MS);
       m = await metrics(cdp);
-      if (m.scrollY === before) break;
+      if (m.scrollY !== before) continue;
     }
+    await scrollTo(cdp, before + step);
+    await sleep(STEP_PAUSE_MS);
+    m = await metrics(cdp);
+    if (m.scrollY === before) break;
   }
   await sleep(800);
-  await toTop(cdp, m);
+  if (walked) await toTop(cdp, m);
+  else await sleep(600);
 }
 
 // A single-page app can show a bare loading screen for a long time (25 s on
@@ -127,6 +167,8 @@ function isPageChrome([x, y, width, height], viewportWidth, viewportHeight) {
 // What a snapshot's elements are to have of their styles for overlaysOf.
 const OVERLAY_STYLES = ["position", "z-index", "opacity", "background-color", "background-image", "backdrop-filter", "overflow-x", "overflow-y", "visibility"];
 const DRAWN = new Set(["#text", "IMG", "svg", "VIDEO", "CANVAS"]);
+// Of these the ones a program draws, which can be seen through where nothing is drawn.
+const DRAWINGS = new Set(["svg", "CANVAS"]);
 const OWN_BARS = new Set(["HEADER", "NAV", "FOOTER"]);
 // How many of the page's words and pictures a box that fills the screen can lie
 // over and still be the page itself: a loader left under it.
@@ -139,6 +181,10 @@ const TOP_PART = 0.15;
 // one, and how many such looks one page gets: a page can have any number.
 const PIECES_MOST = 500;
 const LOOKS_MOST = 20_000_000;
+// How much of the screen a drawing fills on a page that is that drawing.
+const STAGE = 0.75;
+// How many buttons pinned side by side are the keys of an app.
+const KEYS_LEAST = 3;
 
 // Whether an element blurs or dims what is under it by a filter of its own, as
 // a sheet of glass does. A blur of 0 px does nothing.
@@ -290,6 +336,34 @@ function asksAboutCookies(bar, { parents, names, textOf, attributesOf, shown }) 
   return speaks && buttons > 0 && links <= LINKS_FEW;
 }
 
+// A bar at the screen's foot and as wide as it, that holds buttons and links alone,
+// each of a few words: the tabs of an app or the button a page is made for, as
+// "Start" or "Add to cart". Not one that says more than they do, as an offer and a
+// notice do, nor one that can be closed, as "Open in the app" can.
+const FOOT_WORDS = 30;
+const FOOT_SHARE = 0.2;
+const CLOSES = /^\s*(?:[×✕✖╳⨯]|x|close|dismiss|no,? thanks|not now|later)\s*$/iu;
+function isFootBar(bar, [x, y, w, h], { parents, names, textOf, attributesOf, shown }, viewportWidth, viewportHeight) {
+  if (w < viewportWidth * 0.9 || h > viewportHeight * FOOT_SHARE || x > viewportWidth * 0.1 || Math.abs(y + h - viewportHeight) > A_FEW_PIXELS) return false;
+  const last = Math.min(parents.length, bar + BAR_NODES);
+  const inside = new Map([[bar, -1]]);
+  const words = new Map();
+  for (let n = bar + 1; n < last && parents[n] >= bar; n++) {
+    const holder = inside.has(parents[n]) ? inside.get(parents[n]) : -1;
+    const attributes = attributesOf(n);
+    const control = holder >= 0 ? holder : isButton(names[n], attributes) || names[n] === "A" ? n : -1;
+    inside.set(n, control);
+    if (!shown(n)) continue;
+    if (control === n && CLOSES.test(attributes["aria-label"] || attributes.title || "")) return false;
+    const text = names[n] === "#text" ? textOf(n).replace(/\s+/g, " ").trim() : "";
+    if (!/[\p{L}\p{N}×✕✖╳⨯]/u.test(text)) continue;
+    if (control < 0) return false;
+    words.set(control, `${words.get(control) || ""} ${text}`.trim());
+  }
+  const said = [...words.values()];
+  return said.some((one) => /\p{L}{2}/u.test(one)) && said.every((one) => one.length <= FOOT_WORDS && !CLOSES.test(one) && !COOKIES.test(one));
+}
+
 // The pinned boxes of a snapshot, by the place of their nodes, with what each
 // draws, and what the page draws on the first screen outside of them, under.
 // Nothing that nobody sees is among it, as a link for screen readers or a menu
@@ -330,7 +404,7 @@ function pinnedOf(doc, strings, styleOf, screen) {
   const thingOf = (node, i, bounds) => {
     const picture = names[node] !== "#text";
     const boxes = ((!picture && linesOf.get(i)) || [bounds]).map((box) => common(box, windowOf(node))).filter(hasSize);
-    return boxes.length ? { boxes, extent: around(boxes), picture, large: picture && isLarge(boxes[0], screen), paint: paints[i] || 0 } : null;
+    return boxes.length ? { boxes, extent: around(boxes), picture, drawing: DRAWINGS.has(names[node]), large: picture && isLarge(boxes[0], screen), paint: paints[i] || 0 } : null;
   };
   const under = [];
   doc.layout.nodeIndex.forEach((node, i) => {
@@ -351,7 +425,9 @@ function pinnedOf(doc, strings, styleOf, screen) {
       if (shown && of && of.pieces.length <= PIECES_MOST) {
         const seen = common([x, y, w, h], windowOf(node));
         const solid = drawn ? 1 : solidity(styleOf(i, 3), styleOf(i, 4), styleOf(i, 5)) * Number(styleOf(i, 2) || 1);
-        if (solid && hasSize(seen)) of.pieces.push({ at: seen, paint: paints[i] || 0, solid, glass: !drawn && isGlass(styleOf(i, 5)) });
+        // The lines an app draws over all of its map, in the box of its panels.
+        const lines = DRAWINGS.has(names[node]) && !pinned.has(node);
+        if (solid && hasSize(seen)) of.pieces.push({ at: seen, paint: paints[i] || 0, solid, glass: !drawn && isGlass(styleOf(i, 5)), lines });
       }
     }
     // A fixed box of no size still shows what overflows it: a shop's cookie
@@ -368,11 +444,12 @@ function pinnedOf(doc, strings, styleOf, screen) {
 }
 
 // The ground of the whole of a box, its own or that of a box in it: how solid it
-// is, and from which place in the order of painting on.
+// is, and from which place in the order of painting on. A drawing in it is none, as
+// it can be seen through.
 function groundOf([x, y, w, h], pieces) {
   let ground = null;
-  for (const { at: [px, py, pw, ph], paint, solid, glass } of pieces) {
-    if (px > x + 2 || py > y + 2 || px + pw < x + w - 2 || py + ph < y + h - 2) continue;
+  for (const { at: [px, py, pw, ph], paint, solid, glass, lines } of pieces) {
+    if (lines || px > x + 2 || py > y + 2 || px + pw < x + w - 2 || py + ph < y + h - 2) continue;
     if (!ground || solid > ground.solid) ground = { solid, paint, glass };
   }
   return ground;
@@ -392,7 +469,12 @@ const isGlassHeader = ({ ground, pieces }, viewportHeight) => !(ground && ground
 // rest slides over it, a side of a split screen, a button beside the menu or a
 // background. Over a wall that dims the page, a box taller than a header is what
 // the wall was put up for, whatever is under it. Lower on the screen a smaller
-// box is an overlay.
+// box is an overlay, but on a page that is one drawing, as a map, a game or an
+// editor is: it ends with the screen, and a drawing fills most of that. What such
+// an app pins over it, a panel, a dial, a scale or a layer that holds all of them, is
+// its own, but for what asks about cookies. So are three or more buttons pinned side by
+// side on a page that ends with the screen, as the keys of a game on a phone, and the
+// bar of buttons at the foot of any page (see isFootBar()).
 function overlaysOf(doc, strings, styleOf, viewportWidth, viewportHeight) {
   const screen = [0, 0, viewportWidth, viewportHeight];
   const overlays = new Set();
@@ -401,6 +483,7 @@ function overlaysOf(doc, strings, styleOf, viewportWidth, viewportHeight) {
   let asked = 0;
   const asks = (node) => asked++ < BARS_MOST && asksAboutCookies(node, read);
   const told = [];
+  const ends = doc.contentHeight <= viewportHeight + A_FEW_PIXELS;
   for (const [node, box] of pinned) {
     const { bounds, held, drawn } = box;
     box.at = bounds[2] > 0 && bounds[3] > 0 ? bounds : held ? [held[0], held[1], held[2] - held[0], held[3] - held[1]] : null;
@@ -410,13 +493,14 @@ function overlaysOf(doc, strings, styleOf, viewportWidth, viewportHeight) {
     // A box around a dialog alone is that dialog, and one nobody sees is kept
     // ready for later.
     if (unseenAbove(node) || dialogAbove(node) || saysConsent(attributesOf(node)) || (box.things && box.dialog === box.things) || (ownBar && y + h / 2 > viewportHeight / 2 && asks(node))) overlays.add(node);
-    else if (ownBar || isPageChrome(box.at, viewportWidth, viewportHeight)) for (const one of drawn) under.push(one);
+    else if (ownBar || isPageChrome(box.at, viewportWidth, viewportHeight) || isFootBar(node, box.at, read, viewportWidth, viewportHeight)) for (const one of drawn) under.push(one);
     else {
       overlays.add(node);
       box.seen = common(box.at, screen);
       box.large = isLarge(box.seen, screen);
       box.ground = groundOf(box.seen, box.pieces);
-      if (box.large || (hasSize(box.seen) && y < viewportHeight * TOP_PART)) told.push([node, box]);
+      box.low = !box.large && y >= viewportHeight * TOP_PART;
+      if (box.large || (hasSize(box.seen) && (!box.low || ends))) told.push([node, box]);
     }
   }
   // From the lowest up, each on the page as those before it left it. One in an
@@ -431,12 +515,20 @@ function overlaysOf(doc, strings, styleOf, viewportWidth, viewportHeight) {
     const [first] = (attributesOf(node).class || "").trim().split(/\s+/);
     return first || /^(?:SECTION|ARTICLE|LI)$/.test(names[node]) ? `${parents[node]} ${names[node]} ${first}` : "";
   };
+  const fills = (extent) => hasSize(common(extent, screen)) && common(extent, screen).slice(2).reduce((w, h) => w * h) >= STAGE * viewportWidth * viewportHeight;
+  const onStage = () => ends && under.some(({ drawing, extent }) => drawing && fills(extent));
+  const keys = new Map();
+  for (const [node] of ends ? told : []) if (isButton(names[node], attributesOf(node))) keys.set(parents[node], (keys.get(parents[node]) || 0) + 1);
+  const isKey = (node) => keys.get(parents[node]) >= KEYS_LEAST && isButton(names[node], attributesOf(node));
   const own = new Set();
   let looks = 0;
   let walled = false;
   for (const [node, box] of told.slice(0, MANY_OVERLAYS)) {
     const { seen, drawn, pieces, ground, large } = box;
     if (overlayAbove(node) || (walled && !large && seen[3] > viewportHeight * TOP_PART)) continue;
+    // A wall put up over the drawing has a ground, and what stands on it comes after it.
+    const panel = !walled && !(large && ground) && (onStage() || isKey(node));
+    if (panel ? !large && asks(node) : box.low) continue;
     const dims = Boolean(ground) && ground.solid < 1;
     const few = large && !dims ? A_FEW : 0;
     const whole = ground ? [{ at: seen, paint: ground.paint }] : pieces.length > PIECES_MOST ? [{ at: seen, paint: Infinity }] : pieces;
@@ -451,7 +543,7 @@ function overlaysOf(doc, strings, styleOf, viewportWidth, viewportHeight) {
       return whole.some(({ at, paint }) => thing.paint < paint && reachesOver(at, thing, viewportHeight));
     };
     let covered = 0;
-    if (isGlassHeader(box, viewportHeight) ? asks(node) : dims || !own.has(kindOf(node))) {
+    if (!panel && (isGlassHeader(box, viewportHeight) ? asks(node) : dims || !own.has(kindOf(node)))) {
       for (const thing of under) {
         if (covers(thing)) covered++;
         if (covered > few || looks > LOOKS_MOST) break;

@@ -28,9 +28,9 @@
 
 const fs = require("fs");
 const path = require("path");
-const { launch, openPage, navigate, triedSoFar, triedNotes, refusedNotes, proxyNotes, lostSheets, sheetLostUnder, lostSheetNotes, sheetLostFailure, lostPictures, pictureLostUnder, lostPictureNotes, pictureLostFailure, lostScripts, lostScriptNotes, markRead, takeMove, pageFailed, noKit } = require("./chrome");
+const { launch, openPage, navigate, triedSoFar, triedNotes, refusedNotes, proxyNotes, lostSheets, sheetLostUnder, lostSheetNotes, sheetLostFailure, lostPictures, pictureLostUnder, lostPictureNotes, pictureLostFailure, lostScripts, lostScriptNotes, markRead, takeMove, inOwnWorld, pageFailed, noKit } = require("./chrome");
 const { metrics, walk, waitForContent, hideOverlays, freeScroll, resetPictureWait, capture } = require("./page");
-const { findLogos, captureLogos, readWords, noteHeader, headerAway, putHeaderBack } = require("./logos");
+const { findLogos, captureLogos, readWords, noteHeader, headerAway, putHeaderBack, oneColor } = require("./logos");
 const { renderCard } = require("./card");
 const { brandYml } = require("./brandyml");
 const { readFactPages, writeFacts } = require("./facts");
@@ -228,17 +228,63 @@ function withLogoColor(colors, logos) {
   return list.slice(0, 8);
 }
 
+// The part of the first screen a scene takes, [left, top, width, height], where that
+// is half of it or more: its largest canvas, shown or still kept hidden, in the page
+// or in an element of its own kind.
+const SCENE = `(() => {
+  const canvases = [...document.querySelectorAll("canvas")];
+  for (const el of document.querySelectorAll("*")) if (el.shadowRoot) canvases.push(...el.shadowRoot.querySelectorAll("canvas"));
+  const parts = canvases.map((el) => {
+    const r = el.getBoundingClientRect();
+    const [left, top] = [Math.max(r.left, 0), Math.max(r.top, 0)];
+    return [left, top, Math.max(0, Math.min(r.right, innerWidth) - left), Math.max(0, Math.min(r.bottom, innerHeight) - top)];
+  });
+  const [most] = parts.sort((a, b) => b[2] * b[3] - a[2] * a[3]);
+  return most && most[2] * most[3] >= innerWidth * innerHeight * 0.5 ? most : null;
+})()`;
+
+// Waits for a scene, a map, a figure in 3D or a game say, that the first screen
+// is. It comes last of all: its data is there and the machine still makes its
+// first frame, for seconds where it has no graphics chip, and meanwhile the screen
+// is empty. So the page is given SCENE_MS from when it opened, and SCENE_MOST_MS at
+// most while a small picture of it is slow to come, as one is that has to wait for
+// the scene, or is next to all one color. One that does not come at all is left to
+// the picture itself, which has longer.
+const SCENE_MS = 10_000;
+const SCENE_MOST_MS = 16_000;
+const SCENE_QUICK_MS = 400;
+const SCENE_PLAIN = 0.9;
+async function waitForScene(cdp, opened) {
+  const { result } = await inOwnWorld(cdp, (contextId) => cdp.send("Runtime.evaluate", { contextId, expression: SCENE, returnByValue: true }, 5_000)).catch(() => ({}));
+  const part = result && result.value;
+  if (!Array.isArray(part) || part.length !== 4 || !part.every((n) => Number.isFinite(n) && n >= 0) || !(part[2] >= 1 && part[3] >= 1)) return;
+  const { scrollY } = await metrics(cdp);
+  const clip = { x: part[0], y: part[1] + scrollY, width: part[2], height: part[3], scale: Math.min(1, 80 / part[2]) };
+  for (let quick = 0; quick < 2 || Date.now() - opened < SCENE_MS; ) {
+    const at = Date.now();
+    if (at - opened >= SCENE_MOST_MS || timeLeft() <= 45_000) return;
+    const shot = await cdp.send("Page.captureScreenshot", { format: "png", clip }, 30_000).catch(() => null);
+    if (!shot) return;
+    const took = Date.now() - at;
+    quick = took <= SCENE_QUICK_MS && oneColor(Buffer.from(shot.data || "", "base64")) < SCENE_PLAIN ? quick + 1 : 0;
+    await sleep(Math.max(0, SCENE_QUICK_MS - took));
+  }
+}
+
 // The first screen at 2x, without what hideOverlays tells floats over it,
 // as a cookie bar, a chat bubble or a promo box. header: the page's header
 // was gone after the walk, so it can be again (see logos.js noteHeader).
 // marks: the header's, by the browser's number of each, as what holds one is
-// no overlay.
-async function captureFirstScreen(cdp, dir, { header = false, marks = [] } = {}) {
+// no overlay. opened: when the page was. A scene is waited for once more after
+// the overlays are gone, as one can have stood under a wall.
+async function captureFirstScreen(cdp, dir, { header = false, marks = [], opened = Date.now() } = {}) {
   await cdp.send("Runtime.evaluate", { expression: "window.scrollTo({ top: 0, left: 0, behavior: 'instant' })" }).catch(() => {});
   await sleep(600);
   if (header) await putHeaderBack(cdp);
+  await waitForScene(cdp, opened);
   const m = await metrics(cdp);
   await hideOverlays(cdp, m.width, m.viewportHeight, marks);
+  await waitForScene(cdp, Date.now() - SCENE_MS);
   const shot = await capture(cdp, 0, 0, m.width, m.viewportHeight, 2, false);
   const png = Buffer.from(shot.data || "", "base64");
   if (png.length < 24) return [];
@@ -323,6 +369,7 @@ async function readPage(url, dir, log, { alsoNamed = "", facts = false, deeper =
       log(`Opening ${url}`);
       pageUrl = await navigate(cdp, url);
     }
+    const opened = Date.now();
     refuseMove(cdp, url);
     // An error page is not waited for or walked. A bot check can come with
     // an error status too, and is read like any page: it may let the browser
@@ -400,7 +447,7 @@ async function readPage(url, dir, log, { alsoNamed = "", facts = false, deeper =
       throw pageFailed(`${pageUrl} still shows no content after 30 s, so nothing was read. Try again once this computer is less busy, or check the page in a browser.`, "still shows no content after 30 s");
     }
     log("Taking the first screen");
-    const screenshots = await captureFirstScreen(cdp, dir, { header, marks: found.marks.filter((mark) => mark.where === "header").map((mark) => mark.backendNodeId) });
+    const screenshots = await captureFirstScreen(cdp, dir, { header, marks: found.marks.filter((mark) => mark.where === "header").map((mark) => mark.backendNodeId), opened });
     refuseOtherPage(cdp, url, pageUrl, "");
     // A style sheet of the page whose connection was closed under the
     // browser leaves the page without the fonts and colors it sets, which no
