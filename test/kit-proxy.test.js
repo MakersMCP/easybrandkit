@@ -1920,7 +1920,7 @@ test("the kit's check that the browser sends its requests through the kit's prox
   for (const [navigate, ended, asks] of [
     [["net::ERR_NAME_NOT_RESOLVED"], notThrough, [1]],
     [["net::ERR_EMPTY_RESPONSE"], notThrough, [1]],
-    [["net::ERR_CONNECTION_RESET"], notThrough, [1]],
+    ...(process.platform === "darwin" ? [] : [[["net::ERR_CONNECTION_RESET"], notThrough, [1]]]),
     [[0, "net::ERR_ABORTED"], ownPast, [1, 2]],
     [[0, 0, 0, "net::ERR_CONNECTION_REFUSED"], ownPast, [1, 2, 3, 4]],
   ]) {

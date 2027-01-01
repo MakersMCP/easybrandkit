@@ -1280,9 +1280,10 @@ const plainWords = (text) => String(text || "").replace(/[\u0000-\u001f\u007f-\u
 // ended with the fourth. With such an answer the navigation the kit asked
 // for is over, whatever Chrome tried by itself before it answered. An
 // address whose own server ends the connection during its handshake gets
-// the first too, and on Windows the fifth. The start check (throughProxy)
-// and navigate ask once more on these.
-const CLOSED_UNDER = new Set(["net::ERR_CONNECTION_CLOSED", "net::ERR_SOCKET_NOT_CONNECTED", "net::ERR_CERT_VERIFIER_CHANGED", "net::ERR_NETWORK_CHANGED", "net::ERR_CONNECTION_ABORTED"]);
+// the first too, on Windows the fifth, and on macOS the sixth, a word that stays
+// the site's own on Linux. The start check (throughProxy) and navigate ask once
+// more on these.
+const CLOSED_UNDER = new Set(["net::ERR_CONNECTION_CLOSED", "net::ERR_SOCKET_NOT_CONNECTED", "net::ERR_CERT_VERIFIER_CHANGED", "net::ERR_NETWORK_CHANGED", "net::ERR_CONNECTION_ABORTED", ...(process.platform === "darwin" ? ["net::ERR_CONNECTION_RESET"] : [])]);
 
 // The browser sends its requests through the kit's proxy, as it is started
 // to (see launch): asked before any page is opened, in a tab of its own,
@@ -2914,4 +2915,4 @@ async function inOwnWorld(cdp, use) {
   }
 }
 
-module.exports = { TEMP_ROOM, TEMP_MOST, tempRefused, tempOf, socketFolder, findChrome, launch, killBrowsers, removeTemps, crashHandlerOf, pipeOf, browserWait, openPage, signInsOf, navigate, triedSoFar, triedNotes, refusedNotes, proxyNotes, lostSheets, sheetLostUnder, lostSheetNotes, sheetLostFailure, lostPictures, pictureLostUnder, lostPictureNotes, pictureLostFailure, lostScripts, lostScriptNotes, lostForFacts, markRead, keptOut, takeMove, holdDocuments, inOwnWorld, pageFailed, noKit, busPath, HANDLERS, STAND_INS };
+module.exports = { CLOSED_UNDER, TEMP_ROOM, TEMP_MOST, tempRefused, tempOf, socketFolder, findChrome, launch, killBrowsers, removeTemps, crashHandlerOf, pipeOf, browserWait, openPage, signInsOf, navigate, triedSoFar, triedNotes, refusedNotes, proxyNotes, lostSheets, sheetLostUnder, lostSheetNotes, sheetLostFailure, lostPictures, pictureLostUnder, lostPictureNotes, pictureLostFailure, lostScripts, lostScriptNotes, lostForFacts, markRead, keptOut, takeMove, holdDocuments, inOwnWorld, pageFailed, noKit, busPath, HANDLERS, STAND_INS };

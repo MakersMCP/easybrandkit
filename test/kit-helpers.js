@@ -399,9 +399,9 @@ const openssl = spawnSync("openssl", ["version"], { encoding: "utf8" }).status =
 // What the browser answers for an address whose connection was closed under
 // it before anything came, by the browser itself: as it builds its
 // certificate verifier anew, or as an address of the machine changes; or by
-// the site in its handshake, which on Windows is the last of them (see
-// CLOSED_UNDER in chrome.js).
-const CLOSED_UNDER = ["net::ERR_CONNECTION_CLOSED", "net::ERR_SOCKET_NOT_CONNECTED", "net::ERR_CERT_VERIFIER_CHANGED", "net::ERR_NETWORK_CHANGED", "net::ERR_CONNECTION_ABORTED"];
+// the site in its handshake, which on Windows is the fifth of them and on macOS
+// the sixth (see CLOSED_UNDER in chrome.js).
+const CLOSED_UNDER = ["net::ERR_CONNECTION_CLOSED", "net::ERR_SOCKET_NOT_CONNECTED", "net::ERR_CERT_VERIFIER_CHANGED", "net::ERR_NETWORK_CHANGED", "net::ERR_CONNECTION_ABORTED", ...(process.platform === "darwin" ? ["net::ERR_CONNECTION_RESET"] : [])];
 
 // A turn of the event loop, in which navigate goes on with what it was
 // answered or told.

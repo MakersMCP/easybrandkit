@@ -1258,7 +1258,7 @@ test("a page is not asked for once more where the run's rule refused it or a hop
   for (const [errorText, said] of [
     ["net::ERR_EMPTY_RESPONSE", "net::ERR_CONNECTION_REFUSED"],
     ["net::ERR_TUNNEL_CONNECTION_FAILED", "net::ERR_CONNECTION_REFUSED"],
-    ["net::ERR_CONNECTION_RESET", "net::ERR_CONNECTION_RESET"],
+    ...(process.platform === "darwin" ? [] : [["net::ERR_CONNECTION_RESET", "net::ERR_CONNECTION_RESET"]]),
     ["net::ERR_CONNECTION_REFUSED", "net::ERR_CONNECTION_REFUSED"],
     ["net::ERR_NAME_NOT_RESOLVED", "net::ERR_NAME_NOT_RESOLVED"],
     ["net::ERR_CERT_AUTHORITY_INVALID", "net::ERR_CERT_AUTHORITY_INVALID"],

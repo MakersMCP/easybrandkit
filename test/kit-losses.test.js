@@ -47,6 +47,21 @@ const noBrowser = noBrowserHere();
 // told first. One lost in another way is named in the notes, each once, the
 // first three by address. Those of a page the tab has left say nothing of
 // the page it shows.
+// Chrome on macOS 15 answered a page whose site closed the connection in its TLS
+// handshake with net::ERR_CONNECTION_RESET, which on Linux is the site's own
+// reset: such a page was not asked for again there.
+test("a reset is one of the words of a connection closed under a page on macOS and on no other system", () => {
+  const chrome = path.join(__dirname, "..", "skills", "easybrandkit", "scripts", "lib", "chrome.js");
+  const words = (platform) => {
+    const r = spawnSync(process.execPath, ["-e", `Object.defineProperty(process, "platform", { value: ${JSON.stringify(platform)} }); console.log(JSON.stringify([...require(${JSON.stringify(chrome)}).CLOSED_UNDER]));`], { encoding: "utf8" });
+    assert.equal(r.status, 0, r.stderr);
+    return JSON.parse(r.stdout);
+  };
+  const RESET = "net::ERR_CONNECTION_RESET";
+  const five = CLOSED_UNDER.filter((word) => word !== RESET);
+  assert.deepEqual(["linux", "win32", "darwin"].map(words), [five, five, [...five, RESET]]);
+});
+
 test("a style sheet the browser lost as its connection was closed under it stops the run, one lost in another way is named in the notes, and those of a page the tab left say nothing", () => {
   const { lostSheets, sheetLostUnder, lostSheetNotes } = require("../skills/easybrandkit/scripts/lib/chrome");
   const page = "https://acme.example/";
@@ -55,12 +70,12 @@ test("a style sheet the browser lost as its connection was closed under it stops
     sheetsFailed: [
       { sheet: "https://acme.example/before.css", document: "before", error: "net::ERR_CONNECTION_CLOSED" },
       { sheet: "https://cdn.acme.example/b.css", document: "page", error: "net::ERR_EMPTY_RESPONSE" },
-      { sheet: "https://acme.example/a.css", document: "page", error: "net::ERR_CONNECTION_RESET" },
+      { sheet: "https://acme.example/a.css", document: "page", error: "net::ERR_CONNECTION_REFUSED" },
     ],
   };
   assert.deepEqual(lostSheets(answer), [
     { sheet: "https://cdn.acme.example/b.css", error: "net::ERR_EMPTY_RESPONSE" },
-    { sheet: "https://acme.example/a.css", error: "net::ERR_CONNECTION_RESET" },
+    { sheet: "https://acme.example/a.css", error: "net::ERR_CONNECTION_REFUSED" },
   ]);
   assert.equal(sheetLostUnder(lostSheets(answer)), null);
   for (const error of CLOSED_UNDER) {
