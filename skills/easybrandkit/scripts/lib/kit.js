@@ -30,7 +30,7 @@ const fs = require("fs");
 const path = require("path");
 const { launch, openPage, navigate, triedSoFar, triedNotes, refusedNotes, proxyNotes, lostSheets, sheetLostUnder, lostSheetNotes, sheetLostFailure, lostPictures, pictureLostUnder, lostPictureNotes, pictureLostFailure, lostScripts, lostScriptNotes, markRead, takeMove, inOwnWorld, pageFailed, noKit } = require("./chrome");
 const { metrics, walk, waitForContent, openShare, isOneDrawing, hideOverlays, freeScroll, resetPictureWait, capture } = require("./page");
-const { findLogos, captureLogos, readWords, noteHeader, headerAway, putHeaderBack, oneColor } = require("./logos");
+const { findLogos, captureLogos, readWords, noteHeader, headerAway, putHeaderBack, oneColor, edgesIn, changedIn } = require("./logos");
 const { renderCard } = require("./card");
 const { brandYml } = require("./brandyml");
 const { readFactPages, writeFacts } = require("./facts");
@@ -232,7 +232,8 @@ function withLogoColor(colors, logos) {
 // is half of it or more: its largest canvas, shown or still kept hidden, in the page
 // or in an element of its own kind, or a page in a frame (framed) that the pointer
 // meets. open: of points across and down it, "1" for each at which the scene itself is
-// on top, and "0" where a panel or a word lies over it.
+// seen, and "0" where a panel or a word lies over it: a layer that is clear there, as the
+// one an app puts its panels in, hides none of it.
 const SCENE_POINTS = [24, 14];
 const SCENE = `((across, down) => {
   const all = [...document.querySelectorAll("canvas, iframe")];
@@ -243,11 +244,26 @@ const SCENE = `((across, down) => {
     return { el, part: [left, top, Math.max(0, Math.min(r.right, innerWidth) - left), Math.max(0, Math.min(r.bottom, innerHeight) - top)] };
   });
   const size = ({ part }) => part[2] * part[3];
+  const until = performance.now() + 500;
+  const layers = new Map();
+  const clear = (one) => {
+    if (!layers.has(one)) {
+      const style = getComputedStyle(one);
+      const bare = !(one instanceof SVGElement) && !/^(?:canvas|iframe|img|video|input|select|textarea)$/.test(one.localName) && ![...one.childNodes].some((node) => node.nodeType === 3 && node.data.trim());
+      layers.set(one, bare && style.backgroundImage === "none" && /^(?:transparent|rgba\\(.*, 0\\))$/.test(style.backgroundColor) && (!style.backdropFilter || style.backdropFilter === "none"));
+    }
+    return layers.get(one);
+  };
   for (const { el, part } of parts.filter((one) => size(one) >= innerWidth * innerHeight * 0.5).sort((a, b) => size(b) - size(a)).slice(0, 5)) {
     const root = el.getRootNode();
-    let open = "";
-    for (let y = 0; y < down; y++) for (let x = 0; x < across; x++) open += root.elementFromPoint(part[0] + ((x + 0.5) * part[2]) / across, part[1] + ((y + 0.5) * part[3]) / down) === el ? "1" : "0";
     const framed = el.localName === "iframe";
+    let open = "";
+    for (let y = 0; y < down; y++) for (let x = 0; x < across; x++) {
+      const at = [part[0] + ((x + 0.5) * part[2]) / across, part[1] + ((y + 0.5) * part[3]) / down];
+      const all = framed || performance.now() > until ? [root.elementFromPoint(...at)] : root.elementsFromPoint(...at);
+      const under = all.indexOf(el);
+      open += under >= 0 && all.slice(0, under).every(clear) ? "1" : "0";
+    }
     if (!framed || open.split("1").length > open.length / 10) return { part, open, framed };
   }
   return null;
@@ -261,15 +277,25 @@ async function sceneOf(cdp) {
 
 // A small picture of a scene: whether more than next to one color shows in it, looked
 // at where no panel of the app's lies over it, and how long it took to come. Null
-// where none came.
+// where none came. app: the page is that scene, and has to show an edge in it too: many
+// a canvas is clear until its first frame, over a sky or a ground that goes softly from
+// one color to another. ground: an earlier such picture (png) that showed nothing drawn;
+// moved then says whether a tenth of the scene is another by now, and is null where the
+// two cannot be compared.
 const SCENE_PLAIN = 0.9;
-async function lookAt(cdp, { part: [x, y, width, height], open }) {
+const EDGES_LEAST = 0.02;
+const MOVES_LEAST = 0.1;
+async function lookAt(cdp, { part: [x, y, width, height], open }, app = false, ground = null) {
   const { scrollY } = await metrics(cdp);
   const at = Date.now();
   const shot = await cdp.send("Page.captureScreenshot", { format: "png", clip: { x, y: y + scrollY, width, height, scale: Math.min(1, 80 / width) } }, 30_000).catch(() => null);
   if (!shot) return null;
   const took = Date.now() - at;
-  return { took, drawn: oneColor(Buffer.from(shot.data || "", "base64"), open, SCENE_POINTS[0]) < SCENE_PLAIN };
+  const png = Buffer.from(shot.data || "", "base64");
+  const places = open || "1".repeat(SCENE_POINTS[0] * SCENE_POINTS[1]);
+  const drawn = oneColor(png, open, SCENE_POINTS[0]) < SCENE_PLAIN && (!app || edgesIn(png, places, SCENE_POINTS[0]) >= EDGES_LEAST);
+  const other = drawn || !ground ? null : changedIn(png, ground, places, SCENE_POINTS[0]);
+  return { took, drawn, png, moved: other === null ? null : other >= MOVES_LEAST };
 }
 
 // Waits for a scene, a map, a figure in 3D or a game say, that the first screen
@@ -279,25 +305,36 @@ async function lookAt(cdp, { part: [x, y, width, height], open }) {
 // stands in for the scene. So a page that is a drawing the pointer meets (see
 // openShare()) is given SCENE_MS from when it opened, and SCENE_MOST_MS at
 // most while a small picture of it is slow to come, as one is that has to wait for the
-// scene, or is next to all one color. A page that only has a drawing under it, and one
+// scene, or shows no more than its ground. A page that only has a drawing under it, and one
 // that holds another page in a frame, are given SCENE_MS at most, and no more of it once
 // that shows: waited for as an app is, each page with a ground of dots cost 10 s. One
 // whose picture does not come at all is left to the picture itself, which has longer.
-// True where a page that is a drawing was still next to all one color at the end.
+// What shows nothing drawn and moves all over, at FLOWS_LEAST looks, is as it stays: soft
+// colors that flow, or dots, behind the words of a page that ends with the screen.
+// learned: what one wait learned of such a ground, for the next.
+// True where a page that is a drawing still showed no more than its ground at the end.
 const SCENE_MS = 10_000;
 const SCENE_MOST_MS = 16_000;
 const SCENE_QUICK_MS = 400;
-async function waitForScene(cdp, opened) {
+const FLOWS_LEAST = 5;
+async function waitForScene(cdp, opened, learned = {}) {
   let scene = await sceneOf(cdp);
   if (!scene) return false;
   const app = !scene.framed && isOneDrawing(await openShare(cdp));
   let blank = false;
+  let [ground, flows] = [null, 0];
   for (let quick = 0; quick < 2 || (app && Date.now() - opened < SCENE_MS); ) {
     const at = Date.now();
     if (at - opened >= (app ? SCENE_MOST_MS : SCENE_MS) || timeLeft() <= 45_000) break;
-    const look = await lookAt(cdp, scene);
+    const look = await lookAt(cdp, scene, app, ground);
     if (!look) break;
     blank = app && !look.drawn;
+    if (look.drawn) [ground, flows] = [null, 0];
+    else if (!ground || look.moved !== false) [ground, flows] = [look.png, flows + (look.moved ? 1 : 0)];
+    if (!scene.framed && flows >= (learned.flows ? 1 : FLOWS_LEAST)) {
+      learned.flows = true;
+      return false;
+    }
     quick = look.drawn && look.took <= SCENE_QUICK_MS ? quick + 1 : 0;
     await sleep(Math.max(0, SCENE_QUICK_MS - look.took));
     scene = (await sceneOf(cdp)) || scene;
@@ -318,16 +355,17 @@ async function sceneDrawn(cdp) {
 // was gone after the walk, so it can be again (see logos.js noteHeader).
 // marks: the header's, by the browser's number of each, as what holds one is
 // no overlay. opened: when the page was. A scene is waited for once more after
-// the overlays are gone, as one can have stood under a wall; one still of one color
+// the overlays are gone, as one can have stood under a wall; one still next to empty
 // then is told in notes.
 async function captureFirstScreen(cdp, dir, { header = false, marks = [], opened = Date.now(), notes = [] } = {}) {
   await cdp.send("Runtime.evaluate", { expression: "window.scrollTo({ top: 0, left: 0, behavior: 'instant' })" }).catch(() => {});
   await sleep(600);
   if (header) await putHeaderBack(cdp);
-  await waitForScene(cdp, opened);
+  const learned = {};
+  await waitForScene(cdp, opened, learned);
   const m = await metrics(cdp);
   await hideOverlays(cdp, m.width, m.viewportHeight, marks);
-  if (await waitForScene(cdp, Date.now() - SCENE_MS)) notes.push("The map, game or scene that the first screen is was still one color when screen-01.png was taken, as one not drawn yet is: a computer with a graphics chip draws it sooner.");
+  if (await waitForScene(cdp, Date.now() - SCENE_MS, learned)) notes.push("The map, game or scene that the first screen is was still next to empty when screen-01.png was taken, as one not drawn yet is: a computer with a graphics chip draws it sooner.");
   const shot = await capture(cdp, 0, 0, m.width, m.viewportHeight, 2, false);
   const png = Buffer.from(shot.data || "", "base64");
   if (png.length < 24) return [];

@@ -150,6 +150,9 @@ const PINNED = {
     ["an ad in a frame, low over a map", `${MAP}<div id="ad" class="pin" style="left:436px;bottom:0;width:728px;height:90px"><div><iframe srcdoc="Buy this" style="border:0;width:728px;height:90px"></iframe></div></div>`, "ad"],
     ["a toast over a map, by its class, and the sheet others stand in, by its id", `${MAP}<div id="saved" class="pin MuiSnackbar-root" style="left:600px;bottom:20px;width:400px;height:60px;background:#222">Saved</div><div id="_rht_toaster" style="position:fixed;inset:16px;z-index:99;pointer-events:none"><div style="position:absolute;right:0;bottom:0;width:300px;height:50px">Saved too</div></div>`, "saved, _rht_toaster"],
     ["a notice on cookies in the layer an app pins over its map, and not the app's tools", `${MAP}${LAYER(TOOLS + ASKS)}`, "asks"],
+    ["an offer that closes in the layer an app pins over its map, and not the app's tools", `${MAP}${LAYER(`${TOOLS}<div id="offer" style="position:absolute;right:16px;bottom:16px;width:400px;height:120px;background:#fff">Get our app <button>×</button></div>`)}`, "offer"],
+    ["the bar of an app whose search is shut, in such a layer", `${MAP}${LAYER(`<header id="top" style="position:absolute;left:16px;top:16px;width:380px;height:100px;background:#fff">Trams <button>Search</button><div style="visibility:hidden"><input><button aria-label="Close search">${picture(16, 16)}</button></div></header>`)}`, ""],
+    ["a panel of many buttons with a notice in it that closes, in such a layer", `${MAP}${LAYER(`<section id="panel" style="position:absolute;left:16px;top:16px;width:380px;height:300px;background:#fff">${["Trams", "Trains", "Buses", "Planes", "Ferries", "Share"].map((name) => `<button>${name}</button>`).join("")}<p>No live trains now <button aria-label="Close">×</button></p></section>`)}`, ""],
     ["the same where a box of the whole screen holds both", `${BARE}${LAYER(`<div style="height:100%">${TOOLS}${ASKS}</div>`)}`, "asks"],
     ["three round buttons at two corners of a page that ends with the screen", `<h1>Acme</h1><p>For teams</p>${[["talk", "right:20px;bottom:20px"], ["up", "right:20px;bottom:100px"], ["larger", "left:20px;bottom:20px"]].map(([id, place]) => `<button id="${id}" class="pin" style="${place};width:60px;height:60px">${picture(20, 20)}</button>`).join("")}`, "talk, up, larger"],
     ["a bar at the foot with one link, to an offer", `${PAGE}${footBar('<a href="/sale">Black Friday: 50% off today</a>')}`, "bar"],
@@ -373,7 +376,7 @@ test("a page that is a map with no link on it is read, one not drawn by the time
   const button = '<button style="position:absolute;left:40px;top:40px;width:160px;height:44px;border:0;background:rgb(234,88,12);color:#fff">Plan a trip</button>';
   const html = page(`<canvas width="1600" height="900" style="display:block;width:100vw;height:100vh;background:#dfe8d8"></canvas>${button}
     <div class="pin" style="right:20px;bottom:20px;width:300px;height:150px;background:rgb(0,170,255)"><h2>Ride free in May</h2><button style="width:160px;height:44px;border:0;background:rgb(255,0,170);color:#fff">Get the app</button><button aria-label="Close">×</button></div>
-    <script>const on = document.querySelector("canvas").getContext("2d"); const draw = (color) => { on.fillStyle = color; on.fillRect(0, 0, 1600, 900); }; draw("red"); on.fillStyle = "blue"; on.fillRect(0, 0, 800, 900); setTimeout(() => draw("rgb(223,232,216)"), 6000)</script>`);
+    <script>const on = document.querySelector("canvas").getContext("2d"); const draw = (color) => { on.fillStyle = color; on.fillRect(0, 0, 1600, 900); }; draw("red"); on.fillStyle = "blue"; on.fillRect(0, 0, 800, 900); const sky = on.createLinearGradient(0, 0, 0, 900); sky.addColorStop(0, "rgb(223,232,216)"); sky.addColorStop(1, "rgb(120,150,190)"); setTimeout(() => draw(sky), 6000)</script>`);
   // The same as the first screen of a page that goes on is a ground, and no app.
   let home = html.replace("</body>", '<section style="height:2000px"><h2>Rides for teams</h2></section></body>');
   const { server, origin } = await serve((req, res) => (req.url === "/" ? res.writeHead(200, { "content-type": "text/html; charset=utf-8" }).end(home) : res.writeHead(404).end()));
@@ -384,14 +387,22 @@ test("a page that is a map with no link on it is read, one not drawn by the time
   });
   const long = await makeKit(`${origin}/`, { dir: path.join(parent, "long"), stores: false });
   assert.ok(long.kit.text.headings.some((heading) => heading.text === "Rides for teams"), JSON.stringify(long.kit.text.headings));
-  assert.deepEqual(long.kit.notes.filter((note) => note.includes("still one color")), []);
+  assert.deepEqual(long.kit.notes.filter((note) => note.includes("still next to empty")), []);
+  // Nor is one still to be drawn where soft colors flow beside the words of a page that
+  // ends with the screen.
+  home = page(`<canvas id="ground" width="800" height="450" style="position:fixed;inset:0;width:100%;height:100%"></canvas>
+    <main style="position:relative;width:600px;margin:0 auto;padding-top:300px;text-align:center"><h2>Rides for teams</h2><a href="/">Join the waitlist</a></main>
+    <script>const pen = ground.getContext("2d"); (function next() { const sky = pen.createLinearGradient(0, 0, 800 * (1 + Math.sin(performance.now() / 1000)), 450); sky.addColorStop(0, "rgb(255, 217, 194)"); sky.addColorStop(1, "rgb(191, 227, 255)"); pen.fillStyle = sky; pen.fillRect(0, 0, 800, 450); requestAnimationFrame(next); })();</script>`);
+  const flows = await makeKit(`${origin}/`, { dir: path.join(parent, "flows"), stores: false });
+  assert.ok(flows.kit.text.headings.some((heading) => heading.text === "Rides for teams"), JSON.stringify(flows.kit.text.headings));
+  assert.deepEqual(flows.kit.notes.filter((note) => note.includes("still next to empty")), []);
   home = html;
   const { kit } = await makeKit(`${origin}/`, { dir: path.join(parent, "kit"), stores: false });
   const colors = kit.colors.map(({ hex }) => hex);
   assert.ok(colors.includes("#ea580c"), `the page's own: ${colors}`);
   for (const other of ["#ff00aa", "#00aaff"]) assert.ok(!colors.includes(other), `${other} of the offer: ${colors}`);
   assert.ok(!JSON.stringify(kit.text).includes("Ride free"), JSON.stringify(kit.text));
-  assert.equal(kit.notes.filter((note) => note.startsWith("The map, game or scene that the first screen is was still one color when screen-01.png was taken")).length, 1, JSON.stringify(kit.notes));
+  assert.equal(kit.notes.filter((note) => note.startsWith("The map, game or scene that the first screen is was still next to empty when screen-01.png was taken")).length, 1, JSON.stringify(kit.notes));
 });
 
 test("a page of one screen without a link or a picture is read once it has something to use or some words to read, the same at three looks; not while it says it is loading, under a cookie bar, or while what it says goes on changing", { skip: noBrowser }, async (t) => {

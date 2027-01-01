@@ -568,12 +568,15 @@ function keysOf(buttons) {
 // Whether a small box pinned over a drawing is there for a visit alone, and no part of
 // the app: one that can be closed, as an offer, a welcome or a notice, a toast, one that
 // speaks of cookies, one that asks about a visitor's privacy with a button to answer by, a
-// chat's button, and one that holds a page in a frame and nothing else, as an ad does.
+// chat's button, and one that holds a page in a frame and nothing else, as an ad does. One
+// with more to press than an offer has is a panel of the app's, with a notice in it that
+// closes, or a search.
+const OFFER_MOST = 6;
 const PRIVACY = /privacy|gdpr|datenschutz|confidentialité|privacidad|privacidade|riservatezza|gizlilik|プライバシー|隐私|隱私|개인정보/iu;
 const CHAT = /(?:^|[^\p{L}])(?:live ?)?chat(?:$|[^\p{L}])|message us|talk to us|ask us/iu;
 function isForAVisit(node, read) {
   const { controls, loose, closes, framed, toast } = controlsOf(node, read);
-  return closes || toast || asksForConsent(controls) || (framed && !loose && !controls.length) || COOKIES.test(loose) || (PRIVACY.test(loose) && controls.some(({ button }) => button)) || (controls.length > 0 && controls.length <= 2 && controls.some(({ says, label }) => CHAT.test(says) || CHAT.test(label)));
+  return (closes && controls.length <= OFFER_MOST) || toast || asksForConsent(controls) || (framed && !loose && !controls.length) || COOKIES.test(loose) || (PRIVACY.test(loose) && controls.some(({ button }) => button)) || (controls.length > 0 && controls.length <= 2 && controls.some(({ says, label }) => CHAT.test(says) || CHAT.test(label)));
 }
 
 // On how much of the screen a visitor's pointer meets a large drawing, by points across
@@ -744,7 +747,7 @@ function pinnedOf(doc, strings, styleOf, screen) {
   const textOf = (node) => strings[(doc.nodes.nodeValue || [])[node]] || "";
   // The page's words that no box pins, as under gets those of its header too.
   const words = under.filter(({ picture }) => !picture);
-  return { pinned, under, words, names, parents, placeOf, attributesOf, pinnedAbove, dialogAbove, unseenAbove, textOf, shown: (node) => placeOf.has(node) && !unseenAbove(node) };
+  return { pinned, under, words, names, parents, placeOf, attributesOf, pinnedAbove, dialogAbove, unseenAbove, textOf, shown: (node) => placeOf.has(node) && !unseenAbove(node) && styleOf(placeOf.get(node), 8) !== "hidden" };
 }
 
 // The ground of the whole of a box, its own or that of a box in it: how solid it

@@ -1756,6 +1756,69 @@ function oneColor(png, open = "", across = 1) {
   return Math.max(0, ...counts.values()) / looked.length;
 }
 
+// How much of a picture, from 0 to 1, has an edge in it: of each two points beside or below
+// each other on a grid over it, those with a pixel between them that is another than the
+// next by more than it is on a ground that goes softly from one color to another. open:
+// as above, and not empty. With fewer than a tenth of them, all count.
+const EDGE = 8;
+function edgesIn(png, open, across) {
+  let image;
+  try {
+    image = decodePng(png);
+  } catch {
+    return 0;
+  }
+  if (!image) return 0;
+  const { width, height } = image;
+  const down = open.length / across;
+  const all = open.split("1").length - 1 < open.length / 10;
+  const counts = (i) => i < open.length && (all || open[i] === "1");
+  const placeOf = (i) => [Math.floor((((i % across) + 0.5) * width) / across), Math.floor(((Math.floor(i / across) + 0.5) * height) / down)];
+  const far = (x, y, x2, y2) => {
+    const other = image.pixel(x2, y2);
+    return image.pixel(x, y).some((value, k) => Math.abs(value - other[k]) > EDGE);
+  };
+  const edge = ([x, y], [x2, y2]) => {
+    for (const on = x === x2 ? [0, 1] : [1, 0]; x < x2 || y < y2; x += on[0], y += on[1]) if (far(x, y, x + on[0], y + on[1])) return true;
+    return false;
+  };
+  let [pairs, found] = [0, 0];
+  for (let i = 0; i < open.length; i++) {
+    for (const other of (i + 1) % across ? [i + 1, i + across] : [i + across]) {
+      if (!counts(i) || !counts(other)) continue;
+      pairs++;
+      if (edge(placeOf(i), placeOf(other))) found++;
+    }
+  }
+  return pairs ? found / pairs : 0;
+}
+
+// How much of a picture, from 0 to 1, is another than it was on one before it: of the
+// fields of a grid over both, those with a pixel that differs by more than a still one
+// does. open: as above. Null where the two are not of one size.
+const STILL = 2;
+function changedIn(png, before, open, across) {
+  let pair;
+  try {
+    pair = [decodePng(png), decodePng(before)];
+  } catch {
+    return null;
+  }
+  const [now, was] = pair;
+  if (!now || !was || now.width !== was.width || now.height !== was.height) return null;
+  const { width, height } = now;
+  const down = open.length / across;
+  const all = open.split("1").length - 1 < open.length / 10;
+  const counted = [...open].flatMap((one, i) => (all || one === "1" ? [i] : []));
+  const far = (x, y) => {
+    const then = was.pixel(x, y);
+    return now.pixel(x, y).some((value, k) => Math.abs(value - then[k]) > STILL);
+  };
+  const others = new Set();
+  for (let y = 0; y < height; y++) for (let x = 0; x < width; x++) if (far(x, y)) others.add(Math.floor((x * across) / width) + across * Math.floor((y * down) / height));
+  return counted.filter((i) => others.has(i)).length / counted.length;
+}
+
 // Whether a cut shows nothing but its ground, a color or one that runs into
 // another: what stood there had faded out for the next of a row, or is as white
 // as the page. A drawing of any kind has edges, where the color a few pixels on
@@ -1853,4 +1916,4 @@ function groundOf(png, band, sides = { top: true, right: true, bottom: true, lef
   return { hex: "#" + middle.map((v) => v.toString(16).padStart(2, "0")).join(""), solid: near >= samples.length * 0.9 };
 }
 
-module.exports = { STYLES, findLogos, readSnapshot, noteHeader, headerAway, putHeaderBack, captureLogos, saveVector, readWords, brandLink, brandTokens, tagPng, logoInk, isBlank, oneColor, groundOf, CHALLENGE_TITLE, LOADED };
+module.exports = { STYLES, findLogos, readSnapshot, noteHeader, headerAway, putHeaderBack, captureLogos, saveVector, readWords, brandLink, brandTokens, tagPng, logoInk, isBlank, oneColor, edgesIn, changedIn, groundOf, CHALLENGE_TITLE, LOADED };
