@@ -52,8 +52,9 @@ function wheel(cdp, x, y, deltaY) {
 // The places across the screen, of its left edge, its middle and its right edge,
 // at which a turn of the wheel goes to the page itself. Not where a thing stands
 // that takes it: a map or a scene zooms by it, and a list, a table in a box of its
-// own or a page within the page scrolls. Turned over them as the page was walked,
-// a globe came out as a blur of one sea, and a table without its first rows. Nor
+// own or a page within the page scrolls. A large svg counts too, as a map drawn in one
+// zooms. Turned over them as the page was walked, a globe came out as a blur of one
+// sea, and a table without its first rows. Nor
 // where such a thing lies on the pointer's way over the page, turn px of it down or
 // up: a browser scrolls by the turn at once and can tell the page of it afterwards,
 // and then what came under the pointer hears it.
@@ -63,6 +64,7 @@ const WHEEL_PLACES = `((turn) => {
   const takes = (el) => {
     if (el === document.body || el === document.documentElement) return false;
     if (/^(?:canvas|iframe|object|embed|frame)$/i.test(el.tagName)) return true;
+    if (el.localName === "svg" && !el.ownerSVGElement && el.clientWidth >= innerWidth * 0.4 && el.clientHeight >= innerHeight * 0.4) return true;
     const style = getComputedStyle(el);
     return style.touchAction === "none" || (el.scrollHeight > el.clientHeight + 1 && /^(?:auto|scroll)$/.test(style.overflowY));
   };
@@ -100,7 +102,7 @@ const WHEEL_PLACES = `((turn) => {
   return places.filter((x) => !met.has(x));
 })`;
 async function wheelPlaces(cdp, width, turn) {
-  const { result } = await inOwnWorld(cdp, (contextId) => cdp.send("Runtime.evaluate", { contextId, expression: `${WHEEL_PLACES}(${Math.round(turn)})`, returnByValue: true }, 5_000)).catch(() => ({}));
+  const { result } = await inOwnWorld(cdp, (contextId) => cdp.send("Runtime.evaluate", { contextId, expression: `${WHEEL_PLACES}(${Math.round(turn)})`, returnByValue: true, timeout: 4_000 }, 5_000)).catch(() => ({}));
   const found = result && Array.isArray(result.value) ? result.value : [];
   return found.slice(0, 3).filter((x) => typeof x === "number" && x >= 0 && x < width);
 }
@@ -183,16 +185,17 @@ async function walk(cdp) {
 // A single-page app can show a bare loading screen for a long time (25 s on
 // one site, in a fresh browser). The page is looked at once in any case, and
 // then, up to 30 s while the run has the time for it, until it is taller than
-// the screen or has a link or an image. Says "content" once the page shows
-// some, "loader" when it is still a bare loader after the whole wait, and
+// the screen, has a link or an image, or shows content by what its caller
+// looks at too (also), as a map that has been drawn. Says "content" once the page
+// shows some, "loader" when it is still a bare loader after the whole wait, and
 // "no time" when the run had no time left to wait that long.
-async function waitForContent(cdp) {
+async function waitForContent(cdp, also = async () => false) {
   for (let waited = 0; ; waited += 1_000) {
     const m = await metrics(cdp);
     if (m.height > m.viewportHeight + 50) return "content";
     const snap = await cdp.send("DOMSnapshot.captureSnapshot", { computedStyles: [] });
     const names = (((snap.documents || [])[0] || {}).nodes || {}).nodeName || [];
-    if (names.some((i) => snap.strings[i] === "A" || snap.strings[i] === "IMG")) return "content";
+    if (names.some((i) => snap.strings[i] === "A" || snap.strings[i] === "IMG") || (await also(cdp))) return "content";
     if (waited >= 30_000) return "loader";
     if (timeLeft() <= 50_000) return "no time";
     await sleep(1_000);
@@ -220,6 +223,10 @@ const OVERLAY_STYLES = ["position", "z-index", "opacity", "background-color", "b
 const DRAWN = new Set(["#text", "IMG", "svg", "VIDEO", "CANVAS"]);
 // Of these the ones a program draws, which can be seen through where nothing is drawn.
 const DRAWINGS = new Set(["svg", "CANVAS"]);
+// The box a map's library draws in, by the class it gives it. Leaflet lays a map out
+// of pictures side by side, so there is no drawing in it to go by.
+const MAP_CLASSES = ["leaflet-container", "gm-style", "ol-viewport", "mapboxgl-map", "maplibregl-map", "esri-view"];
+const isMap = ({ class: names = "" }) => names.split(/\s+/).some((name) => MAP_CLASSES.includes(name));
 const OWN_BARS = new Set(["HEADER", "NAV", "FOOTER"]);
 // How many of the page's words and pictures a box that fills the screen can lie
 // over and still be the page itself: a loader left under it.
@@ -387,32 +394,133 @@ function asksAboutCookies(bar, { parents, names, textOf, attributesOf, shown }) 
   return speaks && buttons > 0 && links <= LINKS_FEW;
 }
 
+// What a box holds to press, each link and button with its words, its label and where it
+// leads, what the box says outside of them (loose), and whether it can be closed. Of a
+// text its first WORDS_MOST characters are read.
+const WORDS_MOST = 2_000;
+const CLOSE_SIGN = /^\s*[×✕✖╳⨯]\s*$/u;
+const CLOSES = /^\s*(?:[×✕✖╳⨯]|x|no,? thanks|not now|later|(?:close|dismiss|kapat|schlie(?:ß|ss)en|fermer|cerrar|chiudi|fechar|sluiten|zamknij|закрыть|閉じる|关闭|關閉|닫기)(?![\p{L}\p{N}]).{0,30})\s*$/iu;
+function controlsOf(box, { parents, names, textOf, attributesOf, shown }) {
+  const last = Math.min(parents.length, box + BAR_NODES);
+  const inside = new Map();
+  const controls = new Map();
+  const loose = [];
+  let closes = false;
+  for (let n = box; n < last && (n === box || parents[n] >= box); n++) {
+    const holder = n !== box && inside.has(parents[n]) ? inside.get(parents[n]) : -1;
+    const attributes = attributesOf(n);
+    const button = isButton(names[n], attributes);
+    const control = holder >= 0 ? holder : button || names[n] === "A" ? n : -1;
+    inside.set(n, control);
+    if (control === n) controls.set(n, { button, said: [], label: attributes["aria-label"] || attributes.title || "", href: attributes.href || "", shown: false });
+    if (n !== box && !shown(n)) continue;
+    if (control >= 0) controls.get(control).shown = true;
+    const said = names[n] === "#text" ? textOf(n).slice(0, WORDS_MOST).replace(/\s+/g, " ").trim() : "";
+    if (CLOSE_SIGN.test(said)) closes = true;
+    if (/[\p{L}\p{N}×✕✖╳⨯]/u.test(said)) (control < 0 ? loose : controls.get(control).said).push(said);
+  }
+  const all = [...controls.values()].filter((one) => one.shown).map(({ said, ...one }) => ({ ...one, says: said.join(" ") }));
+  return { controls: all, loose: loose.join(" "), closes: closes || all.some(({ says, label }) => CLOSES.test(says) || CLOSES.test(label)) };
+}
+
 // A bar at the screen's foot and as wide as it, that holds buttons and links alone,
-// each of a few words: the tabs of an app or the button a page is made for, as
+// each of a few words: the tabs of an app, or the button a page is made for, as
 // "Start" or "Add to cart". Not one that says more than they do, as an offer and a
-// notice do, nor one that can be closed, as "Open in the app" can.
+// notice do, nor one that can be closed, nor one link or a button to an offer or an
+// app, as "Open in the app". Three or more are tabs without a word on them too, where
+// they lead within the site, and in a narrower bar in the middle or one that stands a
+// little above the edge.
 const FOOT_WORDS = 30;
 const FOOT_SHARE = 0.2;
-const CLOSES = /^\s*(?:[×✕✖╳⨯]|x|close|dismiss|no,? thanks|not now|later)\s*$/iu;
-function isFootBar(bar, [x, y, w, h], { parents, names, textOf, attributesOf, shown }, viewportWidth, viewportHeight) {
-  if (w < viewportWidth * 0.9 || h > viewportHeight * FOOT_SHARE || x > viewportWidth * 0.1 || Math.abs(y + h - viewportHeight) > A_FEW_PIXELS) return false;
-  const last = Math.min(parents.length, bar + BAR_NODES);
-  const inside = new Map([[bar, -1]]);
-  const words = new Map();
-  for (let n = bar + 1; n < last && parents[n] >= bar; n++) {
-    const holder = inside.has(parents[n]) ? inside.get(parents[n]) : -1;
-    const attributes = attributesOf(n);
-    const control = holder >= 0 ? holder : isButton(names[n], attributes) || names[n] === "A" ? n : -1;
-    inside.set(n, control);
-    if (!shown(n)) continue;
-    if (control === n && CLOSES.test(attributes["aria-label"] || attributes.title || "")) return false;
-    const text = names[n] === "#text" ? textOf(n).replace(/\s+/g, " ").trim() : "";
-    if (!/[\p{L}\p{N}×✕✖╳⨯]/u.test(text)) continue;
-    if (control < 0) return false;
-    words.set(control, `${words.get(control) || ""} ${text}`.trim());
-  }
-  const said = [...words.values()];
-  return said.some((one) => /\p{L}{2}/u.test(one)) && said.every((one) => one.length <= FOOT_WORDS && !CLOSES.test(one) && !COOKIES.test(one));
+const FOOT_GAP = 32;
+const TABS_LEAST = 3;
+function isFootBar(bar, [x, y, w, h], read, viewportWidth, viewportHeight, reading) {
+  const gap = viewportHeight - (y + h);
+  const centred = Math.abs(x + w / 2 - viewportWidth / 2) <= viewportWidth * 0.05;
+  if (!centred || h > viewportHeight * FOOT_SHARE || gap < -A_FEW_PIXELS || gap > FOOT_GAP) return false;
+  reading();
+  const { controls, loose, closes } = controlsOf(bar, read);
+  if (loose || closes || controls.some(({ says }) => says.length > FOOT_WORDS || COOKIES.test(says))) return false;
+  const tabs = controls.length >= TABS_LEAST;
+  if (!tabs && (gap > A_FEW_PIXELS || w < viewportWidth * 0.9)) return false;
+  const worded = controls.some(({ says }) => /\p{L}{2}/u.test(says));
+  if (controls.length === 1) return worded && controls[0].button && !/%|\bapp\b/iu.test(controls[0].says);
+  return worded || (tabs && controls.every(({ button, href }) => button || !/^\s*(?:[a-z][a-z0-9+.-]*:|\/\/)/i.test(href)));
+}
+
+// Whether a box holds three or more buttons and says nothing else, as the keys of a game do.
+const isKeypad = (node, read) => {
+  const { controls, loose, closes } = controlsOf(node, read);
+  return !loose && !closes && controls.filter(({ button }) => button).length >= KEYS_LEAST && controls.every(({ says }) => says.length <= FOOT_WORDS && !COOKIES.test(says));
+};
+
+// Whether a small box pinned over a drawing is there for a visit alone, and no part of
+// the app: one that can be closed, as an offer, a welcome or a notice, one that asks
+// about a visitor's privacy with a button to answer by, and a chat's button.
+const PRIVACY = /privacy|gdpr|datenschutz|confidentialité|privacidad|privacidade|riservatezza|gizlilik|プライバシー|隐私|隱私|개인정보/iu;
+const CHAT = /(?:^|[^\p{L}])(?:live ?)?chat(?:$|[^\p{L}])|message us|talk to us|ask us/iu;
+function isForAVisit(node, read) {
+  const { controls, loose, closes } = controlsOf(node, read);
+  return closes || (PRIVACY.test(loose) && controls.some(({ button }) => button)) || (controls.length > 0 && controls.length <= 2 && controls.some(({ says, label }) => CHAT.test(says) || CHAT.test(label)));
+}
+
+// On how much of the screen a visitor's pointer meets a large drawing, by points across
+// and down it: on most of it in an app that is a map, a game or a scene, of sixty sites
+// on 0.53 and more of it in each. A ground drawn under a page, as waves or dots are, lies
+// under what the page lays over it, and the pointer meets that: in all of them on none.
+// What is pinned over the drawing is looked through, as a panel and a dialog with its
+// wall are, in an element of its own kind too. The page does nothing else meanwhile, and
+// one of thousands of elements, each in the other, would take minutes: after two seconds
+// what was met so far is the answer. 0 where the page cannot be asked, and where it goes
+// on below the screen: such an app ends with that, and a hero's moving dots can be met too.
+const OPEN_LEAST = 0.25;
+const OPEN_SHARE = `((maps) => {
+  if (document.scrollingElement && document.scrollingElement.scrollHeight > innerHeight + 4) return 0;
+  const until = performance.now() + 2_000;
+  const [PLAIN, PINNED, DRAWING, NOTHING] = [0, 1, 2, 3];
+  const shares = (el) => {
+    const r = el.getBoundingClientRect();
+    return Math.max(0, Math.min(r.right, innerWidth) - Math.max(r.left, 0)) * Math.max(0, Math.min(r.bottom, innerHeight) - Math.max(r.top, 0)) >= innerWidth * innerHeight * 0.5;
+  };
+  const isDrawing = (el) => (/^(?:canvas|svg)$/i.test(el.tagName) || maps.some((name) => el.classList.contains(name))) && shares(el);
+  // What an element is or stands in: a large drawing, else something pinned. Each is
+  // looked at once, on the way up from the first point that meets what it holds.
+  const known = new Map();
+  const kindOf = (el) => {
+    const way = [];
+    let at = el;
+    for (; at && !known.has(at); at = at.parentElement || at.getRootNode().host) {
+      known.set(at, PLAIN);
+      way.push(at);
+    }
+    let kind = at ? known.get(at) : PLAIN;
+    for (const one of way.reverse()) {
+      if (kind !== DRAWING && isDrawing(one)) kind = DRAWING;
+      else if (kind === PLAIN && getComputedStyle(one).position === "fixed") kind = PINNED;
+      known.set(one, kind);
+    }
+    return kind;
+  };
+  // What stands at a point, from the top down, behind all that is pinned there.
+  const met = (root, x, y, deep) => {
+    let found = NOTHING;
+    for (const el of root.elementsFromPoint(x, y)) {
+      if (performance.now() > until) return PLAIN;
+      if (el.getRootNode() !== root) continue;
+      let kind = el.shadowRoot && deep < 20 ? met(el.shadowRoot, x, y, deep + 1) : NOTHING;
+      if (kind === NOTHING) kind = kindOf(el);
+      if (kind !== PINNED) return kind;
+      found = PINNED;
+    }
+    return found;
+  };
+  let open = 0;
+  for (let i = 0; i < 24; i++) for (let j = 0; j < 14; j++) if (met(document, ((i + 0.5) * innerWidth) / 24, ((j + 0.5) * innerHeight) / 14, 0) === DRAWING) open++;
+  return open / (24 * 14);
+})(${JSON.stringify(MAP_CLASSES)})`;
+async function openShare(cdp) {
+  const { result } = await inOwnWorld(cdp, (contextId) => cdp.send("Runtime.evaluate", { contextId, expression: OPEN_SHARE, returnByValue: true, timeout: 4_000 }, 5_000)).catch(() => ({}));
+  return Number(result && result.value) || 0;
 }
 
 // The pinned boxes of a snapshot, by the place of their nodes, with what each
@@ -457,6 +565,11 @@ function pinnedOf(doc, strings, styleOf, screen) {
     const boxes = ((!picture && linesOf.get(i)) || [bounds]).map((box) => common(box, windowOf(node))).filter(hasSize);
     return boxes.length ? { boxes, extent: around(boxes), picture, drawing: DRAWINGS.has(names[node]), large: picture && isLarge(boxes[0], screen), paint: paints[i] || 0 } : null;
   };
+  // The box of a map counts as a drawing, whatever the map is laid out of.
+  const mapOf = (node, i, bounds) => {
+    const thing = names[node] === "DIV" && isMap(attributesOf(node)) ? thingOf(node, i, bounds) : null;
+    return thing && { ...thing, drawing: true, map: true };
+  };
   const under = [];
   doc.layout.nodeIndex.forEach((node, i) => {
     const [x, y, w, h] = doc.layout.bounds[i] || [];
@@ -467,9 +580,9 @@ function pinnedOf(doc, strings, styleOf, screen) {
       // Many a header keeps a menu hidden in it, and it is not there to see.
       const shown = styleOf(i, 8) !== "hidden";
       const drawn = DRAWN.has(names[node]);
-      const thing = drawn ? thingOf(node, i, [x, y, w, h]) : null;
+      const thing = drawn ? thingOf(node, i, [x, y, w, h]) : mapOf(node, i, [x, y, w, h]);
       if (thing && shown) (of ? of.drawn : under).push(thing);
-      if (thing && of) {
+      if (thing && of && !thing.map) {
         of.things++;
         if (dialogAbove(node)) of.dialog++;
       }
@@ -521,18 +634,20 @@ const isGlassHeader = ({ ground, pieces }, viewportHeight) => !(ground && ground
 // background. Over a wall that dims the page, a box taller than a header is what
 // the wall was put up for, whatever is under it. Lower on the screen a smaller
 // box is an overlay, but on a page that is one drawing, as a map, a game or an
-// editor is: it ends with the screen, and a drawing fills most of that. What such
-// an app pins over it, a panel, a dial, a scale or a layer that holds all of them, is
-// its own, but for what asks about cookies. So are three or more buttons pinned side by
-// side on a page that ends with the screen, as the keys of a game on a phone, and the
-// bar of buttons at the foot of any page (see isFootBar()).
-function overlaysOf(doc, strings, styleOf, viewportWidth, viewportHeight) {
+// editor is: it ends with the screen, a drawing fills most of that, and the pointer
+// meets it (open, see openShare()). What such an app pins over it, a panel, a dial, a
+// scale or a layer that holds all of them, is its own, but for what is there for a visit
+// alone (see isForAVisit()). So are three or more buttons pinned side by side or in one
+// box on a page that ends with the screen, as the keys of a game on a phone, and the bar
+// of buttons at the foot of any page (see isFootBar()).
+function overlaysOf(doc, strings, styleOf, viewportWidth, viewportHeight, open = 0) {
   const screen = [0, 0, viewportWidth, viewportHeight];
   const overlays = new Set();
   const read = pinnedOf(doc, strings, styleOf, screen);
   const { pinned, under, names, parents, attributesOf, pinnedAbove, dialogAbove, unseenAbove, words } = read;
-  let asked = 0;
+  let [asked, feet] = [0, 0];
   const asks = (node) => asked++ < BARS_MOST && asksAboutCookies(node, read);
+  const visits = (node) => asks(node) || (asked++ < BARS_MOST && isForAVisit(node, read));
   const told = [];
   const ends = doc.contentHeight <= viewportHeight + A_FEW_PIXELS;
   for (const [node, box] of pinned) {
@@ -544,7 +659,7 @@ function overlaysOf(doc, strings, styleOf, viewportWidth, viewportHeight) {
     // A box around a dialog alone is that dialog, and one nobody sees is kept
     // ready for later.
     if (unseenAbove(node) || dialogAbove(node) || saysConsent(attributesOf(node)) || (box.things && box.dialog === box.things) || (ownBar && y + h / 2 > viewportHeight / 2 && asks(node))) overlays.add(node);
-    else if (ownBar || isPageChrome(box.at, viewportWidth, viewportHeight) || isFootBar(node, box.at, read, viewportWidth, viewportHeight)) for (const one of drawn) under.push(one);
+    else if (ownBar || isPageChrome(box.at, viewportWidth, viewportHeight) || (feet < BARS_MOST && isFootBar(node, box.at, read, viewportWidth, viewportHeight, () => feet++))) for (const one of drawn) under.push(one);
     else {
       overlays.add(node);
       box.seen = common(box.at, screen);
@@ -567,7 +682,7 @@ function overlaysOf(doc, strings, styleOf, viewportWidth, viewportHeight) {
     return first || /^(?:SECTION|ARTICLE|LI)$/.test(names[node]) ? `${parents[node]} ${names[node]} ${first}` : "";
   };
   const fills = (extent) => hasSize(common(extent, screen)) && common(extent, screen).slice(2).reduce((w, h) => w * h) >= STAGE * viewportWidth * viewportHeight;
-  const onStage = () => ends && under.some(({ drawing, extent }) => drawing && fills(extent));
+  const onStage = () => ends && open >= OPEN_LEAST && under.some(({ drawing, extent }) => drawing && fills(extent));
   const keys = new Map();
   for (const [node] of ends ? told : []) if (isButton(names[node], attributesOf(node))) keys.set(parents[node], (keys.get(parents[node]) || 0) + 1);
   const isKey = (node) => keys.get(parents[node]) >= KEYS_LEAST && isButton(names[node], attributesOf(node));
@@ -578,8 +693,8 @@ function overlaysOf(doc, strings, styleOf, viewportWidth, viewportHeight) {
     const { seen, drawn, pieces, ground, large } = box;
     if (overlayAbove(node) || (walled && !large && seen[3] > viewportHeight * TOP_PART)) continue;
     // A wall put up over the drawing has a ground, and what stands on it comes after it.
-    const panel = !walled && !(large && ground) && (onStage() || isKey(node));
-    if (panel ? !large && asks(node) : box.low) continue;
+    const panel = !walled && !(large && ground) && (onStage() || isKey(node) || (ends && !large && asked++ < BARS_MOST && isKeypad(node, read)));
+    if (panel ? !large && visits(node) : box.low) continue;
     const dims = Boolean(ground) && ground.solid < 1;
     const few = large && !dims ? A_FEW : 0;
     const whole = ground ? [{ at: seen, paint: ground.paint }] : pieces.length > PIECES_MOST ? [{ at: seen, paint: Infinity }] : pieces;
@@ -589,7 +704,7 @@ function overlaysOf(doc, strings, styleOf, viewportWidth, viewportHeight) {
     const behindWords = sheet && words.some((one) => one.paint > ground.paint && !apart(seen, one.extent));
     const covers = (thing) => {
       // A sheet of glass as large as the screen stands on a wallpaper.
-      if (apart(seen, thing.extent) || (sheet && (thing.large || (thing.picture && behindWords)))) return false;
+      if (thing.map || apart(seen, thing.extent) || (sheet && (thing.large || (thing.picture && behindWords)))) return false;
       looks += whole.length * thing.boxes.length;
       return whole.some(({ at, paint }) => thing.paint < paint && reachesOver(at, thing, viewportHeight));
     };
@@ -615,12 +730,13 @@ function overlaysOf(doc, strings, styleOf, viewportWidth, viewportHeight) {
 // Hides the overlays, all but those up to a height that hold one of the nodes
 // in keep: a site's header can float some way below the top edge.
 async function hideOverlays(cdp, viewportWidth, viewportHeight, keep = [], tallest = viewportHeight * 0.5) {
+  const open = await openShare(cdp);
   const snap = await cdp.send("DOMSnapshot.captureSnapshot", { computedStyles: OVERLAY_STYLES, includePaintOrder: true });
   const doc = (snap.documents || [])[0];
   if (!doc || !doc.layout) return 0;
   const strings = snap.strings || [];
   const styleOf = (i, k) => strings[(doc.layout.styles[i] || [])[k]] || "";
-  const overlays = overlaysOf(doc, strings, styleOf, viewportWidth, viewportHeight);
+  const overlays = overlaysOf(doc, strings, styleOf, viewportWidth, viewportHeight, open);
   const ids = doc.nodes.backendNodeId || [];
   keepAround(overlays, doc, keep, tallest);
   const backendIds = [...overlays].sort((a, b) => a - b).map((node) => ids[node]);
@@ -805,4 +921,4 @@ async function capture(cdp, x, y, width, height, scale = 1, beyondViewport = tru
   );
 }
 
-module.exports = { metrics, walk, waitForContent, nearest, isPageChrome, OWN_MEMBER, OVERLAY_STYLES, overlaysOf, keepAround, hideOverlays, freeScroll, resetPictureWait, capture };
+module.exports = { metrics, walk, waitForContent, nearest, isPageChrome, OWN_MEMBER, OVERLAY_STYLES, OPEN_LEAST, openShare, overlaysOf, keepAround, hideOverlays, freeScroll, resetPictureWait, capture };

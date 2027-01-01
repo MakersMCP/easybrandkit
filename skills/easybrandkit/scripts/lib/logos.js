@@ -21,7 +21,7 @@ const path = require("path");
 const zlib = require("zlib");
 const { Worker } = require("worker_threads");
 const { inOwnWorld, pageFailed } = require("./chrome");
-const { capture, metrics, nearest, OWN_MEMBER, OVERLAY_STYLES, overlaysOf, keepAround } = require("./page");
+const { capture, metrics, nearest, OWN_MEMBER, OVERLAY_STYLES, openShare, overlaysOf, keepAround } = require("./page");
 const { sleep, outOfTime, timeLeft, LONGEST_TIMER } = require("./time");
 const { plainText, noEndSlashes, xmlText } = require("./text");
 const { isDark } = require("./brandyml");
@@ -284,6 +284,7 @@ const STYLES = [...new Set(["visibility", "opacity", "background-color", "overfl
 // something else (Things on culturedcode.com).
 // screenHeight: how much of the page one screen shows.
 async function findLogos(cdp, pageUrl, pageWidth, pageHeight, alsoNamed = "", screenHeight = 900) {
+  const open = await openShare(cdp);
   const snap = await cdp.send("DOMSnapshot.captureSnapshot", {
     computedStyles: STYLES,
     includePaintOrder: true,
@@ -302,7 +303,7 @@ async function findLogos(cdp, pageUrl, pageWidth, pageHeight, alsoNamed = "", sc
       done(reject, pageFailed(`${pageUrl} ${large ? "is too large to read" : "could not be read"}, so no kit was made.`, large ? "is too large to read" : "ended the kit's read with an error"));
     };
     try {
-      worker = new Worker(path.join(__dirname, "logos-thread.js"), { workerData: { snap, pageUrl, pageWidth, pageHeight, alsoNamed, screenHeight } });
+      worker = new Worker(path.join(__dirname, "logos-thread.js"), { workerData: { snap, pageUrl, pageWidth, pageHeight, alsoNamed, screenHeight, open } });
     } catch (err) {
       failed(err);
       return;
@@ -314,7 +315,7 @@ async function findLogos(cdp, pageUrl, pageWidth, pageHeight, alsoNamed = "", sc
 }
 
 // What a snapshot holds, on findLogos's thread: it only reads what it is given.
-function readSnapshot({ snap, pageUrl, pageWidth, pageHeight, alsoNamed, screenHeight }) {
+function readSnapshot({ snap, pageUrl, pageWidth, pageHeight, alsoNamed, screenHeight, open }) {
   const doc = (snap.documents || [])[0];
   const empty = { marks: [], icons: [], images: [], manifest: "", links: [], siteName: "", title: "", lang: "", description: "", challenge: "", brand: { colors: [], fonts: {} }, wordTargets: [] };
   if (!doc || !doc.nodes || !doc.layout) return empty;
@@ -927,7 +928,7 @@ function readSnapshot({ snap, pageUrl, pageWidth, pageHeight, alsoNamed, screenH
   }
   // What lies over the page says nothing of the brand: a cookie bar's button is
   // often its vendor's color, and a dialog can wait unseen, at an opacity of 0.
-  const overlays = overlaysOf(doc, strings, (li, k) => str((doc.layout.styles[li] || [])[STYLES.indexOf(OVERLAY_STYLES[k])]), pageWidth, screenHeight);
+  const overlays = overlaysOf(doc, strings, (li, k) => str((doc.layout.styles[li] || [])[STYLES.indexOf(OVERLAY_STYLES[k])]), pageWidth, screenHeight, open);
   keepAround(overlays, doc, marks.filter((mark) => mark.where === "header").map((mark) => mark.backendNodeId), screenHeight * 0.5);
   const over = nearest(parents, (p) => overlays.has(p));
 

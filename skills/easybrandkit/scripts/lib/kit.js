@@ -29,7 +29,7 @@
 const fs = require("fs");
 const path = require("path");
 const { launch, openPage, navigate, triedSoFar, triedNotes, refusedNotes, proxyNotes, lostSheets, sheetLostUnder, lostSheetNotes, sheetLostFailure, lostPictures, pictureLostUnder, lostPictureNotes, pictureLostFailure, lostScripts, lostScriptNotes, markRead, takeMove, inOwnWorld, pageFailed, noKit } = require("./chrome");
-const { metrics, walk, waitForContent, hideOverlays, freeScroll, resetPictureWait, capture } = require("./page");
+const { metrics, walk, waitForContent, OPEN_LEAST, openShare, hideOverlays, freeScroll, resetPictureWait, capture } = require("./page");
 const { findLogos, captureLogos, readWords, noteHeader, headerAway, putHeaderBack, oneColor } = require("./logos");
 const { renderCard } = require("./card");
 const { brandYml } = require("./brandyml");
@@ -230,59 +230,87 @@ function withLogoColor(colors, logos) {
 
 // The part of the first screen a scene takes, [left, top, width, height], where that
 // is half of it or more: its largest canvas, shown or still kept hidden, in the page
-// or in an element of its own kind. open: of points across and down it, "1" for each
-// at which the canvas itself is on top, and "0" where a panel or a word lies over it.
+// or in an element of its own kind, or a page in a frame (framed) that the pointer
+// meets. open: of points across and down it, "1" for each at which the scene itself is
+// on top, and "0" where a panel or a word lies over it.
 const SCENE_POINTS = [24, 14];
 const SCENE = `((across, down) => {
-  const canvases = [...document.querySelectorAll("canvas")];
-  for (const el of document.querySelectorAll("*")) if (el.shadowRoot) canvases.push(...el.shadowRoot.querySelectorAll("canvas"));
-  const parts = canvases.map((el) => {
+  const all = [...document.querySelectorAll("canvas, iframe")];
+  for (const el of document.querySelectorAll("*")) if (el.shadowRoot) all.push(...el.shadowRoot.querySelectorAll("canvas, iframe"));
+  const parts = all.map((el) => {
     const r = el.getBoundingClientRect();
     const [left, top] = [Math.max(r.left, 0), Math.max(r.top, 0)];
     return { el, part: [left, top, Math.max(0, Math.min(r.right, innerWidth) - left), Math.max(0, Math.min(r.bottom, innerHeight) - top)] };
   });
   const size = ({ part }) => part[2] * part[3];
-  const [most] = parts.sort((a, b) => size(b) - size(a));
-  if (!most || size(most) < innerWidth * innerHeight * 0.5) return null;
-  const { el, part } = most;
-  const root = el.getRootNode();
-  let open = "";
-  for (let y = 0; y < down; y++) for (let x = 0; x < across; x++) open += root.elementFromPoint(part[0] + ((x + 0.5) * part[2]) / across, part[1] + ((y + 0.5) * part[3]) / down) === el ? "1" : "0";
-  return { part, open };
+  for (const { el, part } of parts.filter((one) => size(one) >= innerWidth * innerHeight * 0.5).sort((a, b) => size(b) - size(a)).slice(0, 5)) {
+    const root = el.getRootNode();
+    let open = "";
+    for (let y = 0; y < down; y++) for (let x = 0; x < across; x++) open += root.elementFromPoint(part[0] + ((x + 0.5) * part[2]) / across, part[1] + ((y + 0.5) * part[3]) / down) === el ? "1" : "0";
+    const framed = el.localName === "iframe";
+    if (!framed || open.split("1").length > open.length / 10) return { part, open, framed };
+  }
+  return null;
 })(${SCENE_POINTS})`;
 async function sceneOf(cdp) {
-  const { result } = await inOwnWorld(cdp, (contextId) => cdp.send("Runtime.evaluate", { contextId, expression: SCENE, returnByValue: true }, 5_000)).catch(() => ({}));
-  const { part, open } = (result && result.value) || {};
+  const { result } = await inOwnWorld(cdp, (contextId) => cdp.send("Runtime.evaluate", { contextId, expression: SCENE, returnByValue: true, timeout: 4_000 }, 5_000)).catch(() => ({}));
+  const { part, open, framed } = (result && result.value) || {};
   if (!Array.isArray(part) || part.length !== 4 || !part.every((n) => Number.isFinite(n) && n >= 0) || !(part[2] >= 1 && part[3] >= 1)) return null;
-  return { part, open: typeof open === "string" && open.length === SCENE_POINTS[0] * SCENE_POINTS[1] ? open : "" };
+  return { part, open: typeof open === "string" && open.length === SCENE_POINTS[0] * SCENE_POINTS[1] ? open : "", framed: framed === true };
+}
+
+// A small picture of a scene: whether more than next to one color shows in it, looked
+// at where no panel of the app's lies over it, and how long it took to come. Null
+// where none came.
+const SCENE_PLAIN = 0.9;
+async function lookAt(cdp, { part: [x, y, width, height], open }) {
+  const { scrollY } = await metrics(cdp);
+  const at = Date.now();
+  const shot = await cdp.send("Page.captureScreenshot", { format: "png", clip: { x, y: y + scrollY, width, height, scale: Math.min(1, 80 / width) } }, 30_000).catch(() => null);
+  if (!shot) return null;
+  const took = Date.now() - at;
+  return { took, drawn: oneColor(Buffer.from(shot.data || "", "base64"), open, SCENE_POINTS[0]) < SCENE_PLAIN };
 }
 
 // Waits for a scene, a map, a figure in 3D or a game say, that the first screen
-// is. It comes last of all: its data is there and the machine still makes its
-// first frame, for seconds where it has no graphics chip, and meanwhile the screen
-// is empty. So the page is given SCENE_MS from when it opened, and SCENE_MOST_MS at
-// most while a small picture of it is slow to come, as one is that has to wait for
-// the scene, or is next to all one color, where no panel of the app's lies over it.
-// One that does not come at all is left to the picture itself, which has longer.
+// is. It comes last of all: its data is there, no request is out and no loading
+// sign is shown, and the machine still makes its first frame, for seconds where
+// it has no graphics chip. Meanwhile the screen is empty, or shows the ground that
+// stands in for the scene. So a page that is a drawing the pointer meets (see
+// openShare()) is given SCENE_MS from when it opened, and SCENE_MOST_MS at
+// most while a small picture of it is slow to come, as one is that has to wait for the
+// scene, or is next to all one color. A page that only has a drawing under it, and one
+// that holds another page in a frame, are given SCENE_MS at most, and no more of it once
+// that shows: waited for as an app is, each page with a ground of dots cost 10 s. One
+// whose picture does not come at all is left to the picture itself, which has longer.
+// True where a page that is a drawing was still next to all one color at the end.
 const SCENE_MS = 10_000;
 const SCENE_MOST_MS = 16_000;
 const SCENE_QUICK_MS = 400;
-const SCENE_PLAIN = 0.9;
 async function waitForScene(cdp, opened) {
   let scene = await sceneOf(cdp);
-  if (!scene) return;
-  const { scrollY } = await metrics(cdp);
-  for (let quick = 0; quick < 2 || Date.now() - opened < SCENE_MS; ) {
+  if (!scene) return false;
+  const app = !scene.framed && (await openShare(cdp)) >= OPEN_LEAST;
+  let blank = false;
+  for (let quick = 0; quick < 2 || (app && Date.now() - opened < SCENE_MS); ) {
     const at = Date.now();
-    if (at - opened >= SCENE_MOST_MS || timeLeft() <= 45_000) return;
-    const [x, y, width, height] = scene.part;
-    const shot = await cdp.send("Page.captureScreenshot", { format: "png", clip: { x, y: y + scrollY, width, height, scale: Math.min(1, 80 / width) } }, 30_000).catch(() => null);
-    if (!shot) return;
-    const took = Date.now() - at;
-    quick = took <= SCENE_QUICK_MS && oneColor(Buffer.from(shot.data || "", "base64"), scene.open, SCENE_POINTS[0]) < SCENE_PLAIN ? quick + 1 : 0;
-    await sleep(Math.max(0, SCENE_QUICK_MS - took));
+    if (at - opened >= (app ? SCENE_MOST_MS : SCENE_MS) || timeLeft() <= 45_000) break;
+    const look = await lookAt(cdp, scene);
+    if (!look) break;
+    blank = app && !look.drawn;
+    quick = look.drawn && look.took <= SCENE_QUICK_MS ? quick + 1 : 0;
+    await sleep(Math.max(0, SCENE_QUICK_MS - look.took));
     scene = (await sceneOf(cdp)) || scene;
   }
+  return blank;
+}
+
+// Whether the page is a map, a game or a page in a frame that has been drawn, which
+// has content to show though it holds no link and no image of its own.
+async function sceneDrawn(cdp) {
+  const scene = await sceneOf(cdp);
+  const look = scene && (await lookAt(cdp, scene));
+  return Boolean(look && look.drawn);
 }
 
 // The first screen at 2x, without what hideOverlays tells floats over it,
@@ -290,15 +318,16 @@ async function waitForScene(cdp, opened) {
 // was gone after the walk, so it can be again (see logos.js noteHeader).
 // marks: the header's, by the browser's number of each, as what holds one is
 // no overlay. opened: when the page was. A scene is waited for once more after
-// the overlays are gone, as one can have stood under a wall.
-async function captureFirstScreen(cdp, dir, { header = false, marks = [], opened = Date.now() } = {}) {
+// the overlays are gone, as one can have stood under a wall; one still of one color
+// then is told in notes.
+async function captureFirstScreen(cdp, dir, { header = false, marks = [], opened = Date.now(), notes = [] } = {}) {
   await cdp.send("Runtime.evaluate", { expression: "window.scrollTo({ top: 0, left: 0, behavior: 'instant' })" }).catch(() => {});
   await sleep(600);
   if (header) await putHeaderBack(cdp);
   await waitForScene(cdp, opened);
   const m = await metrics(cdp);
   await hideOverlays(cdp, m.width, m.viewportHeight, marks);
-  await waitForScene(cdp, Date.now() - SCENE_MS);
+  if (await waitForScene(cdp, Date.now() - SCENE_MS)) notes.push("The map, game or scene that the first screen is was still one color when screen-01.png was taken, as one not drawn yet is: a computer with a graphics chip draws it sooner.");
   const shot = await capture(cdp, 0, 0, m.width, m.viewportHeight, 2, false);
   const png = Buffer.from(shot.data || "", "base64");
   if (png.length < 24) return [];
@@ -396,7 +425,7 @@ async function readPage(url, dir, log, { alsoNamed = "", facts = false, deeper =
     }
     // No overlay hiding before the logos are found: a fixed header that does not
     // look like page chrome would be hidden with the logo in it.
-    const content = await waitForContent(cdp);
+    const content = await waitForContent(cdp, sceneDrawn);
     log("Reading the page");
     await freeScroll(cdp);
     await noteHeader(cdp);
@@ -461,7 +490,7 @@ async function readPage(url, dir, log, { alsoNamed = "", facts = false, deeper =
       throw pageFailed(`${pageUrl} still shows no content after 30 s, so nothing was read. Try again once this computer is less busy, or check the page in a browser.`, "still shows no content after 30 s");
     }
     log("Taking the first screen");
-    const screenshots = await captureFirstScreen(cdp, dir, { header, marks: found.marks.filter((mark) => mark.where === "header").map((mark) => mark.backendNodeId), opened });
+    const screenshots = await captureFirstScreen(cdp, dir, { header, marks: found.marks.filter((mark) => mark.where === "header").map((mark) => mark.backendNodeId), opened, notes: (found.sceneNotes = []) });
     refuseOtherPage(cdp, url, pageUrl, "");
     // A style sheet of the page whose connection was closed under the
     // browser leaves the page without the fonts and colors it sets, which no
@@ -863,7 +892,7 @@ async function readBrand(rawUrl, { dir, stores = true, facts = false, timeLimit 
       notes.push(`${some} not read: ${read.wordsUnread === "time" ? "the run's time ran out. Give it more time with --timeout." : "the browser tab stopped answering."}`);
     }
     if (read && !read.card) notes.push(`The card could not be drawn: ${read.cardError.split(work).join(path.resolve(target)).replace(/[.\s]+$/, "")}.`);
-    if (read) notes.push(...read.found.vectorNotes);
+    if (read) notes.push(...read.found.vectorNotes, ...read.found.sceneNotes);
     if (read) notes.push(...lostSheetNotes(read.sheets, read.pageUrl, read.asked), ...pictureNotes, ...lostScriptNotes(read.scripts, read.pageUrl));
     if (read) notes.push(...triedNotes(read.tried, read), ...refusedNotes(read.refused, read.refusedMore), ...proxyNotes(read.asked, read.askedMore));
     if (facts && !read) notes.push(failed ? "No facts were read: the website it names could not be read." : "No facts were read: the listing names no website.");
