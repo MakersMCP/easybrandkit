@@ -86,6 +86,17 @@ const footBar = (inner) => `<div id="bar" class="pin" style="left:0;right:0;bott
 const corner = (id, inner, tag = "div") => `<${tag} id="${id}" class="pin" style="right:20px;bottom:20px;width:300px;height:150px;background:#fc0">${inner}</${tag}>`;
 const keys = (names) => names.map((name, i) => `<button id="${name}" class="pin" style="left:${1100 + i * 90}px;bottom:20px;width:74px;height:74px;background:#222;color:#fff">${name}</button>`).join("");
 
+// A drawing of the whole screen and nothing on it, and the layer an app pins over all of one.
+const BARE = '<canvas width="1600" height="900" style="display:block;background:#dfe8d8"></canvas>';
+const WALL = '<div id="wall" style="position:fixed;inset:0;background:rgba(0,0,0,.5)"></div>';
+const TOOLS = '<div id="tools" style="position:absolute;left:16px;top:16px;width:380px;height:300px;background:#fff">Roads <button>Mix</button></div>';
+const ASKS = '<div id="asks" style="position:absolute;right:16px;bottom:16px;width:400px;height:120px;background:#fff">We use cookies <button>OK</button></div>';
+const LAYER = (inner) => `<div id="layer" style="position:fixed;inset:0;pointer-events:none">${inner}</div>`;
+const SCALE = '<div id="scale" class="pin" style="left:520px;bottom:30px;width:160px;height:24px">0 200 m</div>';
+
+// An app drawn in the frame of a phone, whose menu and tabs are pinned to it where its style moves or scales it.
+const phone = (style, more = "") => `<div id="phone" style="width:360px;height:600px;border:10px solid #111;border-radius:30px;overflow:hidden;background:#fff;${style}"><div id="menu" style="position:fixed;left:0;right:0;top:0;height:56px;background:#7c3aed;color:#fff">Inbox</div><p style="margin-top:80px">Two letters came in today.</p><div id="tabs" style="position:fixed;left:0;right:0;bottom:0;height:60px;background:#111;color:#fff">Home Search Me</div>${more}</div>`;
+
 // Each row: what is pinned, the page, and the ids of what is hidden for the
 // first screen. All else that has an id stays.
 const PINNED = {
@@ -114,6 +125,11 @@ const PINNED = {
     ["a newsletter whose cross is no button, low over a map", `${MAP}${corner("list", "<h3>Join our list</h3><input type=email><span>✕</span>")}`, "list"],
     ["a question about privacy, low over a map", `${MAP}${corner("ask", "We value your privacy. <button>Accept</button><button>Reject</button>")}`, "ask"],
     ["a chat's button over a map, by its label", `${MAP}<button id="chat" class="pin" aria-label="Open chat" style="right:20px;bottom:20px;width:60px;height:60px">${picture(20, 20)}</button>`, "chat"],
+    ["the menu and the tabs of an app drawn in a scaled phone", `${PAGE}${phone("position:absolute;left:900px;top:200px;transform:scale(.9)")}`, ""],
+    ["the same in a component that is scaled, with a toast of the app's", `${PAGE}<x-phone style="display:block;position:absolute;left:900px;top:200px;scale:.9"></x-phone><script>document.querySelector("x-phone").attachShadow({ mode: "open" }).innerHTML = ${JSON.stringify(phone("position:relative", '<div id="said" class="pin" style="position:fixed;left:20px;right:20px;bottom:80px;height:50px;background:#333;color:#fff">Saved</div>'))}</script>`, ""],
+    ["a bar on cookies in the shell of an app that came in moving", `<div style="transform:translateY(0);height:860px;margin-top:40px"><h1>Acme for teams</h1><p>Inbox</p><div id="bar" class="pin" style="left:0;right:0;bottom:0;height:80px;background:#111;color:#fff">We use cookies <button>OK</button></div></div>`, "bar"],
+    ["a cookie bar by its name in a small box that is moved", `${PAGE}<div style="position:absolute;left:600px;top:500px;width:500px;height:300px;transform:translateY(0)"><div id="bar" class="pin cookie-banner" style="left:0;right:0;bottom:0;height:80px;background:#111;color:#fff">We use cookies <button>OK</button></div></div>`, "bar"],
+    ["an offer in a bar of glass the page pins", `<header style="position:fixed;left:0;right:0;top:0;height:70px;backdrop-filter:blur(8px);background:#fffc">Acme <a href="/a">Product</a><div id="offer" class="pin" style="left:600px;top:300px;width:420px;height:260px;background:#c00;color:#fff">20% off your first order</div></header>${TOP}${MORE}`, "offer"],
     ["a chat bubble", `${PAGE}<div id="chat" class="pin" style="right:20px;bottom:20px;width:60px;height:60px;background:#0a0">Chat</div>`, "chat"],
     ["a box at the top, over the heading", `${HEAD}<h1 style="margin:90px 40px">Acme for teams</h1>${MORE}<div id="offer" class="pin" style="left:20px;top:70px;width:500px;height:200px;background:#fc0">20% off</div>`, "offer"],
     ["a menu of the whole screen moved off the page", `${PAGE}<div id="menu" class="all" style="background:#73e;transform:translateX(100%)"><a href="/a">Pricing</a></div>`, "menu"],
@@ -124,6 +140,18 @@ const PINNED = {
     ["one whose way out is a word", `${PAGE}${footBar('<a href="/list">Join our list</a><button>No thanks</button>')}`, "bar"],
     ["one of buttons alone that asks about cookies", `${PAGE}${footBar("<button>Accept cookies</button><button>Settings</button>")}`, "bar"],
     ["one whose button says a whole sentence", `${PAGE}${footBar("<button>Get 20% off your first order when you join our list today</button>")}`, "bar"],
+    ["one of consent buttons alone, in German", `${PAGE}${footBar("<button>Alle akzeptieren</button><button>Nur notwendige</button><button>Einstellungen</button>")}`, "bar"],
+    ["one of two answers alone, in French", `${PAGE}${footBar("<button>Tout accepter</button><button>Continuer sans accepter</button>")}`, "bar"],
+    ["one of them in Turkish, with its settings", `${PAGE}${footBar("<button>Tümünü kabul et</button><button>Ayarlar</button>")}`, "bar"],
+    ["a sign-in box beside a wall over a bare map", `${BARE}${WALL}<div id="sign" class="pin" style="left:600px;top:200px;width:400px;height:420px;background:#fff"><h2>Sign in</h2><input><button>Go</button></div>`, "wall, sign"],
+    ["a shade over a bare map that lets the pointer through, and not the map's panel", `${BARE}<div id="shade" class="all" style="pointer-events:none;background:rgba(0,0,0,.2)"></div>${PANEL}`, "shade"],
+    ["a notice in a frame, low over a map", `${MAP}${corner("ask", '<iframe srcdoc="We use cookies &lt;button&gt;OK&lt;/button&gt;" style="border:0;width:300px;height:140px"></iframe>')}`, "ask"],
+    ["a notice on cookies whose button is a <div>", `${MAP}${corner("ask", "<p>This map sets cookies.</p><div>Got it</div>")}`, "ask"],
+    ["an ad in a frame, low over a map", `${MAP}<div id="ad" class="pin" style="left:436px;bottom:0;width:728px;height:90px"><div><iframe srcdoc="Buy this" style="border:0;width:728px;height:90px"></iframe></div></div>`, "ad"],
+    ["a toast over a map, by its class, and the sheet others stand in, by its id", `${MAP}<div id="saved" class="pin MuiSnackbar-root" style="left:600px;bottom:20px;width:400px;height:60px;background:#222">Saved</div><div id="_rht_toaster" style="position:fixed;inset:16px;z-index:99;pointer-events:none"><div style="position:absolute;right:0;bottom:0;width:300px;height:50px">Saved too</div></div>`, "saved, _rht_toaster"],
+    ["a notice on cookies in the layer an app pins over its map, and not the app's tools", `${MAP}${LAYER(TOOLS + ASKS)}`, "asks"],
+    ["the same where a box of the whole screen holds both", `${BARE}${LAYER(`<div style="height:100%">${TOOLS}${ASKS}</div>`)}`, "asks"],
+    ["three round buttons at two corners of a page that ends with the screen", `<h1>Acme</h1><p>For teams</p>${[["talk", "right:20px;bottom:20px"], ["up", "right:20px;bottom:100px"], ["larger", "left:20px;bottom:20px"]].map(([id, place]) => `<button id="${id}" class="pin" style="${place};width:60px;height:60px">${picture(20, 20)}</button>`).join("")}`, "talk, up, larger"],
     ["a bar at the foot with one link, to an offer", `${PAGE}${footBar('<a href="/sale">Black Friday: 50% off today</a>')}`, "bar"],
     ["one with one button, to an app", `${PAGE}${footBar("<button>Open in the app</button>")}`, "bar"],
     ["a dock of links to other sites, icons alone", `${PAGE}${footBar(["x.com", "github.com", "youtube.com"].map((host) => `<a href="https://${host}/acme">${picture(24, 24)}</a>`).join(" "))}`, "bar"],
@@ -201,6 +229,15 @@ const PINNED = {
     ["a bar at the foot with the page's main button", `${PAGE}${footBar("<button>Cast off</button>")}`, ""],
     ["one with the tabs of an app in a <div>, each a picture and a word", `${PAGE}${footBar(["Home", "Search", "You"].map((word) => `<a href="/x">${picture(20, 20)}${word}</a>`).join(" "))}`, ""],
     ["a tab bar in a <nav> called has-cookiebar", foot("nav", "has-cookiebar", '<a href="/a">Home</a> <button>Search</button>'), ""],
+    ["a bar at the foot with the page's main button, a form's", `${PAGE}${footBar('<form action="/go"><input type="submit" value="Start the quiz"></form>')}`, ""],
+    ["one with a price beside its button", `${PAGE}${footBar("<span>€12.90</span> <button>Add to cart</button>")}`, ""],
+    ["one with the price before and the price now", `${PAGE}${footBar("<s>249,00 TL</s> <b>199,00 TL</b> <button>Sepete ekle</button>")}`, ""],
+    ["an app's tabs, one of them its settings and one what is accepted", `${PAGE}${footBar("<button>Accepted</button><button>Waiting</button><button>Settings</button>")}`, ""],
+    ["a scale over a map in a page whose margin makes it a little taller than the screen", `${BARE}${SCALE}`, "", "body{margin:8px}"],
+    ["a scale over a map beside a list", `<div style="display:flex"><aside style="width:480px;height:900px">${"<p>A place</p>".repeat(9)}</aside><canvas width="1120" height="900" style="background:#dfe8d8"></canvas></div>${SCALE}`, ""],
+    ["a dial over a map laid out of pictures by no library known", `${TILES.replace("leaflet-container", "map")}${DIAL}`, ""],
+    ["a scale over a map one cannot scroll, its sheet begun below the screen", `${BARE}<div style="position:absolute;left:400px;top:860px;width:800px;height:700px;background:#fff">Stops</div>${SCALE}`, "", "html,body{height:100%;overflow:hidden}"],
+    ["two rows of two keys of a game", `<h1>The last page</h1><p>Jump from line to line</p>${[["up", 1400, 110], ["down", 1400, 20], ["a", 1490, 110], ["b", 1490, 20]].map(([id, left, bottom]) => `<button id="${id}" class="pin" style="left:${left}px;bottom:${bottom}px;width:74px;height:74px">${id}</button>`).join("")}`, ""],
   ],
 };
 
@@ -257,7 +294,7 @@ test("what the boxes a page pins say is read to its bounds: one of a thousand lo
       for (let i = 0; i < texts; i++) add(1, at, 2 + (i % 50), 720);
     }
     const started = Date.now();
-    overlaysOf({ nodes, layout, contentHeight: 800 }, strings, (i, k) => layout.styles[i][k] || "", 1200, 800);
+    overlaysOf({ nodes, layout }, strings, (i, k) => layout.styles[i][k] || "", 1200, 800, { open: 1, ends: true, tiles: 1 });
     assert.ok(Date.now() - started < 5_000, `${what}: ${Date.now() - started} ms`);
   }
 });

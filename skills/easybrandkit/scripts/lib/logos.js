@@ -284,7 +284,7 @@ const STYLES = [...new Set(["visibility", "opacity", "background-color", "overfl
 // something else (Things on culturedcode.com).
 // screenHeight: how much of the page one screen shows.
 async function findLogos(cdp, pageUrl, pageWidth, pageHeight, alsoNamed = "", screenHeight = 900) {
-  const open = await openShare(cdp);
+  const stage = await openShare(cdp);
   const snap = await cdp.send("DOMSnapshot.captureSnapshot", {
     computedStyles: STYLES,
     includePaintOrder: true,
@@ -303,7 +303,7 @@ async function findLogos(cdp, pageUrl, pageWidth, pageHeight, alsoNamed = "", sc
       done(reject, pageFailed(`${pageUrl} ${large ? "is too large to read" : "could not be read"}, so no kit was made.`, large ? "is too large to read" : "ended the kit's read with an error"));
     };
     try {
-      worker = new Worker(path.join(__dirname, "logos-thread.js"), { workerData: { snap, pageUrl, pageWidth, pageHeight, alsoNamed, screenHeight, open } });
+      worker = new Worker(path.join(__dirname, "logos-thread.js"), { workerData: { snap, pageUrl, pageWidth, pageHeight, alsoNamed, screenHeight, stage } });
     } catch (err) {
       failed(err);
       return;
@@ -315,7 +315,7 @@ async function findLogos(cdp, pageUrl, pageWidth, pageHeight, alsoNamed = "", sc
 }
 
 // What a snapshot holds, on findLogos's thread: it only reads what it is given.
-function readSnapshot({ snap, pageUrl, pageWidth, pageHeight, alsoNamed, screenHeight, open }) {
+function readSnapshot({ snap, pageUrl, pageWidth, pageHeight, alsoNamed, screenHeight, stage }) {
   const doc = (snap.documents || [])[0];
   const empty = { marks: [], icons: [], images: [], manifest: "", links: [], siteName: "", title: "", lang: "", description: "", challenge: "", brand: { colors: [], fonts: {} }, wordTargets: [] };
   if (!doc || !doc.nodes || !doc.layout) return empty;
@@ -928,7 +928,7 @@ function readSnapshot({ snap, pageUrl, pageWidth, pageHeight, alsoNamed, screenH
   }
   // What lies over the page says nothing of the brand: a cookie bar's button is
   // often its vendor's color, and a dialog can wait unseen, at an opacity of 0.
-  const overlays = overlaysOf(doc, strings, (li, k) => str((doc.layout.styles[li] || [])[STYLES.indexOf(OVERLAY_STYLES[k])]), pageWidth, screenHeight, open);
+  const overlays = overlaysOf(doc, strings, (li, k) => str((doc.layout.styles[li] || [])[STYLES.indexOf(OVERLAY_STYLES[k])]), pageWidth, screenHeight, stage);
   keepAround(overlays, doc, marks.filter((mark) => mark.where === "header").map((mark) => mark.backendNodeId), screenHeight * 0.5);
   const over = nearest(parents, (p) => overlays.has(p));
 

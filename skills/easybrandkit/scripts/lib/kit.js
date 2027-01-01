@@ -29,7 +29,7 @@
 const fs = require("fs");
 const path = require("path");
 const { launch, openPage, navigate, triedSoFar, triedNotes, refusedNotes, proxyNotes, lostSheets, sheetLostUnder, lostSheetNotes, sheetLostFailure, lostPictures, pictureLostUnder, lostPictureNotes, pictureLostFailure, lostScripts, lostScriptNotes, markRead, takeMove, inOwnWorld, pageFailed, noKit } = require("./chrome");
-const { metrics, walk, waitForContent, OPEN_LEAST, openShare, hideOverlays, freeScroll, resetPictureWait, capture } = require("./page");
+const { metrics, walk, waitForContent, openShare, isOneDrawing, hideOverlays, freeScroll, resetPictureWait, capture } = require("./page");
 const { findLogos, captureLogos, readWords, noteHeader, headerAway, putHeaderBack, oneColor } = require("./logos");
 const { renderCard } = require("./card");
 const { brandYml } = require("./brandyml");
@@ -290,7 +290,7 @@ const SCENE_QUICK_MS = 400;
 async function waitForScene(cdp, opened) {
   let scene = await sceneOf(cdp);
   if (!scene) return false;
-  const app = !scene.framed && (await openShare(cdp)) >= OPEN_LEAST;
+  const app = !scene.framed && isOneDrawing(await openShare(cdp));
   let blank = false;
   for (let quick = 0; quick < 2 || (app && Date.now() - opened < SCENE_MS); ) {
     const at = Date.now();
