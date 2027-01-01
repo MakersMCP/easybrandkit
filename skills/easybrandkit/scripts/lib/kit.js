@@ -230,44 +230,58 @@ function withLogoColor(colors, logos) {
 
 // The part of the first screen a scene takes, [left, top, width, height], where that
 // is half of it or more: its largest canvas, shown or still kept hidden, in the page
-// or in an element of its own kind.
-const SCENE = `(() => {
+// or in an element of its own kind. open: of points across and down it, "1" for each
+// at which the canvas itself is on top, and "0" where a panel or a word lies over it.
+const SCENE_POINTS = [24, 14];
+const SCENE = `((across, down) => {
   const canvases = [...document.querySelectorAll("canvas")];
   for (const el of document.querySelectorAll("*")) if (el.shadowRoot) canvases.push(...el.shadowRoot.querySelectorAll("canvas"));
   const parts = canvases.map((el) => {
     const r = el.getBoundingClientRect();
     const [left, top] = [Math.max(r.left, 0), Math.max(r.top, 0)];
-    return [left, top, Math.max(0, Math.min(r.right, innerWidth) - left), Math.max(0, Math.min(r.bottom, innerHeight) - top)];
+    return { el, part: [left, top, Math.max(0, Math.min(r.right, innerWidth) - left), Math.max(0, Math.min(r.bottom, innerHeight) - top)] };
   });
-  const [most] = parts.sort((a, b) => b[2] * b[3] - a[2] * a[3]);
-  return most && most[2] * most[3] >= innerWidth * innerHeight * 0.5 ? most : null;
-})()`;
+  const size = ({ part }) => part[2] * part[3];
+  const [most] = parts.sort((a, b) => size(b) - size(a));
+  if (!most || size(most) < innerWidth * innerHeight * 0.5) return null;
+  const { el, part } = most;
+  const root = el.getRootNode();
+  let open = "";
+  for (let y = 0; y < down; y++) for (let x = 0; x < across; x++) open += root.elementFromPoint(part[0] + ((x + 0.5) * part[2]) / across, part[1] + ((y + 0.5) * part[3]) / down) === el ? "1" : "0";
+  return { part, open };
+})(${SCENE_POINTS})`;
+async function sceneOf(cdp) {
+  const { result } = await inOwnWorld(cdp, (contextId) => cdp.send("Runtime.evaluate", { contextId, expression: SCENE, returnByValue: true }, 5_000)).catch(() => ({}));
+  const { part, open } = (result && result.value) || {};
+  if (!Array.isArray(part) || part.length !== 4 || !part.every((n) => Number.isFinite(n) && n >= 0) || !(part[2] >= 1 && part[3] >= 1)) return null;
+  return { part, open: typeof open === "string" && open.length === SCENE_POINTS[0] * SCENE_POINTS[1] ? open : "" };
+}
 
 // Waits for a scene, a map, a figure in 3D or a game say, that the first screen
 // is. It comes last of all: its data is there and the machine still makes its
 // first frame, for seconds where it has no graphics chip, and meanwhile the screen
 // is empty. So the page is given SCENE_MS from when it opened, and SCENE_MOST_MS at
 // most while a small picture of it is slow to come, as one is that has to wait for
-// the scene, or is next to all one color. One that does not come at all is left to
-// the picture itself, which has longer.
+// the scene, or is next to all one color, where no panel of the app's lies over it.
+// One that does not come at all is left to the picture itself, which has longer.
 const SCENE_MS = 10_000;
 const SCENE_MOST_MS = 16_000;
 const SCENE_QUICK_MS = 400;
 const SCENE_PLAIN = 0.9;
 async function waitForScene(cdp, opened) {
-  const { result } = await inOwnWorld(cdp, (contextId) => cdp.send("Runtime.evaluate", { contextId, expression: SCENE, returnByValue: true }, 5_000)).catch(() => ({}));
-  const part = result && result.value;
-  if (!Array.isArray(part) || part.length !== 4 || !part.every((n) => Number.isFinite(n) && n >= 0) || !(part[2] >= 1 && part[3] >= 1)) return;
+  let scene = await sceneOf(cdp);
+  if (!scene) return;
   const { scrollY } = await metrics(cdp);
-  const clip = { x: part[0], y: part[1] + scrollY, width: part[2], height: part[3], scale: Math.min(1, 80 / part[2]) };
   for (let quick = 0; quick < 2 || Date.now() - opened < SCENE_MS; ) {
     const at = Date.now();
     if (at - opened >= SCENE_MOST_MS || timeLeft() <= 45_000) return;
-    const shot = await cdp.send("Page.captureScreenshot", { format: "png", clip }, 30_000).catch(() => null);
+    const [x, y, width, height] = scene.part;
+    const shot = await cdp.send("Page.captureScreenshot", { format: "png", clip: { x, y: y + scrollY, width, height, scale: Math.min(1, 80 / width) } }, 30_000).catch(() => null);
     if (!shot) return;
     const took = Date.now() - at;
-    quick = took <= SCENE_QUICK_MS && oneColor(Buffer.from(shot.data || "", "base64")) < SCENE_PLAIN ? quick + 1 : 0;
+    quick = took <= SCENE_QUICK_MS && oneColor(Buffer.from(shot.data || "", "base64"), scene.open, SCENE_POINTS[0]) < SCENE_PLAIN ? quick + 1 : 0;
     await sleep(Math.max(0, SCENE_QUICK_MS - took));
+    scene = (await sceneOf(cdp)) || scene;
   }
 }
 

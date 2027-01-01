@@ -53,27 +53,54 @@ function wheel(cdp, x, y, deltaY) {
 // at which a turn of the wheel goes to the page itself. Not where a thing stands
 // that takes it: a map or a scene zooms by it, and a list, a table in a box of its
 // own or a page within the page scrolls. Turned over them as the page was walked,
-// a globe came out as a blur of one sea, and a table without its first rows.
-const WHEEL_PLACES = `(() => {
+// a globe came out as a blur of one sea, and a table without its first rows. Nor
+// where such a thing lies on the pointer's way over the page, turn px of it down or
+// up: a browser scrolls by the turn at once and can tell the page of it afterwards,
+// and then what came under the pointer hears it.
+const WHEEL_PLACES = `((turn) => {
   const y = innerHeight / 2;
-  const free = (x) => {
+  const around = (el) => el.parentElement || el.getRootNode().host;
+  const takes = (el) => {
+    if (el === document.body || el === document.documentElement) return false;
+    if (/^(?:canvas|iframe|object|embed|frame)$/i.test(el.tagName)) return true;
+    const style = getComputedStyle(el);
+    return style.touchAction === "none" || (el.scrollHeight > el.clientHeight + 1 && /^(?:auto|scroll)$/.test(style.overflowY));
+  };
+  const under = (x) => {
     let el = document.elementFromPoint(x, y);
     for (let inner = el; inner && inner.shadowRoot; ) {
       inner = inner.shadowRoot.elementFromPoint(x, y);
       if (!inner || inner === el) break;
       el = inner;
     }
-    for (; el && el !== document.body && el !== document.documentElement; el = el.parentElement || el.getRootNode().host) {
-      if (/^(?:canvas|iframe|object|embed|frame)$/i.test(el.tagName)) return false;
-      const style = getComputedStyle(el);
-      if (style.touchAction === "none" || (el.scrollHeight > el.clientHeight + 1 && /^(?:auto|scroll)$/.test(style.overflowY))) return false;
-    }
+    return el;
+  };
+  const free = (x) => {
+    for (let el = under(x); el; el = around(el)) if (takes(el)) return false;
     return true;
   };
-  return [8, Math.floor(innerWidth / 2), document.documentElement.clientWidth - 9].filter(free);
-})()`;
-async function wheelPlaces(cdp, width) {
-  const { result } = await inOwnWorld(cdp, (contextId) => cdp.send("Runtime.evaluate", { contextId, expression: WHEEL_PLACES, returnByValue: true }, 5_000)).catch(() => ({}));
+  // What is pinned to the screen does not come under the pointer by a turn.
+  const pinned = (el) => {
+    for (; el; el = around(el)) if (getComputedStyle(el).position === "fixed") return true;
+    return false;
+  };
+  const places = [8, Math.floor(innerWidth / 2), document.documentElement.clientWidth - 9].filter(free);
+  const [from, to] = turn < 0 ? [y + Math.max(turn, -scrollY), y] : [y, y + turn];
+  const met = new Set();
+  const look = (root) => {
+    for (const el of root.querySelectorAll("*")) {
+      if (el.shadowRoot) look(el.shadowRoot);
+      const r = el.getBoundingClientRect();
+      if (r.height < 2 || r.bottom <= from || r.top >= to) continue;
+      const over = places.filter((x) => !met.has(x) && r.left <= x && r.right > x);
+      if (over.length && takes(el) && !pinned(el)) for (const x of over) met.add(x);
+    }
+  };
+  if (places.length) look(document);
+  return places.filter((x) => !met.has(x));
+})`;
+async function wheelPlaces(cdp, width, turn) {
+  const { result } = await inOwnWorld(cdp, (contextId) => cdp.send("Runtime.evaluate", { contextId, expression: `${WHEEL_PLACES}(${Math.round(turn)})`, returnByValue: true }, 5_000)).catch(() => ({}));
   const found = result && Array.isArray(result.value) ? result.value : [];
   return found.slice(0, 3).filter((x) => typeof x === "number" && x >= 0 && x < width);
 }
@@ -83,18 +110,42 @@ function scrollTo(cdp, top) {
 }
 
 // Back to the top in one turn of the wheel, from the left edge where it can be
-// and, where the page is not there then, from the next such place: an app's list
+// and, where the page is not there then, from the next such place, which is looked
+// for anew, as other things stand there once the page has moved: an app's list
 // at the left edge has a scroller of its own, which took the turn, and the page
 // stood at its end while its logo and its first words were looked for. A page
 // that neither turn brings there is sent there.
 async function toTop(cdp, { width, height, viewportHeight }) {
-  for (const x of (await wheelPlaces(cdp, width)).slice(0, 2)) {
-    await wheel(cdp, x, Math.floor(viewportHeight / 2), -(height + viewportHeight));
-    await sleep(600);
-    if ((await metrics(cdp)).scrollY <= 0) return;
+  const turn = -(height + viewportHeight);
+  for (const turned = []; turned.length < 2; ) {
+    const x = (await wheelPlaces(cdp, width, turn)).find((place) => !turned.includes(place));
+    if (x === undefined) break;
+    turned.push(x);
+    await wheel(cdp, x, Math.floor(viewportHeight / 2), turn);
+    if (await comesToTop(cdp)) return;
   }
   await scrollTo(cdp, 0);
+  await comesToTop(cdp);
+}
+
+// Whether the page comes to its top, by itself or by the wheel's last turn: one
+// that snaps or eases its scrolling is on its way for some time. Asked until it
+// says the same three times, as a busy machine can have no new frame between two
+// looks, TOP_WAIT_MS at most. One within a tenth of a screen of its top is given
+// all of that: an eased page goes its last pixel slowest.
+const TOP_WAIT_MS = 5_000;
+async function comesToTop(cdp) {
   await sleep(600);
+  let last = Infinity;
+  let same = 0;
+  for (const end = Date.now() + TOP_WAIT_MS; ; ) {
+    const { scrollY, viewportHeight } = await metrics(cdp);
+    if (scrollY <= 0) return true;
+    same = scrollY === last ? same + 1 : 0;
+    if (Date.now() >= end || (same >= 2 && scrollY > viewportHeight / 10)) return false;
+    last = scrollY;
+    await sleep(250);
+  }
 }
 
 // Wheel down a screen at a time until the bottom, re-reading the height so
@@ -112,7 +163,7 @@ async function walk(cdp) {
     if (m.scrollY + m.viewportHeight >= m.height - 2) break;
     walked = true;
     const before = m.scrollY;
-    const [x] = await wheelPlaces(cdp, m.width);
+    const [x] = await wheelPlaces(cdp, m.width, step);
     if (x !== undefined) {
       await wheel(cdp, x, midY, step);
       await sleep(STEP_PAUSE_MS);

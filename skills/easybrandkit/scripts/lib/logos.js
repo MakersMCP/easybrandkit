@@ -1732,8 +1732,10 @@ function decodePng(png) {
 }
 
 // How much of a picture, from 0 to 1, is the color most of it has: 1 for one that
-// cannot be read.
-function oneColor(png) {
+// cannot be read. open: a row of points, across of them on each line over the whole
+// picture, "1" for each that is to count. They alone are looked at where they are a
+// tenth of all or more.
+function oneColor(png, open = "", across = 1) {
   let image;
   try {
     image = decodePng(png);
@@ -1741,15 +1743,16 @@ function oneColor(png) {
     return 1;
   }
   if (!image) return 1;
+  const down = open.length / across;
+  const points = [...open].flatMap((one, i) => (one === "1" ? [[Math.floor((((i % across) + 0.5) * image.width) / across), Math.floor(((Math.floor(i / across) + 0.5) * image.height) / down)]] : []));
+  const looked = open && points.length >= open.length / 10 ? points : Array.from({ length: image.width * image.height }, (_, i) => [i % image.width, Math.floor(i / image.width)]);
   const counts = new Map();
-  for (let y = 0; y < image.height; y++) {
-    for (let x = 0; x < image.width; x++) {
-      const [r, g, b] = image.pixel(x, y);
-      const color = ((r >> 3) << 10) | ((g >> 3) << 5) | (b >> 3);
-      counts.set(color, (counts.get(color) || 0) + 1);
-    }
+  for (const [x, y] of looked) {
+    const [r, g, b] = image.pixel(x, y);
+    const color = ((r >> 3) << 10) | ((g >> 3) << 5) | (b >> 3);
+    counts.set(color, (counts.get(color) || 0) + 1);
   }
-  return Math.max(...counts.values()) / (image.width * image.height);
+  return Math.max(0, ...counts.values()) / looked.length;
 }
 
 // Whether a cut shows nothing but its ground, a color or one that runs into
