@@ -13,7 +13,7 @@ const test = require("node:test");
 const { makeKit } = require("../skills/easybrandkit/scripts/lib/kit");
 const { launch, openPage, navigate, killBrowsers } = require("../skills/easybrandkit/scripts/lib/chrome");
 const { findLogos } = require("../skills/easybrandkit/scripts/lib/logos");
-const { metrics, walk, hideOverlays, overlaysOf, freeScroll } = require("../skills/easybrandkit/scripts/lib/page");
+const { metrics, walk, waitForContent, hideOverlays, overlaysOf, freeScroll } = require("../skills/easybrandkit/scripts/lib/page");
 const { guardFor } = require("../skills/easybrandkit/scripts/lib/address");
 const { setTimeLimit } = require("../skills/easybrandkit/scripts/lib/time");
 const { noBrowserHere } = require("./temp-skip");
@@ -392,6 +392,36 @@ test("a page that is a map with no link on it is read, one not drawn by the time
   for (const other of ["#ff00aa", "#00aaff"]) assert.ok(!colors.includes(other), `${other} of the offer: ${colors}`);
   assert.ok(!JSON.stringify(kit.text).includes("Ride free"), JSON.stringify(kit.text));
   assert.equal(kit.notes.filter((note) => note.startsWith("The map, game or scene that the first screen is was still one color when screen-01.png was taken")).length, 1, JSON.stringify(kit.notes));
+});
+
+test("a page of one screen without a link or a picture is read once it has something to use or some words to read, the same at three looks; not while it says it is loading, under a cookie bar, or while what it says goes on changing", { skip: noBrowser }, async (t) => {
+  const maker = '<h1>Password maker</h1><output>k3-Xw9</output><input type="range"><button>Copy</button>';
+  await withTab(t, async ({ cdp, show }) => {
+    for (const [what, body, answer] of [
+      ["a tool of words, a slider and a button", maker, "content"],
+      ["the same in an element of its own kind", component(maker), "content"],
+      ["some words alone", "<h1>The last page</h1><p>Jump from line to line until the book ends.</p>", "content"],
+      ["some words in Japanese", "<p>毎日の練習をここに書き留めましょう。忘れないうちに。</p>", "content"],
+      ["one word", "<h1>Acme</h1>", "no time"],
+      ["a button beside a line that it is loading", "<p>Loading…</p><button>Cancel</button>", "no time"],
+      ["a cookie bar over nothing", '<div style="position:fixed;left:0;right:0;bottom:0;height:120px">This site sets cookies to remember what you chose. <button>OK</button></div>', "no time"],
+      ["a button before the rest of an app", '<button>Theme</button><p id="rest"></p><script>let n = 0; setInterval(() => { rest.textContent = `Step ${++n}`; }, 300)</script>', "no time"],
+      ["words nobody sees", '<p style="opacity:0">Jump from line to line until the book ends, and then begin again.</p>', "no time"],
+    ]) {
+      await show(`<!doctype html><title>A page</title>${body}`);
+      // The wait ends where a run has 50 s left: six seconds from here.
+      setTimeLimit(56_000);
+      assert.equal(await waitForContent(cdp), answer, what);
+    }
+  });
+  const { server, origin } = await serve((req, res) => (req.url === "/" ? res.writeHead(200, { "content-type": "text/html; charset=utf-8" }).end(`<!doctype html><title>Keys</title><style>button{background:#7c3aed;color:#fff;border:0;padding:12px 30px}</style>${maker}`) : res.writeHead(404).end()));
+  t.after(() => server.close());
+  setTimeLimit(120_000);
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "easybrandkit-tool-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const { kit } = await makeKit(`${origin}/`, { dir: path.join(dir, "kit"), stores: false });
+  assert.equal(kit.text.headings[0].text, "Password maker");
+  assert.ok(kit.colors.some((color) => color.hex === "#7c3aed"), JSON.stringify(kit.colors));
 });
 
 test("a page of one screen under a wall of another color has its own ground and colors", { skip: noBrowser }, async (t) => {
