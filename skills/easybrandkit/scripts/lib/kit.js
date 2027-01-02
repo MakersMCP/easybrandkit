@@ -178,8 +178,9 @@ function sameLetters(one, other) {
   return plainForms(one).some((form) => forms.includes(form));
 }
 
-// The site's name: og:site_name, else the title up to its first separator
-// ("Acme | Payments for teams" is Acme), else the host name. A page past the
+// The site's name: og:site_name (of one with a tagline the name alone), else the
+// title up to its first separator ("Acme | Payments for teams" is Acme), else the
+// host name, written as the title writes it where it does. A page past the
 // home page, read as given when the home page could not be read (deeper),
 // can put its own subject first ("Features · Acme") or its brand ("PDF.js -
 // Home", "Jekyll • Simple, blog-aware, static sites"). When its title has
@@ -191,9 +192,9 @@ function sameLetters(one, other) {
 // part comes after what that alt text names, and is not taken when it only
 // says what kind of page it is.
 function brandName(siteName, title, url, { deeper = false, logo = "" } = {}) {
-  const own = plainText(siteName, 200);
-  if (own) return own;
   const label = hostShown(new URL(url).hostname.replace(/^www\./, "")).split(".")[0];
+  const own = plainText(siteName, 200);
+  if (own) return shortName(own, label);
   // By now one space stands between two words, whatever the page wrote.
   const parts = plainText(title).split(/ [|·•:\u2013\u2014-] /);
   const fits = (part) => Boolean(part) && part.length <= 40 && !(deeper && PAGE_KIND.test(part));
@@ -207,8 +208,42 @@ function brandName(siteName, title, url, { deeper = false, logo = "" } = {}) {
     if (shortest) return shortest;
   }
   if (mark) return mark;
+  // "Acme: payments for teams" has no blank before its colon. What stands before it
+  // is the name where the host says the same, or, where the whole is too long for
+  // one, begins alike ("Acme 3.0: ..." on acme3.com): else it is as well an offer,
+  // "Buy anvils online: ...".
+  const head = parts[0].split(": ")[0];
+  if (head !== parts[0] && fits(head) && (sameLetters(head, label) || (!fits(parts[0]) && beginsAlike(head, label)))) return head;
   if (fits(parts[0])) return parts[0];
-  return label.charAt(0).toUpperCase() + label.slice(1);
+  return asWritten(title, label) || label.charAt(0).toUpperCase() + label.slice(1);
+}
+
+function beginsAlike(name, label) {
+  const forms = plainForms(label);
+  return plainForms(name).some((form) => forms.some((other) => Math.min(form.length, other.length) > 2 && (form.startsWith(other) || other.startsWith(form))));
+}
+
+// A site name that holds a tagline too, "Acme: ship your anvils faster": the part that
+// the host names, and of more words than a name has (as in findLogos) the shortest.
+const NAME_WORDS = 5;
+function shortName(own, label) {
+  const parts = own.split(/\s*[|:\u2013\u2014·•]\s+|\s+-\s+/).filter(Boolean);
+  if (parts.length < 2) return own;
+  const words = (part) => part.split(" ").length;
+  return parts.find((part) => sameLetters(part, label)) || (words(own) > NAME_WORDS ? parts.reduce((least, part) => (words(part) < words(least) ? part : least)) : own);
+}
+
+// The words of a title that have the letters of its host's label, as the page writes
+// them: OpenII, where the label would give Openii. "" when it has none.
+function asWritten(title, label) {
+  const words = plainText(title, 500).split(" ").map((word) => word.replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, ""));
+  for (let at = 0; at < words.length; at++) {
+    for (let end = at + 1; end <= Math.min(words.length, at + 4); end++) {
+      const said = words.slice(at, end).filter(Boolean).join(" ");
+      if (said && sameLetters(said, label)) return said;
+    }
+  }
+  return "";
 }
 
 // The logo's own color joins the page's colors, right after the buttons,

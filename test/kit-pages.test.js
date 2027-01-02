@@ -79,6 +79,21 @@ test("addresses: bare domains get https, sub-pages point to the home page", () =
   assert.equal(brandName("", "", "https://www.acme.com/"), "Acme");
   // A home page's logo does not name it, and its title's first part does.
   assert.equal(brandName("", "Acme | Payments for teams", "https://acme.com/", { logo: "Globex" }), "Acme");
+  // Its title can set the name off by a colon alone, and where no part of it is as
+  // short as a name, its host's letters are written as the page writes them.
+  assert.equal(brandName("", "AcmeII: an open firmware for the enhanced Anvil IIe", "https://acmeii.gs/"), "AcmeII");
+  assert.equal(brandName("", "Acme 3.0: all of metalwork, from nails to current research", "https://acme3.example.com/"), "Acme 3.0");
+  assert.equal(brandName("", "Acme: payments for teams", "https://acme.com/"), "Acme");
+  assert.equal(brandName("", "Discover the AcmeII, an open firmware for the enhanced Anvil IIe", "https://acmeii.gs/"), "AcmeII");
+  assert.equal(brandName("", "Anvils by Ann Acme. Senior metalwork. Shipped. Since 1999.", "https://annacme.com/"), "Ann Acme");
+  assert.equal(brandName("", "Mission: Anvil | Acme Pictures", "https://missionanvil.com/"), "Mission: Anvil");
+  assert.equal(brandName("", "Buy anvils online: free delivery and thirty days to send them back", "https://acme.com/"), "Acme");
+  // A site that gives its tagline with its name: the part its host names, else the
+  // shortest of a long one.
+  assert.equal(brandName("Acme: ship your anvils faster", "Home", "https://acme.com/"), "Acme");
+  assert.equal(brandName("Ann Acme (blog) - Articles about anvils, rockets and springs", "Latest posts - Ann Acme (blog)", "https://annacme.blog/"), "Ann Acme (blog)");
+  assert.equal(brandName("Ship your anvils faster and cheaper | Acme", "Home", "https://getacme.com/"), "Acme");
+  assert.equal(brandName("Acme - Anvils", "Home", "https://getacme.com/"), "Acme - Anvils");
   // A page past the home page, read as given, can put its own subject first
   // or its brand: the part of its title that its logo or its host names,
   // else of those that do not just say what kind of page it is, the one of
