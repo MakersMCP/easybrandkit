@@ -25,6 +25,7 @@ const { capture, metrics, nearest, OWN_MEMBER, OVERLAY_STYLES, openShare, overla
 const { sleep, outOfTime, timeLeft, LONGEST_TIMER } = require("./time");
 const { plainText, noEndSlashes, xmlText } = require("./text");
 const { isDark } = require("./brandyml");
+const { hexOf } = require("./color");
 const { SVG_FILE, WHY_NONE, holdsCode } = require("./svgclean");
 
 const LOGO_MAX = 6;
@@ -218,12 +219,6 @@ function brandTokens(pageUrl, siteName) {
   return [...tokens].filter((token) => token.length >= 3 && !BRAND_STOPWORDS.has(token));
 }
 
-function cssColorToHex(color) {
-  const m = String(color || "").match(/rgba?\(\s*(\d+)[,\s]+(\d+)[,\s]+(\d+)(?:[,\s/]+([\d.]+))?/);
-  if (!m || (m[4] !== undefined && parseFloat(m[4]) === 0)) return "";
-  return "#" + [m[1], m[2], m[3]].map((v) => Number(v).toString(16).padStart(2, "0")).join("");
-}
-
 // An app store listing or a social profile, as one canonical URL; share and
 // intent links and bare home pages are not the brand's own pages, and neither
 // is a link no one would write, which a site can make long to keep the
@@ -280,7 +275,8 @@ function iconHost(raw, base) {
 
 // The styles the snapshot has of each element, which styleOf below gives by
 // their places here.
-const STYLES = [...new Set(["visibility", "opacity", "background-color", "overflow-x", "overflow-y", "color", "font-family", "position", "z-index", "background-image", "mask-image", ...OVERLAY_STYLES])];
+const STYLES = [...new Set(["visibility", "opacity", "background-color", "overflow-x", "overflow-y", "color", "font-family", "position", "z-index", "background-image", "mask-image", ...OVERLAY_STYLES, "display"])];
+const DISPLAY = STYLES.indexOf("display");
 
 // The marks, the look and the links of the page as it stands, read from one
 // DOM snapshot on a thread of its own, for as long as the run still has. It
@@ -534,7 +530,7 @@ function readSnapshot({ snap, pageUrl, pageWidth, pageHeight, alsoNamed, screenH
     return cut >= share * w * h;
   };
 
-  const backgroundOf = nearest(parents, (p) => cssColorToHex(styleOf(p, 2)));
+  const backgroundOf = nearest(parents, (p) => hexOf(styleOf(p, 2)));
   // Whole words that make up the name count too, without what stands between
   // them: a site at vuejs.org says "Vue.js", one at mercedes-benz.com
   // "Mercedes Benz".
@@ -747,8 +743,8 @@ function readSnapshot({ snap, pageUrl, pageWidth, pageHeight, alsoNamed, screenH
         const parentBox = boxOf(p);
         if (parseFloat(styleOf(p, 1)) === 0) return;
         // <html> and <body> scroll the page rather than clip it, even with
-        // overflow-x: hidden and a viewport-high box.
-        const clips = names[p] !== "HTML" && names[p] !== "BODY" && [styleOf(p, 3), styleOf(p, 4)].some((v) => v && v !== "visible");
+        // overflow-x: hidden and a viewport-high box. A box in a line cuts nothing.
+        const clips = names[p] !== "HTML" && names[p] !== "BODY" && styleOf(p, DISPLAY) !== "inline" && [styleOf(p, 3), styleOf(p, 4)].some((v) => v && v !== "visible");
         if (clips && parentBox && !inside(box, parentBox, 0.8)) return;
         const a = attrs(p);
         const role = roleOf(p);
@@ -990,13 +986,10 @@ function readSnapshot({ snap, pageUrl, pageWidth, pageHeight, alsoNamed, screenH
 // its large surfaces, and its heading and body typefaces. Only solid colours
 // count: a 10% tint behind a card is not a brand colour. Buttons and links
 // count only in colour: white, grey and black ones (a language switch,
-// footer links) say nothing of the brand.
-function solidHex(css) {
-  const m = String(css || "").match(/rgba?\(\s*(\d+)[,\s]+(\d+)[,\s]+(\d+)(?:[,\s/]+([\d.]+)(%?))?/);
-  if (!m) return "";
-  if (m[4] !== undefined && parseFloat(m[4]) / (m[5] ? 100 : 1) < 0.9) return "";
-  return "#" + [m[1], m[2], m[3]].map((v) => Number(v).toString(16).padStart(2, "0")).join("");
-}
+// footer links) say nothing of the brand. A link's colour is that of its words:
+// where they have one of their own, the link keeps the browser's blue, and nobody
+// sees that.
+const solidHex = (css) => hexOf(css, 0.9);
 
 const colourful = (hex) => {
   const [r, g, b] = [1, 3, 5].map((k) => parseInt(hex.slice(k, k + 2), 16));
@@ -1064,6 +1057,13 @@ function brandLook(names, parents, roleOf, boxOf, styleOf, paintOf, over, pageWi
   };
   const family = once((css) => plainText(String(css || "").split(",")[0].replace(/["']/g, ""), 200));
   const fonts = {};
+  const linkAround = nearest(parents, (p) => (names[p] === "A" ? p : 0));
+  const inks = new Map();
+  names.forEach((name, i) => {
+    const box = name === "#text" && boxOf(i);
+    const link = box && box[2] > 0 && box[3] > 0 && linkAround(i);
+    if (link && !inks.has(link)) inks.set(link, styleOf(i, 5));
+  });
   let header = "";
   let footer = "";
   names.forEach((name, i) => {
@@ -1079,7 +1079,7 @@ function brandLook(names, parents, roleOf, boxOf, styleOf, paintOf, over, pageWi
     }
     if (name === "P" && !fonts.body) fonts.body = family(styleOf(i, 6));
     if (isBrandButton(name, role, background, w, h)) add("button", background);
-    const linkColour = name === "A" && !background && /^(P|LI)$/.test(names[parents[i]] || "") ? solidHex(styleOf(i, 5)) : "";
+    const linkColour = name === "A" && !background && /^(P|LI)$/.test(names[parents[i]] || "") ? solidHex(inks.get(i)) : "";
     if (linkColour && colourful(linkColour)) add("link", linkColour);
     if (background && w >= pageWidth * 0.5 && h >= 80) add("surface", background, w * h);
     if (background && !header && (name === "HEADER" || role === "banner") && y <= 120 && h <= 400) header = background;
@@ -1209,15 +1209,57 @@ async function readWords(cdp, targets) {
 // transforms, so a logo inside a scaled product mockup was cut from the
 // wrong place (the mockup's window buttons came back as "the logo"). When
 // the node is gone by now (a header that re-creates its logo when the page
-// returns to the top), the snapshot's layout box stands in.
+// returns to the top), the snapshot's layout box stands in. Of a picture that the
+// boxes around it cut, as a header that shows its logo in two pieces does, it is the
+// part they let show: the rest is an empty place in the cut.
+const LET_SHOW = `function () {${OWN_MEMBER}
+  const [parentOf, boxOf, slotOf] = [own(Node, "parentNode"), own(Element, "getBoundingClientRect"), own(Element, "assignedSlot")];
+  const hostOf = own(ShadowRoot, "host");
+  const part = [-1e9, -1e9, 1e9, 1e9];
+  let { position } = getComputedStyle(this);
+  let at = this;
+  for (let up = 0; at && up < 200; up++) {
+    at = (at instanceof Element && slotOf(at)) || (at instanceof ShadowRoot ? hostOf(at) : parentOf(at));
+    if (!(at instanceof Element)) continue;
+    if (at === document.body || at === document.documentElement) break;
+    const style = getComputedStyle(at);
+    // What is placed by itself is cut by the box it is placed in and those around that.
+    const holds = style.transform !== "none" || style.filter !== "none" || (position !== "fixed" && style.position !== "static");
+    if (/^(?:absolute|fixed)$/.test(position) && !holds) continue;
+    position = style.position;
+    if ((style.overflowX === "visible" && style.overflowY === "visible") || /^(?:inline|contents)$/.test(style.display)) continue;
+    const box = boxOf(at);
+    part[0] = Math.max(part[0], box.left);
+    part[1] = Math.max(part[1], box.top);
+    part[2] = Math.min(part[2], box.right);
+    part[3] = Math.min(part[3], box.bottom);
+  }
+  return part;
+}`;
+async function letShow(cdp, mark) {
+  try {
+    return await inOwnWorld(cdp, async (executionContextId) => {
+      const { object } = await cdp.send("DOM.resolveNode", { backendNodeId: mark.backendNodeId, executionContextId });
+      const { result } = await cdp.send("Runtime.callFunctionOn", { objectId: object.objectId, functionDeclaration: LET_SHOW, returnByValue: true });
+      return Array.isArray(result.value) && result.value.every(Number.isFinite) ? result.value : null;
+    });
+  } catch {
+    return null;
+  }
+}
 async function paintedBox(cdp, mark, scrollY) {
   try {
     const { quads = [] } = await cdp.send("DOM.getContentQuads", { backendNodeId: mark.backendNodeId });
     if (quads.length > 0) {
       const xs = quads.flatMap((q) => [q[0], q[2], q[4], q[6]]);
       const ys = quads.flatMap((q) => [q[1], q[3], q[5], q[7]]);
-      const box = { x: Math.min(...xs), y: Math.min(...ys) + scrollY, w: Math.max(...xs) - Math.min(...xs), h: Math.max(...ys) - Math.min(...ys) };
-      return box.w >= 12 && box.h >= 10 ? box : null;
+      const boxed = (left, top, right, bottom) => ({ x: left, y: top + scrollY, w: right - left, h: bottom - top });
+      const whole = [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)];
+      const box = boxed(...whole);
+      if (!(box.w >= 12 && box.h >= 10)) return null;
+      const part = await letShow(cdp, mark);
+      const shown = part && boxed(...whole.map((edge, i) => (i < 2 ? Math.max : Math.min)(edge, part[i])));
+      return shown && shown.w >= 12 && shown.h >= 10 && (box.w - shown.w > 1 || box.h - shown.h > 1) ? shown : box;
     }
   } catch {
     // A detached node: fall back to the layout box below.

@@ -166,6 +166,11 @@ const MARGINS = [
   ["on a ground that changes its color slowly", `<header style="height:80px;padding:20px;background:linear-gradient(90deg,rgb(255,255,255),rgb(200,210,255))">${LOGO}</header>`, 12],
   ["over a picture", `<header style="height:80px;padding:20px;${PHOTO}">${LOGO}</header>`, 12, true],
   ["on a bar that leaves it a pixel", pill("padding:1px;background:rgb(240,230,220)"), 12, true],
+  // A header can show a picture in pieces, each in a box that cuts it: the rest of it
+  // is not on the page. (plus.excalidraw.com, 2027-01-02: an empty place beside the name.)
+  ["in a box that shows a part of it", HEADER.replace(LOGO, `<a href="/" style="display:block;width:120px;height:30px;overflow:hidden"><span style="display:block;margin-left:-20px;width:140px">${svg("rgb(10,60,160)", 140, 30)}</span></a>`), 12],
+  ["in a line whose box cuts nothing", HEADER.replace(LOGO, `<a href="/" style="display:inline;overflow:hidden;font-size:24px;line-height:28px">${svg("rgb(10,60,160)", 120, 30)}</a>`), 12],
+  ["placed out of a box that cuts what stands in it", HEADER.replace(LOGO, `<div style="position:relative;height:40px"><div style="width:110px;height:28px;overflow:hidden"><a href="/" style="position:absolute;left:0;top:0;height:30px">${svg("rgb(10,60,160)", 120, 30)}</a></div></div>`), 12],
 ];
 
 test("logos: no piece of a bar, of a line or of the page beside it stands in the margin of a cut, where the logo's ground is wide enough", { skip: noBrowser }, async (t) => {

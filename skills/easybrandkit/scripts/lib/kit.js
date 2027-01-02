@@ -294,7 +294,7 @@ const SCENE = `((across, down) => {
     if (!layers.has(one)) {
       const style = getComputedStyle(one);
       const bare = !(one instanceof SVGElement) && !/^(?:canvas|iframe|img|video|input|select|textarea)$/.test(one.localName) && ![...one.childNodes].some((node) => node.nodeType === 3 && node.data.trim());
-      layers.set(one, bare && style.backgroundImage === "none" && /^(?:transparent|rgba\\(.*, 0\\))$/.test(style.backgroundColor) && (!style.backdropFilter || style.backdropFilter === "none"));
+      layers.set(one, bare && style.backgroundImage === "none" && /^(?:transparent|.*[,/] 0\\))$/.test(style.backgroundColor) && (!style.backdropFilter || style.backdropFilter === "none"));
     }
     return layers.get(one);
   };
