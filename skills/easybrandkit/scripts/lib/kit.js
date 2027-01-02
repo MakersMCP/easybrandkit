@@ -277,13 +277,15 @@ async function sceneOf(cdp) {
 
 // A small picture of a scene: whether more than next to one color shows in it, looked
 // at where no panel of the app's lies over it, and how long it took to come. Null
-// where none came. app: the page is that scene, and has to show an edge in it too: many
-// a canvas is clear until its first frame, over a sky or a ground that goes softly from
-// one color to another. ground: an earlier such picture (png) that showed nothing drawn;
-// moved then says whether a tenth of the scene is another by now, and is null where the
-// two cannot be compared.
+// where none came. app: the page is that scene, and has to show an edge in it too: many a
+// canvas is clear until its first frame, over a sky or a ground that goes softly from one
+// color to another. small: no more than one small thing shows there, on a ground of one
+// color, which can be the scene and can be its own sign of loading. ground: an earlier such
+// picture (png) that showed nothing drawn; moved then says whether a tenth of the scene is
+// another by now, and is null where the two cannot be compared.
 const SCENE_PLAIN = 0.9;
 const EDGES_LEAST = 0.02;
+const SMALL_LEAST = 0.005;
 const MOVES_LEAST = 0.1;
 async function lookAt(cdp, { part: [x, y, width, height], open }, app = false, ground = null) {
   const { scrollY } = await metrics(cdp);
@@ -293,9 +295,11 @@ async function lookAt(cdp, { part: [x, y, width, height], open }, app = false, g
   const took = Date.now() - at;
   const png = Buffer.from(shot.data || "", "base64");
   const places = open || "1".repeat(SCENE_POINTS[0] * SCENE_POINTS[1]);
-  const drawn = oneColor(png, open, SCENE_POINTS[0]) < SCENE_PLAIN && (!app || edgesIn(png, places, SCENE_POINTS[0]) >= EDGES_LEAST);
+  const plain = oneColor(png, open, SCENE_POINTS[0]) >= SCENE_PLAIN;
+  const edges = app ? edgesIn(png, places, SCENE_POINTS[0]) : 1;
+  const drawn = !plain && edges >= EDGES_LEAST;
   const other = drawn || !ground ? null : changedIn(png, ground, places, SCENE_POINTS[0]);
-  return { took, drawn, png, moved: other === null ? null : other >= MOVES_LEAST };
+  return { took, drawn, small: app && plain && edges >= SMALL_LEAST, png, moved: other === null ? null : other >= MOVES_LEAST };
 }
 
 // Waits for a scene, a map, a figure in 3D or a game say, that the first screen
@@ -311,7 +315,8 @@ async function lookAt(cdp, { part: [x, y, width, height], open }, app = false, g
 // whose picture does not come at all is left to the picture itself, which has longer.
 // What shows nothing drawn and moves all over, at FLOWS_LEAST looks, is as it stays: soft
 // colors that flow, or dots, behind the words of a page that ends with the screen.
-// learned: what one wait learned of such a ground, for the next.
+// learned: what one wait learned of such a ground, or of a scene that shows one small thing
+// and no more to the end of its time, for the next.
 // True where a page that is a drawing still showed no more than its ground at the end.
 const SCENE_MS = 10_000;
 const SCENE_MOST_MS = 16_000;
@@ -321,21 +326,25 @@ async function waitForScene(cdp, opened, learned = {}) {
   let scene = await sceneOf(cdp);
   if (!scene) return false;
   const app = !scene.framed && isOneDrawing(await openShare(cdp));
-  let blank = false;
+  let [blank, small] = [false, false];
   let [ground, flows] = [null, 0];
   for (let quick = 0; quick < 2 || (app && Date.now() - opened < SCENE_MS); ) {
     const at = Date.now();
-    if (at - opened >= (app ? SCENE_MOST_MS : SCENE_MS) || timeLeft() <= 45_000) break;
+    if (at - opened >= (app ? SCENE_MOST_MS : SCENE_MS)) {
+      learned.small = learned.small || small;
+      break;
+    }
+    if (timeLeft() <= 45_000) break;
     const look = await lookAt(cdp, scene, app, ground);
     if (!look) break;
-    blank = app && !look.drawn;
+    [blank, small] = [app && !look.drawn, look.small];
     if (look.drawn) [ground, flows] = [null, 0];
     else if (!ground || look.moved !== false) [ground, flows] = [look.png, flows + (look.moved ? 1 : 0)];
     if (!scene.framed && flows >= (learned.flows ? 1 : FLOWS_LEAST)) {
       learned.flows = true;
       return false;
     }
-    quick = look.drawn && look.took <= SCENE_QUICK_MS ? quick + 1 : 0;
+    quick = (look.drawn || (small && learned.small)) && look.took <= SCENE_QUICK_MS ? quick + 1 : 0;
     await sleep(Math.max(0, SCENE_QUICK_MS - look.took));
     scene = (await sceneOf(cdp)) || scene;
   }
@@ -365,7 +374,7 @@ async function captureFirstScreen(cdp, dir, { header = false, marks = [], opened
   await waitForScene(cdp, opened, learned);
   const m = await metrics(cdp);
   await hideOverlays(cdp, m.width, m.viewportHeight, marks);
-  if (await waitForScene(cdp, Date.now() - SCENE_MS, learned)) notes.push("The map, game or scene that the first screen is was still next to empty when screen-01.png was taken, as one not drawn yet is: a computer with a graphics chip draws it sooner.");
+  if (await waitForScene(cdp, Date.now() - SCENE_MS, learned)) notes.push("The map, game or scene that the first screen is was still next to empty when screen-01.png was taken: where that picture lacks it, it was not drawn yet, and a computer with a graphics chip draws it sooner.");
   const shot = await capture(cdp, 0, 0, m.width, m.viewportHeight, 2, false);
   const png = Buffer.from(shot.data || "", "base64");
   if (png.length < 24) return [];

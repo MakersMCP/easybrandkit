@@ -168,6 +168,20 @@ const PINNED = {
     ["a bar at the foot with one link, to an offer", `${PAGE}${footBar('<a href="/sale">Black Friday: 50% off today</a>')}`, "bar"],
     ["one with one button, to an app", `${PAGE}${footBar("<button>Open in the app</button>")}`, "bar"],
     ["a dock of links to other sites, icons alone", `${PAGE}${footBar(["x.com", "github.com", "youtube.com"].map((host) => `<a href="https://${host}/acme">${picture(24, 24)}</a>`).join(" "))}`, "bar"],
+    ["one with one button, to an app, in Turkish", `${PAGE}${footBar("<button>Uygulamada aç</button>")}`, "bar"],
+    ["one to an app, in Swedish", `${PAGE}${footBar("<button>Öppna i appen</button>")}`, "bar"],
+    ["one that asks for a mail address, in Turkish, by a field that does not say so", `${PAGE}${footBar('Yeni lambaları ilk sen gör <input placeholder="E-posta adresin"> <button>Kaydol</button>')}`, "bar"],
+    ["one to an app with a second button, in French", `${PAGE}${footBar("<button>Ouvrir dans l'appli</button><button>Plus tard</button>")}`, "bar"],
+    ["one with two links, one of them to a price cut", `${PAGE}${footBar('<a href="/sale">20% off this week</a> <a href="/shop">See the lamps</a>')}`, "bar"],
+    ["one with one link, to an offer without a figure", `${PAGE}${footBar('<a href="/winter">Our winter collection is here</a>')}`, "bar"],
+    ["one of consent buttons alone, in Chinese", `${PAGE}${footBar("<button>全部拒绝</button><button>全部接受</button>")}`, "bar"],
+    ["one of them in Japanese", `${PAGE}${footBar("<button>すべて許可</button><button>必須のみ</button>")}`, "bar"],
+    ["one of them in German, with a choice", `${PAGE}${footBar("<button>Alle annehmen</button><button>Ablehnen</button><button>Auswahl ändern</button>")}`, "bar"],
+    ["a bar on cookies in the column of an app that came in moving, and not its tabs", `<header style="height:60px">${LOGO}</header><div style="position:relative;width:430px;height:840px;margin:0 auto;overflow:hidden;transform:translateY(0)"><h1>Orders</h1><p>Two on their way</p><div id="bar" class="pin" style="left:0;right:0;bottom:80px;height:120px;background:#fff">Sitemizde çerez kullanıyoruz. <button>Kabul et</button><button>Reddet</button></div><div id="tabs" class="pin" style="left:0;right:0;bottom:0;height:70px;background:#111"><a href="/">Home</a> <a href="/b">Orders</a> <a href="/c">You</a></div></div>`, "bar"],
+    ["a chat's button in the page's own wrapper, narrower than the screen, under a header", `<header style="height:60px">${LOGO}</header><div style="width:1200px;margin:0 auto;transform:translateY(0)">${TOP}${MORE}<div id="chat" class="pin" style="right:20px;bottom:20px;width:60px;height:60px;background:#0a0">Chat</div></div>`, "chat"],
+    ["an offer that hangs out of a header of glass that sticks", `<header style="position:sticky;top:0;height:64px;backdrop-filter:blur(8px);background:#fffc">Acme <a href="/a">Product</a><div id="offer" class="pin" style="left:20px;top:80px;width:500px;height:90px;background:#fc0">15% off your first lamp</div></header><h1 style="margin:30px 40px">Acme for teams</h1>${MORE}`, "offer"],
+    ["an offer on a page of one screen that is a wall of square photos", `<header style="height:60px">${LOGO}</header><div style="display:grid;grid-template-columns:repeat(5,320px)">${`<img alt="" width="320" height="320" style="background:#789" src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7">`.repeat(10)}</div>${corner("offer", "Prints, 20% off this week")}`, "offer"],
+    ["an offer with a × over a map, and not the shop finder that runs down its side and folds away", `${MAP}<div id="shops" class="pin" style="left:16px;top:16px;bottom:16px;width:340px;background:#fff"><h2>Shops</h2><button aria-label="Close">×</button>${["Old Town", "Harbor", "Station", "Park"].map((name) => `<p><a href="/shop">${name}</a></p>`).join("")}</div>${corner("offer", "Our new lamps <button>×</button>")}`, "offer"],
     ["three round buttons at the corner of a page that scrolls", `${PAGE}${keys(["one", "two", "three"])}`, "one, two, three"],
     ["two buttons alone on a page that ends with the screen", `<h1>Acme</h1><p>For teams</p>${keys(["one", "two"])}`, "one, two"],
     ["a note over an app's own box", `<div id="app" class="all" style="overflow:auto">${TOP}${MORE}</div><div id="note" class="pin" style="right:20px;bottom:20px;width:300px;height:80px;background:#c00">We use cookies</div>`, "note"],
@@ -236,6 +250,19 @@ const PINNED = {
     ["the keys of a game, each pinned by itself", `<h1>The last page</h1><p>Jump from line to line</p>${keys(["left", "right", "jump", "run"])}`, ""],
     ["the same keys in a component", `<h1>The last page</h1><p>Jump from line to line</p>${component(keys(["left", "right", "jump", "run"]))}`, ""],
     ["the keys of a game in one box", `<h1>The last page</h1><p>Jump from line to line</p>${corner("pad", "<button>left</button><button>right</button><button>jump</button>")}`, ""],
+    ["the keys of a game spread along the foot of the screen", `<h1>The last page</h1>${["left", "jump", "right"].map((name, i) => `<button id="${name}" class="pin" style="left:${60 + i * 500}px;bottom:20px;width:74px;height:74px;background:#222;color:#fff">${name}</button>`).join("")}`, ""],
+    ["the keyboard of a game of words", `<h1>Five letters</h1><p>Guess the word</p><div id="keyboard" class="pin" style="left:400px;right:400px;bottom:0;height:200px;background:#eee">${[..."QWERTYUIOPASDFGHJKLZXCVBNM"].map((letter) => `<button>${letter}</button>`).join("")}</div>`, ""],
+    ["the keys of a calculator", `<h1>Calculator</h1><p>It answers as you type</p>${corner("pad", [..."789÷456×123−0.=+"].map((key) => `<button>${key}</button>`).join(""))}`, ""],
+    ["four keys of one letter each, X among them", `<h1>The last page</h1><p>Jump from line to line</p>${corner("pad", [..."ABXY"].map((key) => `<button>${key}</button>`).join(""))}`, ""],
+    ["a panel over a map with a search and two filters that each close", `${MAP}<div id="panel" class="pin" style="left:60px;top:200px;width:300px;height:500px;background:#fff"><input placeholder="Search a place"><p>Open now <button>×</button></p><p>Bikes <button>×</button></p></div>`, ""],
+    ["cards in a clear layer over a map, a tip among them that closes", `${MAP}${LAYER(`<div id="cards" style="position:absolute;left:0;top:0;bottom:0;width:360px">${["Roads", "Trams"].map((name) => `<div style="margin:16px;height:200px;background:#fff">${name} <button>Mix</button></div>`).join("")}<div style="margin:16px;height:80px;background:#fff">Scroll to zoom <button>×</button></div></div>`)}`, ""],
+    ["the field of a chat at the foot, a little above the edge", `${PAGE}<div id="ask" class="pin" style="left:400px;right:400px;bottom:32px;height:56px;background:#eee"><input placeholder="Ask anything"></div>`, ""],
+    ["one beside a menu, its button a picture, with a line on what it is", `<div id="menu" class="pin" style="left:0;top:0;bottom:0;width:260px;background:#eee"><a href="/">New chat</a></div><main style="margin-left:260px">${TOP}${MORE}</main><div id="ask" class="pin" style="left:260px;right:0;bottom:0;height:110px;background:#fff"><textarea placeholder="Ask anything"></textarea><button aria-label="Send">${picture(20, 20)}</button><p>It can make mistakes, so look at what it says.</p></div>`, ""],
+    ["one whose field is no form's, as an editor's is", `${PAGE}${footBar('<div contenteditable="true">Write a message</div>')}`, ""],
+    ["a bar at the foot with the page's main button that speaks of an application", `${PAGE}${footBar("<button>Start your application</button>")}`, ""],
+    ["an app's tabs in Turkish, one of them what is approved and one its settings", `${PAGE}${footBar(["Ana sayfa", "Talepler", "Onaylar", "Ayarlar"].map((name) => `<a href="/x">${name}</a>`).join(" "))}`, ""],
+    ["buttons for an app's tabs in German, two of them answers by their words", `${PAGE}${footBar(["Neu", "Akzeptiert", "Abgelehnt", "Einstellungen"].map((name) => `<button>${name}</button>`).join(""))}`, ""],
+    ["the same in Chinese", `${PAGE}${footBar(["已接受", "待处理", "设置"].map((name) => `<button>${name}</button>`).join(""))}`, ""],
     ["a panel and a dial over a map laid out of pictures", `${TILES}${PANEL}${DIAL}`, ""],
     ["a tab bar of icons alone", `${PAGE}${footBar(["/", "/find", "/me"].map((href) => `<a href="${href}">${picture(24, 24)}</a>`).join(" "))}`, ""],
     ["a rounded one in the middle, a little above the edge", `${PAGE}<div id="dock" class="pin" style="left:600px;right:600px;bottom:16px;height:64px;border-radius:32px;background:#111">${["Home", "Search", "You"].map((word) => `<button>${word}</button>`).join("")}</div>`, ""],
@@ -443,6 +470,51 @@ test("a page of one screen without a link or a picture is read once it has somet
   const { kit } = await makeKit(`${origin}/`, { dir: path.join(dir, "kit"), stores: false });
   assert.equal(kit.text.headings[0].text, "Password maker");
   assert.ok(kit.colors.some((color) => color.hex === "#7c3aed"), JSON.stringify(kit.colors));
+});
+
+// What an app shows while it starts: what it says, beside a sign that moves, and the grey
+// bars that stand in for what is to come. A page that says few words all its life, or never
+// the same twice, looks much like it.
+test("the screen an app starts on is no content, whatever it says beside a sign that turns, and nor are the grey bars under its first buttons; a page of a few words is after ten looks, and one whose words never stand still after eight", { skip: noBrowser }, async (t) => {
+  const MOVES = "<style>@keyframes turn { to { transform: rotate(360deg) } } @keyframes fade { 50% { opacity: .4 } }</style>";
+  const STARTS = "<h1>Setting up your workspace</h1><p>This usually takes less than a minute. Please keep this tab open.</p>";
+  const fades = "animation:fade 1.5s infinite";
+  const bars = (attributes) => `<button>Menu</button>${`<div ${attributes}></div>`.repeat(3)}`;
+  const wrong = [];
+  await withTab(t, async ({ cdp, show }) => {
+    for (const [what, body, answer] of [
+      ["words beside a ring that turns", `${MOVES}<div style="width:40px;height:40px;border:4px solid #ccc;border-top-color:#06c;border-radius:50%;animation:turn 1s linear infinite"></div>${STARTS}`, "no time"],
+      ["beside one its svg turns", `<svg width="40" height="40" viewBox="0 0 40 40"><path d="M20 4a16 16 0 0 1 16 16" stroke="#06c" fill="none"><animateTransform attributeName="transform" type="rotate" from="0 20 20" to="360 20 20" dur="1s" repeatCount="indefinite"/></path></svg>${STARTS}`, "no time"],
+      ["beside three dots that fade", `${MOVES}<p>${`<i style="display:inline-block;width:8px;height:8px;background:#06c;${fades}"></i> `.repeat(3)}</p>${STARTS}`, "no time"],
+      ["beside a thin bar that does", `${MOVES}<div style="width:240px;height:4px;background:#06c;${fades}"></div>${STARTS}`, "no time"],
+      ["grey bars that fade under an app's first button", `${MOVES}${bars(`style="height:60px;margin:16px;background:#eee;${fades}"`)}`, "no time"],
+      ["the same that stand still, by their name", bars('class="card-skeleton" style="height:60px;margin:16px;background:#eee"'), "no time"],
+      ["a button that fades beside some words", `${MOVES}<p>Jump from line to line until the book ends.</p><button style="${fades}">Start</button>`, "content"],
+      ["a name, and when it opens by a clock", '<h1>Driftwood</h1><p>Opens in <b id="clock"></b></p><script>setInterval(() => { clock.textContent = new Date().toISOString().slice(11, 19); }, 250)</script>', "content"],
+      ["a headline that types itself beside a button", '<h1 id="line"></h1><button>Start</button><script>let n = 0; setInterval(() => { line.textContent = "Lamps for every room of the house".slice(0, n++ % 33); }, 200)</script>', "content"],
+    ]) {
+      await show(`<!doctype html><title>A page</title>${body}`);
+      // The wait ends where a run has 50 s left: some seconds from here.
+      setTimeLimit(answer === "content" ? 66_000 : 54_000);
+      const said = await waitForContent(cdp);
+      if (said !== answer) wrong.push(`${what}: ${said}`);
+    }
+  });
+  assert.deepEqual(wrong, []);
+});
+
+test("a small figure on a flat ground is in the first screen, and the note on a scene next to empty is true of it", { skip: noBrowser }, async (t) => {
+  const CUBE = '[["230, 120, 60", "0,-50 43,-25 0,0 -43,-25"], ["180, 80, 40", "-43,-25 0,0 0,50 -43,25"], ["250, 170, 90", "43,-25 0,0 0,50 43,25"]].forEach(([color, side]) => { pen.fillStyle = "rgb(" + color + ")"; pen.beginPath(); for (const at of side.split(" ")) pen.lineTo(...at.split(",").map((n, k) => 1 * n + [800, 450][k])); pen.fill(); });';
+  const html = page(`<canvas id="scene" width="1600" height="900" style="display:block;width:100vw;height:100vh;background:#101828"></canvas><h1 style="position:absolute;left:40px;top:40px;color:#fff">Cubes at rest</h1><script>const pen = scene.getContext("2d"); ${CUBE}</script>`);
+  const { server, origin } = await serve((req, res) => (req.url === "/" ? res.writeHead(200, { "content-type": "text/html; charset=utf-8" }).end(html) : res.writeHead(404).end()));
+  const parent = fs.mkdtempSync(path.join(path.resolve(os.tmpdir()), "easybrandkit-out-"));
+  t.after(() => {
+    server.close();
+    fs.rmSync(parent, { recursive: true, force: true });
+  });
+  const { kit } = await makeKit(`${origin}/`, { dir: path.join(parent, "kit"), stores: false });
+  assert.equal(readPng(path.join(parent, "kit", "screen-01.png")).pixel(1570, 930).join(), "180,80,40");
+  assert.deepEqual(kit.notes.filter((note) => note.includes("next to empty")), ["The map, game or scene that the first screen is was still next to empty when screen-01.png was taken: where that picture lacks it, it was not drawn yet, and a computer with a graphics chip draws it sooner."]);
 });
 
 test("a page of one screen under a wall of another color has its own ground and colors", { skip: noBrowser }, async (t) => {

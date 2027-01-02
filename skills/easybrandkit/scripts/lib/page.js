@@ -186,7 +186,10 @@ async function walk(cdp) {
 // use, its words from the start, each text on a line, and whether there is a picture of
 // 100 px or more each way. What stands in a box smaller than half of the screen with
 // one of these positions is no part of that, as a cookie bar over a loading screen or the
-// panels of an app. The page's elements of their own kind are looked into as well.
+// panels of an app. The page's elements of their own kind are looked into as well. And two
+// signs of a page still on its way: a small box that turns without an end, a thin bar or
+// three dots that do, as an app shows beside what it says while it starts (turns), and empty
+// bars that pulse in the place of what is to come (bars).
 const SHOWS_MOST = 500;
 const SHOWS = `((positions, most, size) => {
   const known = new Map();
@@ -222,20 +225,68 @@ const SHOWS = `((positions, most, size) => {
       length += text.length;
     }
   }
-  return { control: any('button, input:not([type="hidden"]), select, textarea, [role="button"]'), words: lines.join("\\n"), picture: any("img, svg, canvas, video, iframe", size) };
+  let turns = 0;
+  let bars = roots.reduce((sum, root) => sum + [...root.querySelectorAll('[class*="skeleton" i], [class*="shimmer" i]')].slice(0, 200).filter((el) => !el.textContent.trim() && shown(el)).length, 0);
+  // A ring that an svg turns by itself has no animation of the page's.
+  for (const one of roots.flatMap((root) => [...root.querySelectorAll('svg [repeatCount="indefinite"]')]).slice(0, 200)) {
+    const svg = one.ownerSVGElement;
+    const r = svg ? svg.getBoundingClientRect() : { width: 0, height: 0 };
+    if (Math.min(r.width, r.height) >= 12 && Math.max(r.width, r.height) <= 160 && shown(svg)) turns++;
+  }
+  const dots = new Map();
+  for (const one of [...new Set(roots.flatMap((root) => root.getAnimations()))].slice(0, 1_000)) {
+    const { target: el, pseudoElement } = one.effect || {};
+    if (!el || one.playState !== "running" || one.effect.getComputedTiming().iterations !== Infinity || !shown(el)) continue;
+    const style = getComputedStyle(el, pseudoElement);
+    const r = pseudoElement ? { width: parseFloat(style.width), height: parseFloat(style.height) } : el.getBoundingClientRect();
+    const [small, large] = [Math.min(r.width, r.height), Math.max(r.width, r.height)];
+    const empty = !el.textContent.trim();
+    if ((small >= 12 && large <= 160) || (empty && r.height < 8 && r.width >= 40)) turns++;
+    else if (large < 12) dots.set(el.parentElement, (dots.get(el.parentElement) || 0) + 1);
+    else if (empty && small >= 8 && r.width >= 40 && /^(?:static|relative)$/.test(getComputedStyle(el).position) && !el.querySelector("img, svg, canvas, video, iframe, button, input")) bars += Math.max(1, [...el.querySelectorAll("*")].slice(0, 200).filter((inner) => !inner.childElementCount).length);
+  }
+  return {
+    control: any('button, input:not([type="hidden"]), select, textarea, [role="button"]'),
+    words: lines.join("\\n"),
+    picture: any("img, svg, canvas, video, iframe", size),
+    turns: turns > 0 || [...dots.values()].some((count) => count >= 3),
+    bars: bars >= 3,
+  };
 })`;
 async function showsOf(cdp, positions) {
   const { result } = await inOwnWorld(cdp, (contextId) => cdp.send("Runtime.evaluate", { contextId, expression: `${SHOWS}(${JSON.stringify(positions)}, ${SHOWS_MOST}, 100)`, returnByValue: true, timeout: 4_000 }, 5_000)).catch(() => ({}));
-  const { control, words } = (result && result.value) || {};
-  return { control: control === true, words: typeof words === "string" ? words : "" };
+  const { control, words, turns, bars } = (result && result.value) || {};
+  return { control: control === true, words: typeof words === "string" ? words : "", turns: turns === true, bars: bars === true };
 }
 
 // A page without a link or a picture shows content all the same where it has something to
 // use or some words to read, as a password maker or a small game has. A Chinese, Japanese
-// or Korean sign, a syllable or a word and not a letter, counts as two.
+// or Korean sign, a syllable or a word and not a letter, counts as two. Words beside a sign
+// that turns are those of an app that starts.
 const LETTERS_LEAST = 40;
+const saysEnough = ({ control, words, turns, bars }) => !bars && (control || (!turns && (words.match(/\p{L}/gu) || []).length + (words.match(/[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/gu) || []).length >= LETTERS_LEAST));
+
+// Whether what such a page said at one look after the other (seen) will do: enough, and
+// the same at SAME_LOOKS looks in a row, as an app's first buttons can come before the rest
+// of it; enough at ENOUGH_LOOKS looks, whatever it says, as a countdown and a headline that
+// types itself never say the same twice; or a few words alone, the same but for their
+// figures at FEW_LOOKS looks, as "Coming soon" under a name, or a clock. loads: whether it
+// says it is loading. still: whether no request of the page is out. A look while one is
+// counts for the second of the three alone, and by half.
 const SAME_LOOKS = 3;
-const saysEnough = ({ control, words }) => control || (words.match(/\p{L}/gu) || []).length + (words.match(/[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/gu) || []).length >= LETTERS_LEAST;
+const ENOUGH_LOOKS = 8;
+const FEW_LOOKS = 10;
+function saysAllItWill(seen, shows, { loads, still = true }) {
+  const now = JSON.stringify(shows);
+  const words = now.replace(/\d+/g, "0");
+  const enough = saysEnough(shows) && !loads;
+  const few = !enough && !loads && still && !shows.turns && !shows.bars && /\p{L}{2}|\d:\d/u.test(shows.words);
+  seen.same = enough && still ? (now === seen.now ? seen.same + 1 : 1) : 0;
+  seen.enough = enough ? seen.enough + (still ? 1 : 0.5) : 0;
+  seen.few = few ? (words === seen.words ? seen.few + 1 : 1) : 0;
+  [seen.now, seen.words] = [now, words];
+  return seen.same >= SAME_LOOKS || seen.enough >= ENOUGH_LOOKS || seen.few >= FEW_LOOKS;
+}
 // A line that says the page is loading and nothing else, or trails off.
 const LOADING_WORDS = "loading|please wait|one moment(?: please)?|yükleniyor|lütfen bekleyin|wird geladen|lädt|bitte warten|chargement|veuillez patienter|cargando|carregando|aguarde";
 const LOADING_LINE = new RegExp(`^(?:${LOADING_WORDS})(?:(?:[\\s,.:;…!–—-]+(?:${LOADING_WORDS}))*[\\s.…]*|(?![\\p{L}\\p{N}]).{0,40}(?:…|\\.{2,3}))$`, "imu");
@@ -243,13 +294,13 @@ const LOADING_LINE = new RegExp(`^(?:${LOADING_WORDS})(?:(?:[\\s,.:;…!–—-]
 // A single-page app can show a bare loading screen for a long time (25 s on
 // one site, in a fresh browser). The page is looked at once in any case, and
 // then, up to 30 s while the run has the time for it, until it is taller than
-// the screen, has a link or an image, says enough, the same at SAME_LOOKS looks in a
-// row, as an app's first buttons can come before the rest of it, or shows content by
-// what its caller looks at too (also), as a map that has been drawn. Says "content"
+// the screen, has a link or an image, has said what it will (see saysAllItWill()), or
+// shows content by what its caller looks at too (also), as a map that has been drawn.
+// Says "content"
 // once the page shows some, "loader" when it is still a bare loader after the whole
 // wait, and "no time" when the run had no time left to wait that long.
 async function waitForContent(cdp, also = async () => false) {
-  let [last, same] = ["", 0];
+  const seen = { now: "", words: "", same: 0, enough: 0, few: 0 };
   for (let waited = 0; ; waited += 1_000) {
     const m = await metrics(cdp);
     if (m.height > m.viewportHeight + 50) return "content";
@@ -257,10 +308,7 @@ async function waitForContent(cdp, also = async () => false) {
     const names = (((snap.documents || [])[0] || {}).nodes || {}).nodeName || [];
     if (names.some((i) => snap.strings[i] === "A" || snap.strings[i] === "IMG") || (await also(cdp))) return "content";
     const shows = await showsOf(cdp, ["fixed"]);
-    const now = JSON.stringify(shows);
-    same = saysEnough(shows) && !LOADING_LINE.test(shows.words) ? (now === last ? same + 1 : 1) : 0;
-    last = now;
-    if (same >= SAME_LOOKS) return "content";
+    if (saysAllItWill(seen, shows, { loads: LOADING_LINE.test(shows.words) })) return "content";
     if (waited >= 30_000) return "loader";
     if (timeLeft() <= 50_000) return "no time";
     await sleep(1_000);
@@ -462,8 +510,12 @@ function asksAboutCookies(bar, { parents, names, textOf, attributesOf, shown }) 
 
 // What a box holds to press, each link and button with its words, its label and where it
 // leads, what the box says outside of them (loose), whether it can be closed, whether it
-// shows a page in a frame (framed), and whether all it says stands in a toast. Of a text
-// its first WORDS_MOST characters are read.
+// shows a page in a frame (framed), whether it has a field to write in, but for one for an
+// address or a number to be reached at, as a newsletter's is (field), and whether all it
+// says stands in a toast. Of a text its first WORDS_MOST characters are read. An X closes a
+// box that is an offer: one with more than OFFER_MOST things to press, or with a field to
+// write in, is a part of the app's, and among three keys with one letter each X is a key.
+const OFFER_MOST = 6;
 const WORDS_MOST = 2_000;
 const TOAST = /(?:^|[\s_-])(?:toast|snack(?:bar)?(?![a-z]))/i;
 const isToast = (attributes) => "data-sonner-toast" in attributes || "data-sonner-toaster" in attributes || TOAST.test(`${attributes.id || ""} ${attributes.class || ""}`.slice(0, WORDS_MOST).replace(/([a-z])(?=[A-Z])/g, "$1-"));
@@ -475,7 +527,7 @@ function controlsOf(box, { parents, names, textOf, attributesOf, shown }) {
   const controls = new Map();
   const loose = [];
   const toasts = new Set();
-  let [closes, framed, outside] = [false, false, false];
+  let [closes, framed, outside, field, mail] = [false, false, false, false, false];
   for (let n = box; n < last && (n === box || parents[n] >= box); n++) {
     const holder = n !== box && inside.has(parents[n]) ? inside.get(parents[n]) : -1;
     const attributes = attributesOf(n);
@@ -487,6 +539,8 @@ function controlsOf(box, { parents, names, textOf, attributesOf, shown }) {
     if (n !== box && !shown(n)) continue;
     if (control >= 0) controls.get(control).shown = true;
     if (names[n] === "IFRAME") framed = true;
+    if (names[n] === "INPUT" && /^(?:email|tel)|mail|posta|correo|почт|メール|邮箱|郵箱|메일/iu.test(["type", "name", "placeholder", "autocomplete"].map((name) => attributes[name] || "").join(" "))) mail = true;
+    else if (names[n] === "TEXTAREA" || attributes.role === "textbox" || /^(?:|true|plaintext-only)$/i.test(attributes.contenteditable ?? "false") || (names[n] === "INPUT" && /^(?:text|search)?$/i.test(attributes.type || ""))) field = true;
     const words = names[n] === "#text" ? textOf(n) : names[n] === "INPUT" && control === n ? attributes.value || "" : "";
     const said = words.slice(0, WORDS_MOST).replace(/\s+/g, " ").trim();
     if (said && !toasts.has(n)) outside = true;
@@ -494,48 +548,61 @@ function controlsOf(box, { parents, names, textOf, attributesOf, shown }) {
     if (/[\p{L}\p{N}×✕✖╳⨯]/u.test(said)) (control < 0 ? loose : controls.get(control).said).push(said);
   }
   const all = [...controls.values()].filter((one) => one.shown).map(({ said, ...one }) => ({ ...one, says: said.join(" ") }));
-  return { controls: all, loose: loose.join(" "), closes: closes || all.some(({ says, label }) => CLOSES.test(says) || CLOSES.test(label)), framed, toast: toasts.size > 0 && !outside };
+  field = field && !mail;
+  const keyed = all.filter(({ says }) => /^[\p{L}\p{N}]$/u.test(says)).length >= KEYS_LEAST;
+  closes = all.length <= OFFER_MOST && !field && !keyed && (closes || all.some(({ says, label }) => CLOSES.test(says) || CLOSES.test(label)));
+  return { controls: all, loose: loose.join(" "), closes, framed, field, toast: toasts.size > 0 && !outside };
 }
 
 // Whether buttons are the answers to a question about cookies that they alone ask: one
 // says yes or no to it, and another the same or leads to its settings. In the languages
-// the kit reads, each by the beginning of a word of its own.
-const beginsWord = (words) => new RegExp(`(?:^|[^\\p{L}])(?:${words})`, "iu");
+// the kit reads, each by the beginning of a word of its own, and in Chinese, Japanese and
+// Korean, which write a word right behind another, by the word itself, but for one said to
+// be done or not yet so. A link to another page is no answer, and such a bar holds answers
+// and settings and nothing else: an app's tabs can be named Accepted and Settings too.
+const beginsWord = (words) => new RegExp(`(?:^|[^\\p{L}]|(?<=[\\p{Script=Han}\\p{Script=Hiragana}\\p{Script=Katakana}\\p{Script=Hangul}])(?<![已未]))(?:${words})`, "iu");
 const ANSWERS = beginsWord(
-  "accept(?!ed|ance)|agree(?!d|ment)|allow(?!ed|ance)|reject(?!ed|ion)|decline(?!d)|refus|deny|necessary|essential(?!s)|akzeptier|zustimm|erlaub|ablehn|notwendig|erforderlich|essenziell|autoriser|nécessaire|continuer sans|acept|permitir|rechaz|necesari|aceit|rejeit|recus|necessári|accett|consent|rifiut|necessari|toestaan|weiger|noodzakelijk|akceptuj|zaakceptuj|zgadzam|odrzuć|niezbędn|kabul|izin ver|onayla(?!n)|onaylıyorum|reddet|zorunlu|gerekli|прин(?:ять|имаю|яти)|разреш|дозвол|отклон|відхил|необход|godkänn|avböj|avvis|nødvendig|nödvändig|godta|hyväksy|hylkää|přijmout|odmítnout|elfogad|elutasít|αποδοχή|απόρριψη|accept[ăa]|respinge|同意|接受|允许|允許|許可|受け入れ|承諾|拒否|拒绝|拒絕|必要|동의|수락|허용|거부|필수|قبول|موافق|رفض|אישור|אשר|קבל|דחה|דחייה",
+  "accept(?!ed|ance)|agree(?!d|ment)|allow(?!ed|ance)|reject(?!ed|ion)|decline(?!d)|refus|deny|necessary|essential(?!s)|akzeptier|zustimm|erlaub|ablehn|annehm|zulass(?!ung)|notwendig|erforderlich|essenziell|autoriser|nécessaire|continuer sans|acept|permitir|rechaz|necesari|aceit|rejeit|recus|necessári|accett|consent|rifiut|necessari|toestaan|weiger|noodzakelijk|akceptuj|zaakceptuj|zgadzam|odrzuć|niezbędn|kabul|izin ver|onayla(?!n)|onaylıyorum|reddet|zorunlu|gerekli|прин(?:ять|имаю|яти)|разреш|дозвол|отклон|відхил|необход|godkänn|avböj|avvis|nødvendig|nödvändig|godta|hyväksy|hylkää|přijmout|odmítnout|elfogad|elutasít|αποδοχή|απόρριψη|accept[ăa]|respinge|同意|接受|允许|允許|許可|受け入れ|承諾|拒否|拒绝|拒絕|必要|必須|必须|동의|수락|허용|거부|필수|قبول|موافق|رفض|אישור|אשר|קבל|דחה|דחייה",
 );
 const CHOICES = beginsWord(
-  "settings|preferences|customi[sz]e|manage|options|einstellung|anpass|personnalis|paramètr|paramétr|gérer|configura|personaliza|preferenc|gestion|gerenciar|personalizz|preferenz|gestisci|instelling|aanpass|ustawieni|dostosuj|ayarla|ayarlar|tercih|özelleştir|настро|налашт|inställning|innstilling|indstilling|asetuks|nastaven|beállítás|ρυθμίσ|setări|设置|設定|自定义|カスタマイズ|설정|الإعدادات|إعدادات|הגדרות",
+  "settings|preferences|customi[sz]e|manage|options|einstellung|auswahl|anpass|personnalis|paramètr|paramétr|gérer|configura|personaliza|preferenc|gestion|gerenciar|personalizz|preferenz|gestisci|instelling|aanpass|ustawieni|dostosuj|ayarla|ayarlar|tercih|özelleştir|настро|налашт|inställning|innstilling|indstilling|asetuks|nastaven|beállítás|ρυθμίσ|setări|设置|設定|自定义|カスタマイズ|설정|الإعدادات|إعدادات|הגדרות",
 );
 function asksForConsent(controls) {
-  const kinds = controls.map(({ says, label }) => (ANSWERS.test(says || label) ? 2 : CHOICES.test(says || label) ? 1 : 0)).filter(Boolean);
-  return kinds.length >= 2 && kinds.includes(2);
+  const pressed = controls.filter(({ button, href }) => button || !href || /^\s*(?:#|javascript:)/i.test(href));
+  const kinds = pressed.map(({ says, label }) => (ANSWERS.test(says || label) ? 2 : CHOICES.test(says || label) ? 1 : 0));
+  return kinds.length >= 2 && !kinds.includes(0) && kinds.includes(2);
 }
 
 // A bar at the screen's foot and as wide as it, that holds buttons and links alone,
 // each of a few words: the tabs of an app, or the button a page is made for, as
 // "Start" or "Add to cart" with the price beside it. Not one that says more than they
 // do, as an offer and a notice do, nor one that can be closed or asks for consent, nor
-// one link or a button to an offer or an app, as "Open in the app". Three or more are
-// tabs without a word on them too, where they lead within the site, and in a narrower
-// bar in the middle or one that stands a little above the edge.
+// one link, or one or two controls that name a price cut or an app, as "Open in the app"
+// does. Three or more are tabs without a word on them too, where they lead within the site,
+// and in a narrower bar in the middle or one that stands a little above the edge. And one
+// with a field to write in, as a chat's is, with a line on what it is beside it.
 const MONEY = "(?:\\p{Sc}|[A-Z]{2,3}|kr|zł|Kč|lei|Ft|руб)\\.?";
 const PRICES = new RegExp(`^(?:(?:${MONEY})?\\s*\\d[\\d\\s.,'’–-]*(?:${MONEY})?\\s*){1,2}$`, "u");
+const LURES = /%|(?:^|[^\p{L}])(?:app(?:s|li|en)?(?!\p{L})|l['’]application|applicazione|uygulama|aplicaci|aplicați|aplicativo|aplikac|sovellu|alkalmazás|приложени|застосун|εφαρμογ)|アプリ|应用|應用|앱|تطبيق|אפליקצי/iu;
 const FOOT_WORDS = 30;
+const FIELD_WORDS = 120;
 const FOOT_SHARE = 0.2;
 const FOOT_GAP = 32;
 const TABS_LEAST = 3;
 function isFootBar(bar, [x, y, w, h], read, viewportWidth, viewportHeight, reading) {
   const gap = viewportHeight - (y + h);
   const centred = Math.abs(x + w / 2 - viewportWidth / 2) <= viewportWidth * 0.05;
-  if (!centred || h > viewportHeight * FOOT_SHARE || gap < -A_FEW_PIXELS || gap > FOOT_GAP) return false;
+  // A chat beside a menu has its field in the middle of the rest.
+  if (!(centred || w >= viewportWidth / 2) || h > viewportHeight * FOOT_SHARE || gap < -A_FEW_PIXELS || gap > FOOT_GAP) return false;
   reading();
-  const { controls, loose, closes } = controlsOf(bar, read);
-  if ((loose && !(loose.length <= FOOT_WORDS && PRICES.test(loose))) || closes || asksForConsent(controls) || controls.some(({ says }) => says.length > FOOT_WORDS || COOKIES.test(says))) return false;
+  const { controls, loose, closes, field } = controlsOf(bar, read);
+  if (closes || asksForConsent(controls) || controls.some(({ says }) => says.length > FOOT_WORDS || COOKIES.test(says))) return false;
+  if (field) return loose.length <= FIELD_WORDS && !COOKIES.test(loose) && !LURES.test(loose);
+  if (!centred || (loose && !(loose.length <= FOOT_WORDS && PRICES.test(loose)))) return false;
   const tabs = controls.length >= TABS_LEAST;
-  if (!tabs && (gap > A_FEW_PIXELS || w < viewportWidth * 0.9)) return false;
+  if (!tabs && (gap > A_FEW_PIXELS || w < viewportWidth * 0.9 || controls.some(({ says }) => LURES.test(says)))) return false;
   const worded = controls.some(({ says }) => /\p{L}{2}/u.test(says));
-  if (controls.length === 1) return worded && controls[0].button && !/%|\bapp\b/iu.test(controls[0].says);
+  if (controls.length === 1) return worded && controls[0].button;
   return worded || (tabs && controls.every(({ button, href }) => button || !/^\s*(?:[a-z][a-z0-9+.-]*:|\/\/)/i.test(href)));
 }
 
@@ -569,14 +636,15 @@ function keysOf(buttons) {
 // the app: one that can be closed, as an offer, a welcome or a notice, a toast, one that
 // speaks of cookies, one that asks about a visitor's privacy with a button to answer by, a
 // chat's button, and one that holds a page in a frame and nothing else, as an ad does. One
-// with more to press than an offer has is a panel of the app's, with a notice in it that
-// closes, or a search.
-const OFFER_MOST = 6;
+// with more to press than an offer has, or with a field to search by, is a panel of the
+// app's, whatever in it closes, and so is a narrow one that runs down a side of the screen
+// (beside).
+const isBeside = ([x, , w, h], viewportWidth, viewportHeight) => h >= viewportHeight * 0.8 && w <= viewportWidth * 0.35 && (x <= FOOT_GAP || x + w >= viewportWidth - FOOT_GAP);
 const PRIVACY = /privacy|gdpr|datenschutz|confidentialité|privacidad|privacidade|riservatezza|gizlilik|プライバシー|隐私|隱私|개인정보/iu;
 const CHAT = /(?:^|[^\p{L}])(?:live ?)?chat(?:$|[^\p{L}])|message us|talk to us|ask us/iu;
-function isForAVisit(node, read) {
+function isForAVisit(node, read, beside) {
   const { controls, loose, closes, framed, toast } = controlsOf(node, read);
-  return (closes && controls.length <= OFFER_MOST) || toast || asksForConsent(controls) || (framed && !loose && !controls.length) || COOKIES.test(loose) || (PRIVACY.test(loose) && controls.some(({ button }) => button)) || (controls.length > 0 && controls.length <= 2 && controls.some(({ says, label }) => CHAT.test(says) || CHAT.test(label)));
+  return (closes && !beside) || toast || asksForConsent(controls) || (framed && !loose && !controls.length) || COOKIES.test(loose) || (PRIVACY.test(loose) && controls.some(({ button }) => button)) || (controls.length > 0 && controls.length <= 2 && controls.some(({ says, label }) => CHAT.test(says) || CHAT.test(label)));
 }
 
 // On how much of the screen a visitor's pointer meets a large drawing, by points across
@@ -603,7 +671,7 @@ const OPEN_SHARE = `((maps, within) => {
   const bySize = {};
   for (const el of [...document.images].slice(0, 1_000)) {
     const r = el.getBoundingClientRect();
-    if (r.width >= 128 && Math.abs(r.width - r.height) <= 1 && shareOf(r) > 0) (bySize[Math.round(r.width)] = bySize[Math.round(r.width)] || []).push({ el, r });
+    if (r.width >= 128 && Math.abs(r.width - r.height) <= 1 && shareOf(r) > 0 && [el, el.parentElement].some((one) => one && one.parentElement && one.parentElement.childElementCount >= 4 && getComputedStyle(one).position === "absolute")) (bySize[Math.round(r.width)] = bySize[Math.round(r.width)] || []).push({ el, r });
   }
   const [tiles, filled] = [new Set(), []];
   for (const [size, all] of Object.entries(bySize)) {
@@ -809,7 +877,7 @@ function overlaysOf(doc, strings, styleOf, viewportWidth, viewportHeight, share 
   const { pinned, under, names, parents, attributesOf, pinnedAbove, dialogAbove, unseenAbove, words } = read;
   let [asked, feet] = [0, 0];
   const asks = (node) => asked++ < BARS_MOST && asksAboutCookies(node, read);
-  const visits = (node) => asks(node) || (asked++ < BARS_MOST && isForAVisit(node, read));
+  const visits = (node, at) => asks(node) || (asked++ < BARS_MOST && isForAVisit(node, read, isBeside(at, viewportWidth, viewportHeight)));
   const told = [];
   const ends = Boolean(share.ends);
   for (const [node, box] of pinned) {
@@ -870,7 +938,7 @@ function overlaysOf(doc, strings, styleOf, viewportWidth, viewportHeight, share 
     }
     // A wall put up over the drawing has a ground, and what stands on it comes after it.
     const panel = !walled && !(large && ground) && (onStage() || keys.has(node) || (ends && !large && asked++ < BARS_MOST && isKeypad(node, read)));
-    if (panel ? (large ? isToast(attributesOf(node)) : visits(node)) : box.low) continue;
+    if (panel ? (large ? isToast(attributesOf(node)) : visits(node, box.at)) : box.low) continue;
     const dims = Boolean(ground) && ground.solid < 1;
     const few = large && !dims ? A_FEW : 0;
     const whole = ground ? [{ at: seen, paint: ground.paint }] : pieces.length > PIECES_MOST ? [{ at: seen, paint: Infinity }] : pieces;
@@ -899,7 +967,7 @@ function overlaysOf(doc, strings, styleOf, viewportWidth, viewportHeight, share 
     }
     overlays.delete(node);
     // What is there for a visit alone goes out of the layer an app pins over all of its page.
-    if (panel && large) for (const [one] of boxesIn(node, read, doc.layout.bounds, screen)) if (visits(one)) overlays.add(one);
+    if (panel && large) for (const [one, at] of boxesIn(node, read, doc.layout.bounds, screen)) if (visits(one, at)) overlays.add(one);
     if (large && kindOf(node)) own.add(kindOf(node));
     for (const one of drawn) under.push(one);
   }
@@ -909,8 +977,10 @@ function overlaysOf(doc, strings, styleOf, viewportWidth, viewportHeight, share 
 // Whether a box its style pins is pinned to a part of the page and not to the screen: the
 // browser pins one in a box that is moved, turned, scaled or blurred to that box, as the
 // menu and the tabs of an app drawn in the frame of a phone, and it goes with it as the
-// page scrolls. One whose holder spans the screen, as the shell of an app does that came
-// in moving, or has no size, and one in a box that is pinned itself, are the screen's.
+// page scrolls. One whose holder spans the screen, as the shell of an app or the page's own
+// wrapper does that came in moving, or runs from its top to its foot, as an app's column
+// does, or has no size, one that hangs out of its holder, as a box put into a header of
+// glass does, and one in a box that is pinned itself, are the screen's.
 const OF_THE_PAGE = `function () {
   if (getComputedStyle(this).position !== "fixed" || !this.offsetParent) return false;
   const above = (el) => el.assignedSlot || el.parentElement || (el.parentNode && el.parentNode.host) || null;
@@ -923,9 +993,12 @@ const OF_THE_PAGE = `function () {
     if (!holder && holds(s)) holder = at;
     if (s.position === "fixed" && !at.offsetParent) return false;
   }
-  const r = (holder || this.offsetParent).getBoundingClientRect();
-  const spans = Math.min(r.right, innerWidth) - Math.max(r.left, 0) >= 0.95 * innerWidth && Math.min(r.bottom, innerHeight) - Math.max(r.top, 0) >= innerHeight / 2;
-  return r.width >= 1 && r.height >= 1 && !spans;
+  const [r, own] = [holder || this.offsetParent, this].map((el) => el.getBoundingClientRect());
+  const wide = (Math.min(r.right, innerWidth) - Math.max(r.left, 0)) / innerWidth;
+  const high = (Math.min(r.bottom, innerHeight) - Math.max(r.top, 0)) / innerHeight;
+  const spans = (r.top <= 0.1 * innerHeight && r.bottom >= innerHeight - 1) || r.height >= 1.5 * innerHeight || (wide >= 0.95 && high >= 0.5);
+  const [x, y] = [own.left + own.width / 2, own.top + own.height / 2];
+  return r.width >= 1 && r.height >= 1 && !spans && x >= r.left && x <= r.right && y >= r.top && y <= r.bottom;
 }`;
 
 // Hides the overlays, all but those up to a height that hold one of the nodes
