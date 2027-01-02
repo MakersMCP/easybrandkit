@@ -1302,6 +1302,32 @@ const ISOLATE_MARK = `function (r) {${OWN_MEMBER}
       }
     }
   }
+  // The name stands beside the sign as a text of the link that holds both, as in
+  // <a><svg></svg>Acme</a>, on 7 of 60 makers' sites: no element of its own to
+  // hide, and the cut held its first letter. So the words of all that the mark is
+  // in are made clear, those a gradient draws with that gradient, and the mark's
+  // own keep their look, which they would take from there.
+  const lookOf = (el) => getComputedStyle(el);
+  const change = (style, name, value) => hidden.push([style, name, value, style.getPropertyValue(name), style.getPropertyPriority(name)]);
+  const styleFor = (el) => (styles.find(([type]) => el instanceof type) || [])[1];
+  const words = ["-webkit-text-fill-color", "-webkit-text-stroke-color", "text-shadow"];
+  if (styleFor(mark)) {
+    const look = lookOf(mark);
+    for (const name of words) {
+      const value = look.getPropertyValue(name);
+      change(styleFor(mark)(mark), name, value === look.color ? "currentcolor" : value);
+    }
+  }
+  for (const el of around) {
+    if (!(el instanceof Element) || !styleFor(el)) continue;
+    const style = styleFor(el)(el);
+    for (const name of words) change(style, name, name === "text-shadow" ? "none" : "transparent");
+    change(style, "text-decoration-line", "none");
+    if (/^text(, text)*$/.test(lookOf(el).getPropertyValue("-webkit-background-clip"))) {
+      change(style, "background-image", "none");
+      change(style, "background-color", "transparent");
+    }
+  }
   window.easybrandkitRestore = () => {
     for (const [style, name, , value, priority] of hidden) {
       if (value) style.setProperty(name, value, priority);

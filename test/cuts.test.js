@@ -39,6 +39,10 @@ const FIELDS = ["parentNode", "getRootNode", "contains", "assignedSlot", "shadow
 const OWN_WORDS = `<script>for (const [type, name] of [[Document, "querySelectorAll"], [Document, "elementsFromPoint"], [Node, "getRootNode"], [Node, "contains"], [Element, "getBoundingClientRect"]]) type.prototype[name] = () => { throw new Error("no"); }; Object.defineProperty(Element.prototype, "shadowRoot", { get() { return document; } });</script>`;
 const NEIGHBOR = '<span style="width:60px;height:30px;background:rgb(255,0,0)"></span>';
 
+// The logo and the name in one link, the name a text of the link itself: no
+// element of its own to hide.
+const named = (style, attributes = "") => `<header style="height:80px;padding:20px;background:rgb(240,230,220)"><a href="/" ${attributes} style="display:flex;gap:2px;font:700 30px/30px sans-serif;color:rgb(20,20,20);text-decoration:none;${style}">${svg("rgb(10,60,160)", 120, 30)}Acme</a></header>`;
+
 // Each row: what lies over the logo or beside it, and the page. The cut is the
 // blue logo on the header's ground, unless ground and logo say another.
 const CUTS = {
@@ -63,6 +67,12 @@ const CUTS = {
   ],
   "beside it": [
     ["an element that throws as its style changes", `<script>customElements.define("x-watch", class extends HTMLElement { static observedAttributes = ["style"]; attributeChangedCallback() { throw new Error("no"); } })</script><header style="height:80px;padding:20px;background:rgb(240,230,220)"><div style="display:flex;gap:4px">${LOGO}<x-watch style="width:60px;height:30px;background:rgb(255,0,0)"></x-watch></div></header>`],
+    ["the name as its link's own words, as fredrin.com and six more of sixty sites have it", named("")],
+    ["such a name that takes a second to change its color", named("transition:all 1s")],
+    ["such a name with a shadow, an outline and a line under it", named("text-shadow:0 0 6px rgb(0,0,0);-webkit-text-stroke:1px rgb(200,0,0);text-decoration:underline")],
+    ["such a name drawn by its link's ground", named("background:linear-gradient(90deg,rgb(200,0,0),rgb(0,0,200));-webkit-background-clip:text;background-clip:text;-webkit-text-fill-color:transparent")],
+    ["a sign of its link's own behind the name", `<style>.sign::after{content:"beta";color:rgb(200,0,0)}</style>${named("", 'class="sign"')}`],
+    ["a name of its own that takes a second to go", `<header style="height:80px;padding:20px;display:flex;gap:2px;background:rgb(240,230,220)">${LOGO}<b style="font:700 30px/30px sans-serif;transition:all 1s">Acme</b></header>`],
     ["a menu 2 px away", `<header style="height:80px;padding:20px;display:flex;gap:2px;background:rgb(240,230,220)">${LOGO}<nav style="height:30px;width:200px;background:rgb(255,220,0)">Products</nav></header>`],
   ],
 };
@@ -72,8 +82,22 @@ const LEFT = `(() => {
   const all = [];
   const walk = (root) => { for (const el of root.querySelectorAll("*")) { all.push(el); if (el.shadowRoot && el.shadowRoot !== document) walk(el.shadowRoot); } };
   try { walk(document); } catch { return ""; }
-  return [...all.filter((el) => el.style && el.style.getPropertyPriority && el.style.getPropertyPriority("visibility")).map((el) => el.localName), ...document.adoptedStyleSheets].join();
+  return [...all.filter((el) => el.style && el.style.getPropertyPriority && ["visibility", "opacity", "-webkit-text-fill-color", "-webkit-text-stroke-color", "text-shadow", "text-decoration-line", "background-image", "background-color"].some((name) => el.style.getPropertyPriority(name))).map((el) => el.localName), ...document.adoptedStyleSheets].join();
 })()`;
+
+// What the margin at the right of a cut shows besides its ground: the first color
+// that is another than the corner's, else the corner's. The logos are 120 px wide,
+// with 12 px around them, and the last of them is soft at its edge.
+function besideIt(cut) {
+  const ground = cut.pixel(8, 8);
+  for (let x = Math.ceil((cut.width * 133) / 144); x < cut.width; x++) {
+    for (let y = 0; y < cut.height; y++) {
+      const here = cut.pixel(x, y);
+      if (here.some((v, i) => Math.abs(v - ground[i]) > 3)) return here.join();
+    }
+  }
+  return ground.join();
+}
 
 async function withPages(t, work) {
   let shown = "";
@@ -103,7 +127,7 @@ async function withPages(t, work) {
     const logos = await captureLogos(through, marks, at, width, height);
     const ask = async (expression) => (await cdp.send("Runtime.evaluate", { expression, returnByValue: true })).result.value;
     const cut = logos.length === 1 && readPng(path.join(at, logos[0].file));
-    return { logos, ask, left: await ask(LEFT), cut: cut && { ground: cut.pixel(8, 8).join(), logo: cut.pixel(cut.width >> 1, cut.height >> 1).join(), side: cut.pixel(cut.width - 8, cut.height >> 1).join() } };
+    return { logos, ask, left: await ask(LEFT), cut: cut && { ground: cut.pixel(8, 8).join(), logo: cut.pixel(cut.width >> 1, cut.height >> 1).join(), side: besideIt(cut) } };
   }, cdp);
 }
 
