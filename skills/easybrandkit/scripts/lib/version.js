@@ -2,4 +2,4 @@
 
 // Kept here, not read from package.json: a skill install copies this folder
 // alone.
-module.exports = "0.6.8";
+module.exports = "0.6.9";
