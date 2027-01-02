@@ -147,6 +147,9 @@ test("fonts: Google Fonts' own names, other fonts as system fonts", () => {
   assert.equal(googleFamily("Inter"), "Inter");
   assert.equal(googleFamily("open sans"), "Open Sans", "the name Google serves it under");
   for (const variable of ["Inter Variable", "InterVariable", "Inter var", "inter-var"]) assert.equal(googleFamily(variable), "Inter", variable);
+  // A build's mark behind the name, and a name in one word.
+  for (const [named, family] of [["Inter-5486e50ce5a4efdf", "Inter"], ["__Inter_d65c78", "Inter"], ["__Cal_Sans_Fallback_a1b2c3", "Cal Sans"], ["calSans", "Cal Sans"], ["JetBrainsMono", "JetBrains Mono"], ["space-grotesk", "Space Grotesk"], ["GeistSans", "Geist"], ["Geist Sans", "Geist"], ["GeistMono", "Geist Mono"]]) assert.equal(googleFamily(named), family, named);
+  for (const named of ["Graphik-1bbd4a4c7a2fb472", "__switzer_05e3fb", "figmaSans", "sohne-var", "display", "sans"]) assert.equal(googleFamily(named), "", named);
   assert.equal(googleFamily("Roboto Flex"), "Roboto Flex");
   for (const own of ["sohne-var", "NotionInter", "Helvetica Neue", "", undefined]) assert.equal(googleFamily(own), "", own);
   const yml = brandYml(kitOf({ fonts: { heading: "Roboto Slab", body: "Roboto Slab" } }));
