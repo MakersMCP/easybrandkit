@@ -1,9 +1,10 @@
 "use strict";
 
 // What the galleries of other agents read of this package. Pi's and TanStack's find it on
-// npm by a keyword, and show its skill and its picture. DeepSeek Harness adds the rows of
-// the file its "dsh" key names to a profile, which hand its model the skill of the copy
-// installed there. This file is the same in every kit.
+// npm by a keyword, and show its skill and its picture; Pi's counts it among the skills by
+// "skills". DeepSeek Harness adds the rows of the file its "dsh" key names to a profile,
+// which hand its model the skill of the copy installed there. This file is the same in
+// every kit.
 
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
@@ -16,7 +17,7 @@ const ROOT = path.join(__dirname, "..");
 const pkg = require("../package.json");
 
 test("the galleries that read npm find the package by their keywords, its skill where it says and its picture in the repository", () => {
-  for (const word of ["pi-package", "tanstack-intent", "dsh-plugin", "deepseek-harness"]) assert.ok(pkg.keywords.includes(word), word);
+  for (const word of ["skills", "pi-package", "tanstack-intent", "dsh-plugin", "deepseek-harness"]) assert.ok(pkg.keywords.includes(word), word);
   assert.deepEqual(pkg.pi.skills, ["./skills"]);
   assert.ok(pkg.files.includes("skills"));
   assert.ok(fs.statSync(path.join(ROOT, "skills", pkg.name, "SKILL.md")).isFile());
