@@ -2300,7 +2300,7 @@ test("SKILL.md has the assistant run the kit only with --params-once and a param
   // The README's runs of the kit give the parameters in a file, and --help
   // names the three spellings.
   const readme = fs.readFileSync(path.join(__dirname, "..", "README.md"), "utf8");
-  const runs = [...readme.matchAll(/```bash\n([\s\S]*?)```/g)].map((m) => m[1].trim()).filter((block) => /\beasybrandkit\b/.test(block) && !/\b(skills add|plugin)\b/.test(block));
+  const runs = [...readme.matchAll(/```bash\n([\s\S]*?)```/g)].map((m) => m[1].trim()).filter((block) => /\beasybrandkit\b/.test(block) && !/\b(skills add|plugin|pi install)\b/.test(block));
   assert.deepEqual([...new Set(runs)], ["npx easybrandkit@latest --params-once job.json"]);
   assert.match(USAGE, /\n {7}easybrandkit --params - \| --params-once <file> \| --params <file>\n/);
   assert.ok(readme.includes("npx easybrandkit --params - | --params-once <file> | --params <file>"));

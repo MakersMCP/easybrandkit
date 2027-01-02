@@ -99,6 +99,18 @@ In GitHub Copilot CLI, install it from the repo:
 copilot plugin install MakersMCP/easybrandkit
 ```
 
+In Pi it is one package:
+
+```bash
+pi install npm:easybrandkit
+```
+
+In DeepSeek Harness it is a plugin of a profile, here of `web`:
+
+```bash
+dsh plugin --profile web add easybrandkit
+```
+
 Then ask as usual:
 
 > Make a 30 second launch video for linear.app
