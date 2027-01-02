@@ -122,9 +122,21 @@ test("addresses: bare domains get https, sub-pages point to the home page", () =
   assert.equal(deeper("Pricing", "https://getacme.com/pricing", ""), "Getacme");
   assert.equal(deeper("Features | Pricing", "https://getacme.com/pricing", ""), "Getacme");
   assert.equal(brandName("Acme", "Features \u00b7 Brightmoss", "https://acme.com/x", { deeper: true, logo: "Globex" }), "Acme");
-  // A home page is named as it was.
-  assert.equal(brandName("", "Home", "https://acme.com/"), "Home");
   assert.equal(brandName("", "Brightmoss | Features", "http://127.0.0.1:8737/"), "Brightmoss");
+});
+
+test("a home page's title that begins with Home, in the page's language, or that says nothing of the site names no one", () => {
+  for (const [title, host, name, logo] of [
+    ["Home | Acme", "acme.com", "Acme"], ["Home - Brightmoss Gardens", "example.com", "Brightmoss Gardens"], ["Home | Plant care that remembers | Brightmoss", "example.com", "Brightmoss"],
+    ["Welcome | Acme", "getacme.com", "Acme"], ["Ana Sayfa | Örs Atölyesi", "example.com", "Örs Atölyesi"], ["Anasayfa - Örs Atölyesi", "example.com", "Örs Atölyesi"],
+    ["Startseite \u2013 Ambosswerk", "example.com", "Ambosswerk"], ["Accueil | La Forge", "example.com", "La Forge"], ["Inicio | El Yunque", "example.com", "El Yunque"], ["Главная | Наковальня", "example.com", "Наковальня"], ["ホーム | 金床工房", "example.com", "金床工房"],
+    ["Home", "acme.com", "Acme"], ["Home", "example.com", "Brightmoss", "Brightmoss logo"], ["Home", "example.com", "Example", "Home"],
+    ["Vite + React + TS", "acme.com", "Acme"], ["Create Next App", "acme.com", "Acme"], ["Untitled Document", "acme.com", "Acme"], ["Document", "acme.com", "Acme"],
+    ["Welcome to Brightmoss", "example.com", "Brightmoss"],
+    // A site that is called so is named by its host.
+    ["Home", "home.example", "Home"], ["Start | The music box", "start.example", "Start"], ["Welcome to Anvil Vale", "welcometoanvilvale.com", "Welcome to Anvil Vale"],
+  ]) assert.equal(brandName("", title, `https://${host}/`, { logo }), name, `${title} on ${host}`);
+  assert.equal(brandName("Home", "Home | Acme", "https://getacme.com/"), "Acme");
 });
 
 test("a host names the part of a title that has its letters with accents, and a name made of the host is written with them", () => {

@@ -161,6 +161,10 @@ function logoName(alt) {
 // A part of a page's title that only says what kind of page it is, in the
 // words sites give their menus and their home page: no brand is named that.
 const PAGE_KIND = /^(home|home ?page|start|welcome|overview|features?|products?|solutions|pricing|plans|plans (and|&) pricing|prices|about|about us|company|team|careers|jobs|blog|news|press|docs|documentation|guides?|tutorials?|getting started|get started|quick ?start|introduction|downloads?|installation|help|help cent(er|re)|support|faqs?|contact|contact us|customers|case studies|testimonials|security|trust cent(er|re)|integrations|changelog|roadmap|log ?in|sign (in|up)|privacy|privacy policy|terms|terms of (service|use))$/i;
+// "Home" in other languages, and the title a page is left with by the tool it was made with.
+const HOME_PAGE = /^(startseite|accueil|in[ií]cio|p[aá]gina (inicial|principal)|pagina iniziale|ana ?sayfa|strona g[lł][oó]wna|hoofdpagina|hem|etusivu|forside|hjem|dom[uů]|[uú]vod|kezd[oő]lap|beranda|trang chủ|главная( страница)?|головна|αρχική|ホーム|トップページ|首页|首頁|主页|홈|الرئيسية|דף הבית|หน้าแรก)$/iu;
+const LEFT_TITLE = /^(index|document|untitled( (document|page))?|new page|react app|vite app|vite \+ \w+( \+ \w+)?|create next app|my app|welcome to (our|my|this)\b.*)$/i;
+const namesNoOne = (part) => [PAGE_KIND, HOME_PAGE, LEFT_TITLE].some((kind) => kind.test(part));
 
 // The ways a name's letters can stand in a host that holds no accents: şekerleme as sekerleme,
 // müller as muller or mueller, straße as strasse.
@@ -190,18 +194,23 @@ function sameLetters(one, other) {
 // words, as a brand's name is shorter than a tagline next to it, and of two
 // as short, the last, as most such titles put the page first. A title of one
 // part comes after what that alt text names, and is not taken when it only
-// says what kind of page it is.
+// says what kind of page it is. So is the title of a home page read that begins
+// with such a part ("Home | Acme"), unless its host is called so.
 function brandName(siteName, title, url, { deeper = false, logo = "" } = {}) {
   const label = hostShown(new URL(url).hostname.replace(/^www\./, "")).split(".")[0];
+  const isHosts = (part) => sameLetters(part, label);
   const own = plainText(siteName, 200);
-  if (own) return shortName(own, label);
+  if (own && (isHosts(own) || !namesNoOne(own))) return shortName(own, label);
   // By now one space stands between two words, whatever the page wrote.
-  const parts = plainText(title).split(/ [|·•:\u2013\u2014-] /);
-  const fits = (part) => Boolean(part) && part.length <= 40 && !(deeper && PAGE_KIND.test(part));
-  const mark = deeper ? logoName(logo) : "";
-  if (deeper && parts.length > 1) {
+  const parts = plainText(title)
+    .split(/ [|·•:\u2013\u2014-] /)
+    .map((part) => (isHosts(part) ? part : part.replace(/^welcome to (?!(our|my|this)\b)(the )?(?=\S)/i, "")));
+  const among = deeper || (namesNoOne(parts[0]) && !isHosts(parts[0]));
+  const fits = (part) => Boolean(part) && part.length <= 40 && !(among && namesNoOne(part));
+  const mark = among ? logoName(logo) : "";
+  if (among && parts.length > 1) {
     const same = (a, b) => a.replace(/\s+/g, "").toLowerCase() === b.replace(/\s+/g, "").toLowerCase();
-    const named = parts.find((part) => fits(part) && ((mark && same(part, mark)) || sameLetters(part, label)));
+    const named = parts.find((part) => fits(part) && ((mark && same(part, mark)) || isHosts(part)));
     if (named) return named;
     const words = (part) => part.split(" ").length;
     const shortest = parts.filter(fits).reduce((best, part) => (!best || words(part) <= words(best) ? part : best), "");
