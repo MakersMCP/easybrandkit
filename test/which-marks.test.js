@@ -69,6 +69,21 @@ const PAGES = {
     ["in a button", `${header(`<button>${img("/3fa9_140x36.svg", "Acme")}</button><button aria-label="Open the Acme menu">${svg(24, 24)}</button>`)}${main}${footer()}`, "header 140x36"],
     ["in a button that says home", `${header(`<button aria-label="Acme home">${svg(140, 30)}</button>`)}${main}${footer()}`, "header 140x30"],
   ],
+  // As four of sixty new products' sites of 2026 have it, apps of one page whose
+  // name leads nowhere.
+  "a sign beside the name, in no link": [
+    ["in a paragraph of the header", `${header(`<p class="brand">${svg(36, 36)}Acme</p><nav><a href="#courses">Courses</a></nav>`)}${main}${footer()}`, "header 36x36"],
+    ["in the page's <h1>, a picture without a text", `${header(`<h1>${img("/3f9a_26x26.svg", "")}Acme</h1><button>Install</button>`)}${main}${footer()}`, "header 26x26"],
+    ["each in a box of its own", `${header(`<div><div><i>${svg(28, 28)}</i><span><b>Acme</b></span></div></div><button>Sign in</button>`)}${main}${footer()}`, "header 28x28"],
+    ["in a button that opens what the app says of itself, where nothing says header", `<div style="display:flex;height:76px"><button title="About Acme">${img("/3f9a_38x38.png", "")}Acme</button><button>Camera</button></div>${main}${footer()}`, "header 38x38"],
+    ["in the footer", `${LETTERS}${main}${footer(`<div>${svg(32, 32)} Acme</div>`)}`, "footer 32x32"],
+    ["an arrow behind the name is none", `${header(`<button>Acme ${svg(16, 16)}</button>`)}${main}${footer()}`, ""],
+    ["beside another name it is none", `${header(`<p>${svg(36, 36)}Nordic</p>`)}${main}${footer()}`, ""],
+    ["beside a sentence on the brand it is none", `${header(`<p>${svg(24, 24)}<b>Acme</b> is hiring</p>`)}${main}${footer()}`, ""],
+    ["beside a button of the header that names the brand it is none", `${header(`<button>${svg(20, 20)} Try Acme</button>`)}${main}${footer()}`, ""],
+    ["a small one where nothing says header is none", `<div style="height:40px">${svg(14, 14)} Acme</div>${main}${footer()}`, ""],
+    ["in a card further down the page it is none", `${LETTERS}<main style="height:1500px"><div style="padding-top:300px">${svg(40, 40)} Acme</div></main>${footer()}`, ""],
+  ],
   "what stands around it": [
     ["a header whose class tells where the logo is", `${header(`<a href="/">${svg(140, 36)}</a><div class="search">${svg(20, 20)}</div><div class="cart">${svg(22, 22)}</div>`, 'class="header header--logo-left"')}${main}${footer()}`, "header 140x36"],
     ["a crest beside the name of a public body in letters", `${header(`<a href="/">${img("/arma_60x60.png", "")}<span>Ministry of Public Works</span></a><a href="https://jubilee.example/">${img("/100-logo_80x60.png", "100 years logo")}</a>${img("/founder-logo_70x60.png", "")}`)}${main}${footer()}`, "header 60x60, header 70x60", { at: "https://www.mpw.gov.tr/", name: "" }],

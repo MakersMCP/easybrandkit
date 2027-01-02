@@ -127,7 +127,7 @@ async function withPages(t, work) {
     const logos = await captureLogos(through, marks, at, width, height);
     const ask = async (expression) => (await cdp.send("Runtime.evaluate", { expression, returnByValue: true })).result.value;
     const cut = logos.length === 1 && readPng(path.join(at, logos[0].file));
-    return { logos, ask, left: await ask(LEFT), cut: cut && { ground: cut.pixel(8, 8).join(), logo: cut.pixel(cut.width >> 1, cut.height >> 1).join(), side: besideIt(cut) } };
+    return { logos, ask, left: await ask(LEFT), png: cut, cut: cut && { ground: cut.pixel(8, 8).join(), logo: cut.pixel(cut.width >> 1, cut.height >> 1).join(), side: besideIt(cut) } };
   }, cdp);
 }
 
@@ -141,6 +141,42 @@ test("logos: the mark is free of what lies over it and beside it, in a component
         if (got !== `${logo} on ${ground}, at its right ${ground}`) wrong.push(`${kind}, ${what}: ${got}`);
         if (left) wrong.push(`${kind}, ${what}: left on the page: ${left}`);
       }
+    }
+    assert.deepEqual(wrong, []);
+  });
+});
+
+// The margin of a cut of a logo of 120x30 px, in px of the page, by the cut's shape,
+// and the first color along its edge that begins at once, or "".
+function edgeOf({ width, height, pixel }) {
+  const lines = [0, height - 1].map((y) => Array.from({ length: width }, (_, x) => [...pixel(x, y)]));
+  lines.push(...[0, width - 1].map((x) => Array.from({ length: height }, (_, y) => [...pixel(x, y)])));
+  const piece = lines.flatMap((line) => line.filter((color, i) => i && color.some((v, c) => Math.abs(v - line[i - 1][c]) > 2)))[0];
+  return { margin: Math.round((120 * height - 30 * width) / (2 * (width - height))), piece: piece ? piece.join() : "" };
+}
+const PHOTO = "background:repeating-linear-gradient(45deg,rgb(200,40,40) 0 9px,rgb(40,40,200) 9px 18px)";
+const pill = (style) => `<header style="height:80px;${PHOTO}"><div style="display:inline-block;margin:10px;${style}">${LOGO}</div></header>`;
+// As 4 of 40 makers' logos were cut in 2027: with the end of a round bar, a header's
+// line or the page below it. The widest margin that holds the logo's ground alone.
+const MARGINS = [
+  ["on a round bar with an outline, over a picture", pill("padding:8px 20px;background:rgb(240,230,220);border:3px solid rgb(20,20,30);border-radius:30px"), 5],
+  ["on a round bar a little lighter than the page", `<header style="height:80px;background:rgb(236,236,233)"><div style="display:inline-block;margin:10px;padding:8px 20px;background:rgb(248,248,246);border-radius:30px">${LOGO}</div></header>`, 5],
+  ["over the line under its header", `<header style="height:60px;padding:20px 20px 0;background:rgb(255,255,255);border-bottom:1px solid rgb(221,221,221);box-sizing:border-box">${LOGO}</header>`, 8],
+  ["over the page below its header, a little lighter", `<header style="height:58px;padding:20px 20px 0;background:rgb(15,18,38);box-sizing:border-box">${LOGO}</header><main style="height:900px;background:rgb(23,27,50)"></main>`, 7],
+  ["on a ground that changes its color slowly", `<header style="height:80px;padding:20px;background:linear-gradient(90deg,rgb(255,255,255),rgb(200,210,255))">${LOGO}</header>`, 12],
+  ["over a picture", `<header style="height:80px;padding:20px;${PHOTO}">${LOGO}</header>`, 12, true],
+  ["on a bar that leaves it a pixel", pill("padding:1px;background:rgb(240,230,220)"), 12, true],
+];
+
+test("logos: no piece of a bar, of a line or of the page beside it stands in the margin of a cut, where the logo's ground is wide enough", { skip: noBrowser }, async (t) => {
+  await withPages(t, async (cutOf) => {
+    const wrong = [];
+    for (const [what, html, margin, pieces = false] of MARGINS) {
+      const { logos, left, png } = await cutOf(html);
+      const edge = png ? edgeOf(png) : {};
+      if (edge.margin !== margin || Boolean(edge.piece) !== pieces) wrong.push(`${what}: a margin of ${edge.margin} px instead of ${margin}${edge.piece && !pieces ? `, with ${edge.piece} at its edge` : ""}`);
+      if (logos.length !== 1 || logos[0].onPicture !== pieces) wrong.push(`${what}: ${logos.length} logos, over a picture: ${logos.map((logo) => logo.onPicture)}`);
+      if (left) wrong.push(`${what}: left on the page: ${left}`);
     }
     assert.deepEqual(wrong, []);
   });

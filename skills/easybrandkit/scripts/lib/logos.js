@@ -35,6 +35,11 @@ const LOGO_MAX = 6;
 // running after 120 s.
 const COPIES_MAX = 5;
 const LOGO_MARGIN = 12;
+// The least margin a cut is taken in to, and how much a ground changes its color
+// within a pixel of the page at most: what changes at once is the end of a bar, a
+// line or a picture.
+const MARGIN_LEAST = 2;
+const GROUND_STEP = 6;
 const THIRD_PARTY = /partner|client|customer|reference|sponsor|testimonial|marquee|carousel|swiper|slider|badge|payment|award|certificat/i;
 // Whole class or id tokens, so a card's "card-header" or a dialog's
 // "modal-footer" is not the page's header or footer.
@@ -90,6 +95,8 @@ const GUESSED_HEIGHT = 160;
 const GUESSED_LEAST = 20;
 // How large the icon of a menu's entry is at most.
 const ENTRY_MOST = 32;
+// How far down a bar at the top of a page begins at most.
+const BAR_DOWN = 120;
 // What stands behind the brand's name and "logo" in the class of its logo.
 const LOGO_PART = /^(type|mark|icon|text|word|wordmark|symbol|img|image|svg)?$/;
 // Letters of nobody's alphabet, which an icon font draws its pictures with.
@@ -574,6 +581,13 @@ function readSnapshot({ snap, pageUrl, pageWidth, pageHeight, alsoNamed, screenH
     }
     return named;
   });
+  // Whether it is the name alone, "Acme" and not "Try Acme".
+  const isOnlyName = once((text) => {
+    const words = wordsOf(text);
+    let at = 0;
+    for (let end = 0; at < words.length && (end = nameEnd(words, at)); ) at = end;
+    return words.length > 0 && at === words.length;
+  });
   // The network or the store a link leads to, or "". A site that is itself such
   // a network links its own mark to itself.
   const ownNetwork = iconHost(pageUrl);
@@ -612,6 +626,9 @@ function readSnapshot({ snap, pageUrl, pageWidth, pageHeight, alsoNamed, screenH
   // box of a pixel, faded out or off the page.
   const wordsIn = new Map();
   const toldIn = new Map();
+  // The same of each element with words of its own or up to three levels below
+  // it, and the first of their places in the page.
+  const wordsNear = new Map();
   const unseen = nearest(parents, (p) => {
     const box = boxOf(p);
     if (!box) return 0;
@@ -621,6 +638,17 @@ function readSnapshot({ snap, pageUrl, pageWidth, pageHeight, alsoNamed, screenH
   // The links home that draw a picture by CSS, on a canvas or with the glyph of
   // an icon font, each with the first element that does.
   const draws = new Map();
+  // Whether a mark is the sign of the name right behind it: in the closest box
+  // that holds both there is that name and nothing more. An app of one page has
+  // its logo so, in no link, as there is nowhere to go. An arrow stands behind the
+  // name of a menu.
+  const beforeName = (i) => {
+    for (let p = parents[i], up = 0; p >= 0 && up < 3; p = parents[p], up++) {
+      const near = wordsNear.get(p);
+      if (near) return near.first > i && isOnlyName(near.words);
+    }
+    return false;
+  };
   const pictured = once((css) => /url\(\s*["']?[^"'#\s)]/i.test(css));
   const saysSign = once((text) => SIGN_WORD.test(text));
   const isSign = (a, file) => [a.class || "", a.id || "", file].some(saysSign);
@@ -632,15 +660,21 @@ function readSnapshot({ snap, pageUrl, pageWidth, pageHeight, alsoNamed, screenH
     if (name === "#text" && !glyph) {
       const link = anchorOf(parents[i]);
       const around = boxOf(parents[i]);
-      if (link < 0 || insideSvg(i)) return;
+      if (insideSvg(i)) return;
       const said = shortText(str((nodes.nodeValue || [])[i]));
+      if (!said) return;
       const add = (all) => {
         const had = all.get(link) || "";
-        if (said && had.length <= 200) all.set(link, `${had} ${said}`.trim());
+        if (had.length <= 200) all.set(link, `${had} ${said}`.trim());
       };
-      add(toldIn);
+      if (link >= 0) add(toldIn);
       if (!around || Math.min(box[2], box[3], around[2], around[3]) <= 1 || box[0] + box[2] <= 0 || box[1] + box[3] <= 0 || unseen(parents[i])) return;
-      add(wordsIn);
+      if (link >= 0) add(wordsIn);
+      for (let p = parents[i], up = 0; p >= 0 && up < 3; p = parents[p], up++) {
+        const near = wordsNear.get(p);
+        if (!near) wordsNear.set(p, { first: i, words: said });
+        else if (near.words.length <= 200) near.words += ` ${said}`;
+      }
     } else if (box[2] >= 12 && box[3] >= 10 && (glyph || name === "CANVAS" || pictured(styleOf(i, 9)) || pictured(styleOf(i, 10)))) {
       const link = anchorOf(i);
       if (!leadsHome(link) || draws.has(link)) return;
@@ -724,7 +758,7 @@ function readSnapshot({ snap, pageUrl, pageWidth, pageHeight, alsoNamed, screenH
           const [, by, , bh] = parentBox;
           const headerLike = names[p] === "HEADER" || names[p] === "NAV" || role === "banner" || role === "navigation" || namedHeader(a);
           const footerLike = names[p] === "FOOTER" || role === "contentinfo" || namedFooter(a);
-          if (headerLike && by <= 120 && bh <= 400) where = "header";
+          if (headerLike && by <= BAR_DOWN && bh <= 400) where = "header";
           else if (footerLike && by + bh >= pageHeight * 0.9 - 50) where = "footer";
           else if (headerLike && bh <= 400 && by <= 2 * HEADER_DOWN) lower = true;
         }
@@ -763,7 +797,10 @@ function readSnapshot({ snap, pageUrl, pageWidth, pageHeight, alsoNamed, screenH
     // a link home, or in neither a link nor a button.
     const ofClass = [own.class || "", own.id || ""];
     const file = fileIn(srcPath);
-    const logoHit = wrapped || labels.some(saysLogo) || saysLogo(srcPath) || (leads || (link < 0 && !inButton) ? ofClass.some(saysLogo) : ofClass.some((text) => /logo/i.test(text)));
+    const inPage = where === "page";
+    const atTop = y < BAR_DOWN && Math.min(w, h) >= GUESSED_LEAST;
+    const sign = kind !== "css" && link < 0 && (!inPage || atTop) && beforeName(i);
+    const logoHit = wrapped || sign || labels.some(saysLogo) || saysLogo(srcPath) || (leads || (link < 0 && !inButton) ? ofClass.some(saysLogo) : ofClass.some((text) => /logo/i.test(text)));
     // A link to #, to /?ref=nav or to the root of another language can be the
     // logo's, a menu's or a switch: it is the logo's where the brand's name or
     // its class says so, and in the header and the footer also where a logo is
@@ -771,7 +808,6 @@ function readSnapshot({ snap, pageUrl, pageWidth, pageHeight, alsoNamed, screenH
     // like a language's root can be a product's, as /su on getir.com, so there
     // the name has to be all that is said.
     const big = w > ICON_MOST || h > ICON_MOST;
-    const inPage = where === "page";
     const meant = () =>
       titled || [...labels, ...ofLink, file].some(leads === "maybe" ? namesBrand : isName) || isName(toldIn.get(link) || "") ||
       [...ofLink, linked.class || "", linked.id || ""].some((text) => HOME_WORD.test(text) || saysLogo(text)) || (!inPage && (logoHit || big));
@@ -781,7 +817,7 @@ function readSnapshot({ snap, pageUrl, pageWidth, pageHeight, alsoNamed, screenH
     const its = homeLink || (link < 0 && !inPage);
     const named = its ? namesBrand : callsIt;
     const itselfNamed = titled || (its ? told.filter(upTo(OWN_NAME_MOST)) : labels).some(named) || namesBrand(file);
-    const brandHit = itselfNamed || ofLink.some(named);
+    const brandHit = sign || itselfNamed || ofLink.some(named);
     if (kind === "css" && !drawn && !calledLogo(i) && (inButton || link >= 0) && !homeLink && !titled) return;
     if (inButton && !homeLink && !logoHit && (kind === "css" || ![...labels, ...ofLink].some(isName))) return;
     // An icon beside the words of a link to another page is that link's, though
@@ -789,7 +825,7 @@ function readSnapshot({ snap, pageUrl, pageWidth, pageHeight, alsoNamed, screenH
     if (link >= 0 && !homeLink && !network && !big && !itselfNamed && !logoHit && !ofLink.some(isName)) return;
     const words = homeLink ? said : "";
     const otherWords = Boolean(words) && !namesBrand(words);
-    const guessed = homeLink && inPage && (lower || y < HEADER_DOWN) && w <= GUESSED_WIDTH && h <= GUESSED_HEIGHT;
+    const guessed = (homeLink || sign) && inPage && (lower || y < HEADER_DOWN) && w <= GUESSED_WIDTH && h <= GUESSED_HEIGHT;
     if (guessed) where = "header";
     const keep =
       where === "header" ? homeLink || brandHit || logoHit
@@ -833,9 +869,9 @@ function readSnapshot({ snap, pageUrl, pageWidth, pageHeight, alsoNamed, screenH
     } else if (link < 0) {
       doubt = bare && where !== "page";
     } else if (homeLink && !itselfNamed && !logoHit) {
-      const sign = !drawn && isSign(own, file);
-      if (sign && !big) return;
-      if (sign || SAYS_HOME.test(words)) doubt = true;
+      const house = !drawn && isSign(own, file);
+      if (house && !big) return;
+      if (house || SAYS_HOME.test(words)) doubt = true;
       else if (otherWords && where === "header") entry = !crest;
       else if (otherWords) doubt = true;
     }
@@ -1594,8 +1630,9 @@ async function pictureShown(cdp, mark) {
 const CAME = "function () { return this.complete && this.naturalWidth > 0; }";
 const pictureCame = async (cdp, copy) => (await askPicture(cdp, copy, CAME)) === true;
 
-// Each mark with a margin of its real background, scaled so the short side
-// reaches 240 px and the long side about 1000 px (at most 8x). The files are
+// Each mark with a margin of its real background (12 px, or as much of it as holds
+// that alone), scaled so the short side reaches 240 px and the long side about
+// 1000 px (at most 8x). The files are
 // logo-01.png, logo-02.png … in dir, in the order of the marks, with
 // logo-01.svg next to a mark the page draws as SVG. An <img> whose picture
 // did not load is no mark: the first copy of its picture file on the page
@@ -1655,35 +1692,48 @@ async function cutOut(cdp, mark, pageWidth, pageHeight, { dir, written, seen, no
   const scrollY = await bringIntoView(cdp, mark);
   const box = await restingBox(cdp, mark, scrollY);
   if (!box) return;
-  const x = Math.max(0, box.x - LOGO_MARGIN);
-  const y = Math.max(0, box.y - LOGO_MARGIN);
-  const width = Math.min(pageWidth - x, box.w + 2 * LOGO_MARGIN);
-  const height = Math.min(pageHeight - y, box.h + 2 * LOGO_MARGIN);
+  const within = (margin) => {
+    const x = Math.max(0, box.x - margin);
+    const y = Math.max(0, box.y - margin);
+    const width = Math.min(pageWidth - x, box.w + 2 * margin);
+    const height = Math.min(pageHeight - y, box.h + 2 * margin);
+    return { x, y, width, height, scale: Math.min(8, Math.max(2, 240 / height, 1000 / width)) };
+  };
+  const take = async (margin) => {
+    const at = within(margin);
+    const shot = await capture(cdp, at.x, at.y, at.width, at.height, at.scale);
+    const png = tagPng(Buffer.from(shot.data || "", "base64"), "Source", "easybrandkit logo");
+    if (png.length < 33) return null;
+    // What the cut sits on, read from its own pixels along the sides where
+    // the margin is whole.
+    const ground = groundOf(png, Math.round(Math.min(4, margin) * at.scale), {
+      top: box.y - margin >= 0,
+      left: box.x - margin >= 0,
+      bottom: box.y + box.h + margin <= pageHeight,
+      right: box.x + box.w + margin <= pageWidth,
+    });
+    return { png, ground, onPicture: Boolean(ground && !ground.solid), at };
+  };
+  const { x, y, width, height } = within(LOGO_MARGIN);
   if (!(width > 0 && height > 0)) return;
-  const scale = Math.min(8, Math.max(2, 240 / height, 1000 / width));
   await isolateMark(cdp, mark, { x, y, w: width, h: height });
-  let shot;
+  let cut;
   try {
-    shot = await capture(cdp, x, y, width, height, scale);
+    cut = await take(LOGO_MARGIN);
+    // A mark in the page body on a picture is an event's or a campaign's lockup
+    // (Stripe Sessions, white over a photo), not the brand's logo.
+    if (!cut || (cut.onPicture && mark.where === "page")) return;
+    // A header no higher than its logo, a round bar over a picture: the margin held
+    // a piece of what ends there, and the ground was that picture's.
+    const margin = evenMargin(cut.png, cut.at, box);
+    if (margin >= MARGIN_LEAST && margin < LOGO_MARGIN) cut = (await take(margin)) || cut;
   } finally {
     await restorePage(cdp);
   }
-  const png = tagPng(Buffer.from(shot.data || "", "base64"), "Source", "easybrandkit logo");
-  if (png.length < 33) return;
-  // What the cut sits on, read from its own pixels along the sides where
-  // the margin is whole. A mark in the page body on a picture is an event's
-  // or a campaign's lockup (Stripe Sessions, white over a photo), not the
-  // brand's logo. A header or footer logo over a hero picture stays, but
-  // the color that is not the ground could be the picture's as well as
-  // the logo's, so it gives no logo color.
-  const ground = groundOf(png, Math.round(4 * scale), {
-    top: box.y - LOGO_MARGIN >= 0,
-    left: box.x - LOGO_MARGIN >= 0,
-    bottom: box.y + box.h + LOGO_MARGIN <= pageHeight,
-    right: box.x + box.w + LOGO_MARGIN <= pageWidth,
-  });
-  const onPicture = Boolean(ground && !ground.solid);
-  if (onPicture && mark.where === "page") return;
+  // A header or footer logo over a hero picture stays, but the color that is not
+  // the ground could be the picture's as well as the logo's, so it gives no logo
+  // color.
+  const { png, ground, onPicture } = cut;
   const background = ground ? ground.hex : mark.background;
   const color = onPicture ? "" : logoInk(png, background);
   const file = `logo-${String(written.length + 1).padStart(2, "0")}.png`;
@@ -1940,6 +1990,56 @@ function groundOf(png, band, sides = { top: true, right: true, bottom: true, lef
   const middle = [0, 1, 2].map((c) => samples.map((p) => p[c]).sort((p, q) => p - q)[samples.length >> 1]);
   const near = samples.filter((p) => Math.abs(p[0] - middle[0]) + Math.abs(p[1] - middle[1]) + Math.abs(p[2] - middle[2]) < 48).length;
   return { hex: "#" + middle.map((v) => v.toString(16).padStart(2, "0")).join(""), solid: near >= samples.length * 0.9 };
+}
+
+// The widest margin around a mark, in whole pixels of the page, that holds nothing
+// but its ground, as its cut with LOGO_MARGIN shows it: each pixel further out the
+// ground goes on without a step, along all four sides and from one to the next,
+// and so does the last row of pixels. 0 where it does not even right beside the
+// mark: one over a picture or a pattern, or whose own shadow goes past its box. A
+// side that the page cuts short counts as far as it goes.
+function evenMargin(png, { x, y, scale }, box) {
+  let image;
+  try {
+    image = decodePng(png);
+  } catch {
+    return 0;
+  }
+  if (!image) return 0;
+  const { width, height } = image;
+  const step = Math.max(1, Math.round(scale));
+  const differ = (a, b) => Math.max(Math.abs(a[0] - b[0]), Math.abs(a[1] - b[1]), Math.abs(a[2] - b[2])) > GROUND_STEP;
+  // The colors along the sides of the box that lies so far around the mark's, each
+  // a pixel of the page from the next. A side off the cut is not there.
+  const around = (far) => {
+    const put = (at, size) => Math.min(size - 1, Math.max(0, Math.floor(at * scale)));
+    const [left, right] = [put(box.x - far - x, width), put(box.x + box.w + far - x, width)];
+    const [top, bottom] = [put(box.y - far - y, height), put(box.y + box.h + far - y, height)];
+    const along = (from, to, pixel) => {
+      const line = [];
+      for (let at = from; at <= to; at += step) line.push([...pixel(at)]);
+      return line;
+    };
+    return [
+      box.y - far >= y && along(left, right, (at) => image.pixel(at, top)),
+      (box.y + box.h + far - y) * scale < height + 1 && along(left, right, (at) => image.pixel(at, bottom)),
+      box.x - far >= x && along(top, bottom, (at) => image.pixel(left, at)),
+      (box.x + box.w + far - x) * scale < width + 1 && along(top, bottom, (at) => image.pixel(right, at)),
+    ];
+  };
+  const seen = [];
+  for (let half = 1; half <= 2 * LOGO_MARGIN; half++) {
+    const sides = around(half / 2);
+    const even = sides.every((side, k) => {
+      if (!side) return true;
+      // The side a pixel closer to the mark begins a pixel later.
+      const closer = half > 2 && seen[half - 3][k];
+      return !side.some((color, i) => i > 0 && differ(color, side[i - 1])) && !(closer && closer.some((color, i) => differ(color, side[Math.min(side.length - 1, i + 1)])));
+    });
+    if (!even) return Math.floor((half - 1) / 2);
+    seen.push(sides);
+  }
+  return LOGO_MARGIN;
 }
 
 module.exports = { STYLES, findLogos, readSnapshot, noteHeader, headerAway, putHeaderBack, captureLogos, saveVector, readWords, brandLink, brandTokens, tagPng, logoInk, isBlank, oneColor, edgesIn, changedIn, groundOf, CHALLENGE_TITLE, LOADED };
